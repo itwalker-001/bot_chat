@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="448" x2="448" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="52%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="borderGlow" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C4B5FD" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#312E81" stop-opacity="0.25"/>
+    </linearGradient>
+    <filter id="softShadow" x="80" y="96" width="368" height="340" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1E1B4B" flood-opacity="0.28"/>
+    </filter>
+    <mask id="bubbleCutout">
+      <rect width="512" height="512" fill="white"/>
+      <!-- Subtle cutout around top-right sparkle -->
+      <path d="M388 100 C392 134 404 146 438 150 C404 154 392 166 388 200 C384 166 372 154 338 150 C372 146 384 134 388 100 Z" fill="black"/>
+    </mask>
+  </defs>
+
+  <!-- macOS-style rounded squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <rect x="26" y="26" width="460" height="460" rx="110" stroke="url(#borderGlow)" stroke-width="4"/>
+
+  <!-- White chat-bubble robot silhouette -->
+  <g filter="url(#softShadow)">
+    <g mask="url(#bubbleCutout)">
+      <path d="M168 148 H344 C381.555 148 412 178.445 412 216 V294 C412 331.555 381.555 362 344 362 H242 L182 406 C174.5 411.5 164 406.2 164 396.9 V361.6 C128.1 359.5 100 329.8 100 294 V216 C100 178.445 130.445 148 168 148 Z" fill="#FFFFFF"/>
+    </g>
+
+    <!-- Two vertical rounded-pill robot eyes -->
+    <rect x="180" y="216" width="44" height="78" rx="22" fill="url(#bg)"/>
+    <rect x="288" y="216" width="44" height="78" rx="22" fill="url(#bg)"/>
+
+    <!-- 4-point AI collaboration sparkle at top-right -->
+    <path d="M388 114 C391 138 400 147 424 150 C400 153 391 162 388 186 C385 162 376 153 352 150 C376 147 385 138 388 114 Z" fill="#FFFFFF"/>
+  </g>
+</svg>

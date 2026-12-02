@@ -1,3 +1,4 @@
+import fs from 'fs'
 import path from 'path'
 import { app, BrowserWindow, safeStorage, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
@@ -33,6 +34,14 @@ const electronSecretCipher: SecretCipher = {
   },
 }
 
+function resolveAppIcon(): string | undefined {
+  const candidates = [
+    path.join(__dirname, '../renderer/bot-chat-logo.png'),
+    path.join(__dirname, '../../build/icon.png'),
+  ]
+  return candidates.find((p) => fs.existsSync(p))
+}
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -42,6 +51,7 @@ function createWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     title: 'Bot Chat',
+    icon: resolveAppIcon(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
