@@ -2,6 +2,8 @@ import type { EngineId } from '../../shared/types'
 import type { SshPool } from '../runtime/ssh-pool'
 import { AgyAdapter } from './agy-adapter'
 import type { BaseAgentAdapter } from './base-adapter'
+import { ClaudeCodeAdapter } from './claude-adapter'
+import { CodexAdapter } from './codex-adapter'
 import { PiAdapter } from './pi-adapter'
 
 export class AdapterRegistry {
@@ -10,6 +12,8 @@ export class AdapterRegistry {
   constructor(sshPool?: SshPool) {
     this.register(new PiAdapter(sshPool))
     this.register(new AgyAdapter(sshPool))
+    this.register(new ClaudeCodeAdapter(sshPool))
+    this.register(new CodexAdapter(sshPool))
   }
 
   register(adapter: BaseAgentAdapter): void {
@@ -23,7 +27,7 @@ export class AdapterRegistry {
   require(engineId: EngineId): BaseAgentAdapter {
     const adapter = this.adapters.get(engineId)
     if (!adapter) {
-      throw new Error(`适配器「${engineId}」尚未启用，当前支持 Pi 与 Antigravity CLI (agy)`)
+      throw new Error(`适配器「${engineId}」尚未启用，当前支持 Pi、Antigravity、Claude Code 与 Codex CLI`)
     }
     return adapter
   }

@@ -11,14 +11,23 @@ let cachedEnvPath: string | null = null
 export function resolveLoginShellPath(): string {
   if (cachedEnvPath) return cachedEnvPath
   const fallback = process.env.PATH ?? ''
-  const extraDirs = [
-    path.join(os.homedir(), '.local', 'node', 'bin'),
-    path.join(os.homedir(), '.local', 'bin'),
-    path.join(os.homedir(), '.volta', 'bin'),
-    path.join(os.homedir(), '.pnpm-global', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-  ].filter((d) => fs.existsSync(d))
+  const extraDirs = (
+    process.platform === 'win32'
+      ? [
+          process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
+          process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs') : '',
+          path.join(process.env.USERPROFILE || os.homedir(), '.local', 'bin'),
+          path.join(process.env.USERPROFILE || os.homedir(), '.volta', 'bin'),
+        ]
+      : [
+          path.join(os.homedir(), '.local', 'node', 'bin'),
+          path.join(os.homedir(), '.local', 'bin'),
+          path.join(os.homedir(), '.volta', 'bin'),
+          path.join(os.homedir(), '.pnpm-global', 'bin'),
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+        ]
+  ).filter((d) => Boolean(d) && fs.existsSync(d))
 
   let shellPath = fallback
   if (process.platform !== 'win32') {
@@ -50,7 +59,11 @@ export function resolveExecutable(binaryName: string): string | null {
     for (const ext of exts) {
       const candidate = path.join(dir, `${binaryName}${ext}`)
       try {
-        fs.accessSync(candidate, fs.constants.X_OK)
+        const stat = fs.statSync(candidate)
+        if (!stat.isFile()) continue
+        if (process.platform !== 'win32') {
+          fs.accessSync(candidate, fs.constants.X_OK)
+        }
         return candidate
       } catch {
         // continue

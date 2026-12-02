@@ -71,6 +71,12 @@ export class SshProcessTransport implements ProcessTransport {
     this.stream.write(`${line}\n`, 'utf-8')
   }
 
+  endStdin(): void {
+    if (!this.stream.destroyed) {
+      this.stream.end()
+    }
+  }
+
   onLine(handler: (line: string) => void): () => void {
     this.lineHandlers.add(handler)
     return () => this.lineHandlers.delete(handler)

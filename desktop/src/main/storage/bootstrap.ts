@@ -2,11 +2,17 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from '../../shared/types'
+import { expandTilde } from '../runtime/path-resolver'
 
 export interface BootstrapConfig {
   dataDir: string
   version: number
   proxy?: ProxyConfig
+}
+
+function resolveDefaultDataDir(): string {
+  const home = process.platform === 'win32' ? (process.env.USERPROFILE || os.homedir()) : os.homedir()
+  return path.join(home, '.chat_bot')
 }
 
 export class BootstrapStorage {
@@ -18,7 +24,7 @@ export class BootstrapStorage {
   constructor(userDataDir: string, defaultDataDir?: string) {
     fs.mkdirSync(userDataDir, { recursive: true })
     this.bootstrapPath = path.join(userDataDir, 'bootstrap.json')
-    this.defaultDataDir = defaultDataDir ?? path.join(os.homedir(), 'BotChatData')
+    this.defaultDataDir = defaultDataDir ?? resolveDefaultDataDir()
     this.currentDataDir = this.loadOrInit()
   }
 
@@ -89,14 +95,17 @@ export class BootstrapStorage {
   validateTargetDir(nextDirInput: string): { ok: true; resolved: string } | { ok: false; error: string } {
     const trimmed = nextDirInput.trim()
     if (!trimmed) return { ok: false, error: '目标目录不能为空' }
-    const expanded = trimmed.startsWith('~') ? path.join(os.homedir(), trimmed.slice(1)) : trimmed
+    const expanded = expandTilde(trimmed)
     const resolved = path.resolve(expanded)
     const current = path.resolve(this.currentDataDir)
 
-    if (resolved === current) {
+    const normResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    const normCurrent = process.platform === 'win32' ? current.toLowerCase() : current
+
+    if (normResolved === normCurrent) {
       return { ok: false, error: '目标目录与当前数据目录相同' }
     }
-    const rel = path.relative(current, resolved)
+    const rel = path.relative(normCurrent, normResolved)
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
       return { ok: false, error: '目标目录不能是当前数据目录的子目录' }
     }

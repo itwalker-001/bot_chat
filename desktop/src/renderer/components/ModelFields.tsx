@@ -85,6 +85,12 @@ export function EngineIcon({ engine }: { engine: EngineId }) {
   if (engine === 'agy') {
     return <img className="engine-logo engine-agy" src="./antigravity-logo.svg" alt="" />
   }
+  if (engine === 'claude-code') {
+    return <img className="engine-logo engine-claude" src="./claude-logo.svg" alt="" />
+  }
+  if (engine === 'codex') {
+    return <img className="engine-logo engine-codex" src="./codex-logo.svg" alt="" />
+  }
   return <Bot size={16} />
 }
 
@@ -240,7 +246,7 @@ export function MarkdownEditor({
   )
 }
 
-const ACTIVE_ENGINES: EngineId[] = ['pi', 'agy']
+const ACTIVE_ENGINES: EngineId[] = ['pi', 'agy', 'claude-code', 'codex']
 
 export function ModelFields({
   prefix,

@@ -10,6 +10,7 @@ export interface SpawnSpec {
 
 export interface ProcessTransport {
   writeLine(line: string): void
+  endStdin?(): void
   onLine(handler: (line: string) => void): () => void
   onStderr(handler: (chunk: string) => void): () => void
   onExit(handler: (code: number | null, signal: NodeJS.Signals | null) => void): () => void
@@ -30,9 +31,11 @@ export class LocalProcessTransport implements ProcessTransport {
   private alive = true
 
   constructor(spec: SpawnSpec) {
+    const needsWinShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(spec.command)
     this.child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
+      shell: needsWinShell,
       env: {
         ...process.env,
         PATH: resolveLoginShellPath(),
@@ -94,6 +97,12 @@ export class LocalProcessTransport implements ProcessTransport {
       throw new Error('Process transport is not writable')
     }
     this.child.stdin.write(`${line}\n`, 'utf-8')
+  }
+
+  endStdin(): void {
+    if (!this.child.stdin.destroyed) {
+      this.child.stdin.end()
+    }
   }
 
   onLine(handler: (line: string) => void): () => void {

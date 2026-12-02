@@ -167,8 +167,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ready: true,
     })
     get().applySnapshot(snapshot)
-    // Fetch agy CLI models asynchronously so startup is never blocked by network latency
+    // Fetch CLI models asynchronously so startup is never blocked
     void get().refreshModels('agy')
+    void get().refreshModels('claude-code')
+    void get().refreshModels('codex')
 
     // Clean up any prior IPC listeners (prevents duplicate events under React StrictMode)
     for (const off of ipcCleanups) off()
@@ -183,6 +185,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         if (ev.hostId === (activeProj?.hostId ?? 'local') && ev.status === 'connected') {
           void get().refreshModels('pi')
           void get().refreshModels('agy')
+          void get().refreshModels('claude-code')
+          void get().refreshModels('codex')
         }
       }),
     )
@@ -357,6 +361,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ proxy: saved })
     void get().refreshModels('pi')
     void get().refreshModels('agy')
+    void get().refreshModels('claude-code')
+    void get().refreshModels('codex')
     return saved
   },
 
