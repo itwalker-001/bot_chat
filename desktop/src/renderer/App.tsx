@@ -190,7 +190,7 @@ export default function App() {
 
   // Dialog states
   const [profileOpen, setProfileOpen] = useState(false)
-  const [profileTab, setProfileTab] = useState<'hosts' | 'identity' | 'proxy' | 'storage'>('hosts')
+  const [profileTab, setProfileTab] = useState<'identity' | 'storage' | 'proxy' | 'hosts'>('identity')
   const [proxyEnabled, setProxyEnabled] = useState(false)
   const [proxyUrlDraft, setProxyUrlDraft] = useState('')
   const [proxyNoProxyDraft, setProxyNoProxyDraft] = useState('localhost,127.0.0.1,::1')
@@ -1153,7 +1153,7 @@ export default function App() {
             title="主机、身份与存储设置"
             aria-label="主机、身份与存储设置"
             onClick={() => {
-              setProfileTab('hosts')
+              setProfileTab('identity')
               setDataDirDraft(dataDir)
               setProxyEnabled(proxy.enabled)
               setProxyUrlDraft(proxy.url)
@@ -2622,31 +2622,23 @@ export default function App() {
           </Dialog.Portal>
         </Dialog.Root>
 
-        {/* Hosts, Identity & Storage Dialog */}
+        {/* App Settings Dialog */}
         <Dialog.Root open={profileOpen} onOpenChange={setProfileOpen}>
           <Dialog.Portal>
             <Dialog.Overlay className="dialog-overlay" />
             <Dialog.Content className="dialog host-dialog">
               <div className="dialog-head">
                 <div>
-                  <Dialog.Title className="dialog-title-inline">主机、身份与存储</Dialog.Title>
+                  <Dialog.Title className="dialog-title-inline">应用设置</Dialog.Title>
                   <Dialog.Description>
-                    每台主机拥有 1:1 对应的显示资料与独立 SQLite，并支持自定义桌面端数据存储目录。
+                    管理个人资料、本地数据存储、网络代理，以及用于挂载远程开发环境与源码的 SSH 主机。
                   </Dialog.Description>
                 </div>
                 <Dialog.Close className="icon-btn" aria-label="关闭">
                   <X size={18} />
                 </Dialog.Close>
               </div>
-              <div className="bot-detail-tabs host-tabs" role="tablist" aria-label="主机、身份与存储">
-                <button
-                  role="tab"
-                  aria-selected={profileTab === 'hosts'}
-                  className={profileTab === 'hosts' ? 'tab-active' : ''}
-                  onClick={() => setProfileTab('hosts')}
-                >
-                  远程主机
-                </button>
+              <div className="bot-detail-tabs host-tabs" role="tablist" aria-label="应用设置">
                 <button
                   role="tab"
                   aria-selected={profileTab === 'identity'}
@@ -2654,6 +2646,14 @@ export default function App() {
                   onClick={() => setProfileTab('identity')}
                 >
                   个人资料
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={profileTab === 'storage'}
+                  className={profileTab === 'storage' ? 'tab-active' : ''}
+                  onClick={() => setProfileTab('storage')}
+                >
+                  本地存储
                 </button>
                 <button
                   role="tab"
@@ -2671,89 +2671,87 @@ export default function App() {
                 </button>
                 <button
                   role="tab"
-                  aria-selected={profileTab === 'storage'}
-                  className={profileTab === 'storage' ? 'tab-active' : ''}
-                  onClick={() => setProfileTab('storage')}
+                  aria-selected={profileTab === 'hosts'}
+                  className={profileTab === 'hosts' ? 'tab-active' : ''}
+                  onClick={() => setProfileTab('hosts')}
                 >
-                  存储目录
+                  远程主机
                 </button>
               </div>
               {profileTab === 'hosts' ? (
                 <div className="host-panel">
                   <p className="host-panel-desc">
-                    所有项目、Bot 与会话统一保存在本地数据库；远程 SSH 主机仅用于提供项目目录与远端命令执行。
+                    用于为项目提供远程开发环境、远端 CLI 与源码目录；所有项目与聊天记录仍保存在本地。
                   </p>
                   <div className="host-list">
-                    {hosts.map((h) => (
-                      <div key={h.id} className="host-card">
-                        <HostAvatar host={h} size="small" />
-                        <div className="host-card-body">
-                          <div className="host-card-top">
-                            <strong>{h.name}</strong>
-                            <span className={`host-kind-tag ${h.kind}`}>{h.kind === 'remote' ? '远程 SSH' : '本机'}</span>
-                            <span className={`host-status-pill ${h.status}`}>
-                              {h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中…' : '未连接'}
-                            </span>
+                    {hosts.filter((h) => h.kind === 'remote').length > 0 ? (
+                      hosts
+                        .filter((h) => h.kind === 'remote')
+                        .map((h) => (
+                          <div key={h.id} className="host-card">
+                            <HostAvatar host={h} size="small" />
+                            <div className="host-card-body">
+                              <div className="host-card-top">
+                                <strong>{h.name}</strong>
+                                <span className="host-kind-tag remote">SSH</span>
+                                <span className={`host-status-pill ${h.status}`}>
+                                  {h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中…' : '未连接'}
+                                </span>
+                              </div>
+                              <small>{h.address}</small>
+                            </div>
+                            <div className="host-card-actions">
+                              <button
+                                type="button"
+                                className={`host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
+                                disabled={h.status === 'connecting'}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void store.toggleHostConnection(h.id)
+                                }}
+                              >
+                                <Plug size={12} />
+                                {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中' : '连接'}
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                title="编辑连接配置"
+                                aria-label={`编辑 ${h.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  openEditHostModal(h)
+                                }}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn host-del-btn"
+                                title="移除远程主机"
+                                aria-label={`移除 ${h.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void store.removeHost(h.id)
+                                }}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
                           </div>
-                          <small>
-                            {h.kind === 'remote' ? h.address : '本地目录与本地 CLI 执行'}
-                          </small>
-                        </div>
-                        {h.kind === 'remote' && (
-                          <div className="host-card-actions">
-                            <button
-                              type="button"
-                              className={`host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
-                              disabled={h.status === 'connecting'}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void store.toggleHostConnection(h.id)
-                              }}
-                            >
-                              <Plug size={12} />
-                              {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中' : '连接'}
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="编辑连接配置"
-                              aria-label={`编辑 ${h.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                openEditHostModal(h)
-                              }}
-                            >
-                              <Pencil size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn host-del-btn"
-                              title="移除远程主机"
-                              aria-label={`移除 ${h.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void store.removeHost(h.id)
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                        ))
+                    ) : (
+                      <p className="detail-empty-hint">
+                        暂未配置远程 SSH 主机。添加后可在新建或编辑项目时绑定该主机的远程源码目录。
+                      </p>
+                    )}
                   </div>
                   <button type="button" className="button-secondary host-new-trigger" onClick={openConnectModal}>
-                    <Plus size={15} /> 新建连接
+                    <Plus size={15} /> 添加远程主机
                   </button>
                 </div>
               ) : profileTab === 'identity' ? (
                 <div className="identity-panel">
-                  <div className="identity-host-banner">
-                    {activeHost.kind === 'remote' ? <Server size={14} /> : <Laptop size={14} />}
-                    <span>
-                      当前绑定主机：<strong>{activeHost.name}</strong>（{activeHost.address ?? '本地主机'}）
-                    </span>
-                  </div>
                   <div className="logo-picker">
                     <Avatar id="me" />
                     <label className="button-secondary upload-button">
@@ -2790,7 +2788,7 @@ export default function App() {
                   />
                   {logoError && <p className="logo-error">{logoError}</p>}
                   <label className="field-label choose-label" htmlFor="profile-name">
-                    显示名称（仅当前主机）
+                    显示名称
                   </label>
                   <input
                     className="field-input"
@@ -2880,11 +2878,11 @@ export default function App() {
                   <div className="identity-host-banner">
                     <HardDrive size={14} />
                     <span>
-                      统一存放各主机 SQLite、聊天记录、<code>SOUL.md</code>/<code>MEMORY.md</code> 与群产物，可改至非系统盘避免系统盘耗尽。
+                      本地统一存放数据库、聊天记录、项目记忆、Bot 的 <code>SOUL.md</code> / <code>MEMORY.md</code> 与 Skills，可迁移至非系统盘。
                     </span>
                   </div>
                   <label className="field-label" htmlFor="desktop-data-dir">
-                    桌面端数据工作目录（Data Dir）
+                    本地数据目录
                   </label>
                   <div className="storage-dir-row">
                     <input
@@ -2951,10 +2949,6 @@ export default function App() {
                   </div>
                   {storageNotice && <div className="storage-notice">{storageNotice}</div>}
                   {storageError && <p className="logo-error">{storageError}</p>}
-                  <div className="storage-tree">
-                    <div className="storage-tree-title">当前目录落盘结构</div>
-                    <pre>{`${dataDir.replace(/[\\/]+$/, '')}/\n├── hosts.json\n├── logs/\n└── hosts/\n    └── ${activeHost.id}/\n        ├── bot-chat.sqlite\n        ├── groups/<groupId>/artifacts/\n        └── bots/<botId>/\n            ├── SOUL.md\n            ├── MEMORY.md\n            └── sessions/`}</pre>
-                  </div>
                 </div>
               )}
               <div className="dialog-actions">
@@ -2975,7 +2969,9 @@ export default function App() {
             <Dialog.Content className="dialog connect-dialog">
               <div className="dialog-head connect-head">
                 <div>
-                  <Dialog.Title className="dialog-title-inline">{editingHostId ? '编辑连接' : '新建连接'}</Dialog.Title>
+                  <Dialog.Title className="dialog-title-inline">
+                    {editingHostId ? '编辑远程主机' : '添加远程主机'}
+                  </Dialog.Title>
                   <Dialog.Description className="connect-preview">{connPreview}</Dialog.Description>
                 </div>
                 <Dialog.Close className="icon-btn" aria-label="关闭">
