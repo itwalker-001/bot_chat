@@ -1,0 +1,649 @@
+import { create } from 'zustand'
+import {
+  DEFAULT_PROJECT_ID,
+  GENERAL_PROJECT_ID,
+  defaultTabId,
+  directConvId,
+  directPaneKey,
+  type ArtifactRef,
+  type BotPaneState,
+  type ContextScope,
+  type Conversation,
+  type DirectTab,
+  type GroupDraft,
+  type HostConfig,
+  type HostDbSnapshot,
+  type Message,
+  type Person,
+  type Project,
+} from '@shared/types'
+import type { ModelOption } from '@shared/events'
+import type {
+  CreateBotInput,
+  CreateGroupInput,
+  CreateProjectInput,
+  HostProfilePatch,
+  UpdateProjectPatch,
+  UpsertHostInput,
+} from '@shared/ipc'
+
+interface WorkspaceState {
+  ready: boolean
+  dataDir: string
+  defaultDataDir: string
+  hosts: HostConfig[]
+  activeHostId: string
+  projects: Project[]
+  activeProjectId: string
+  people: Record<string, Person>
+  conversations: Conversation[]
+  messages: Message[]
+  soul: Record<string, string>
+  memory: Record<string, string>
+  directTabs: DirectTab[]
+  paneState: Record<string, BotPaneState>
+  selectedConversationId: string
+  activeBotId: string
+  modelsByEngine: Record<string, ModelOption[]>
+  /** Map<sessionKey, { messageId, conversationId, tabId?, botId }> */
+  activeStreams: Record<string, { messageId: string; conversationId: string; tabId?: string; botId: string }>
+
+  init(): Promise<void>
+  refreshModels(engine?: string): Promise<void>
+  applySnapshot(snapshot: HostDbSnapshot): void
+  switchHost(hostId: string): Promise<void>
+  upsertHost(input: UpsertHostInput): Promise<void>
+  removeHost(hostId: string): Promise<void>
+  updateActiveHostProfile(patch: HostProfilePatch): Promise<void>
+  toggleHostConnection(hostId: string): Promise<void>
+  pickDataDir(): Promise<string | null>
+  changeDataDir(nextDir: string, mode: 'move' | 'switch'): Promise<{ ok: boolean; dataDir: string; error?: string }>
+
+  switchProject(projectId: string): Promise<void>
+  createProject(input: CreateProjectInput): Promise<void>
+  updateProject(projectId: string, patch: UpdateProjectPatch): Promise<void>
+  deleteProject(projectId: string): Promise<void>
+  toggleProjectBot(projectId: string, botId: string): Promise<void>
+  writeProjectMemory(projectId: string, content: string): Promise<void>
+
+  selectConversation(id: string): void
+  createBot(input: CreateBotInput): Promise<void>
+  updateBot(botId: string, patch: Partial<Person>): Promise<void>
+  deleteBot(botId: string): Promise<void>
+  createGroup(input: CreateGroupInput): Promise<void>
+  updateGroup(groupId: string, patch: GroupDraft): Promise<void>
+  deleteGroup(groupId: string): Promise<void>
+  deleteArtifact(artifactId: string): Promise<void>
+  upsertTab(tab: DirectTab): Promise<void>
+  closeTab(botId: string, tabId: string, paneKey: string, nextPane: BotPaneState): Promise<void>
+  updatePaneState(paneKey: string, pane: BotPaneState): Promise<void>
+  sendMessage(input: {
+    conversationId: string
+    projectId?: string
+    tabId?: string
+    text: string
+    scope?: ContextScope
+    pinnedArtifacts?: ArtifactRef[]
+  }): Promise<Message>
+  abortStream(sessionKey: string): Promise<void>
+  resolveApproval(messageId: string, decision: 'approved' | 'rejected'): Promise<void>
+  writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
+}
+
+let ipcCleanups: Array<() => void> = []
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  ready: false,
+  dataDir: '',
+  defaultDataDir: '',
+  hosts: [],
+  activeHostId: 'local',
+  projects: [],
+  activeProjectId: DEFAULT_PROJECT_ID,
+  people: {},
+  conversations: [],
+  messages: [],
+  soul: {},
+  memory: {},
+  directTabs: [],
+  paneState: {},
+  selectedConversationId: '',
+  activeBotId: '',
+  modelsByEngine: {},
+  activeStreams: {},
+
+  async refreshModels(engine = 'pi') {
+    const list = await window.desktopApi.chat.listModels(engine)
+    set((s) => ({ modelsByEngine: { ...s.modelsByEngine, [engine]: list } }))
+  },
+
+  applySnapshot(snapshot) {
+    const activeProjId = snapshot.activeProjectId || snapshot.projects[0]?.id || DEFAULT_PROJECT_ID
+    const activeProj = snapshot.projects.find((p) => p.id === activeProjId) ?? snapshot.projects[0]
+    const firstGroup = snapshot.conversations.find(
+      (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === activeProjId,
+    )
+    const firstBotId =
+      activeProj?.botIds.find((id) => Boolean(snapshot.people[id])) ??
+      Object.keys(snapshot.people).find((k) => k !== 'me') ??
+      ''
+    const firstConvId = firstGroup?.id ?? (firstBotId ? directConvId(activeProjId, firstBotId) : '')
+    set({
+      projects: snapshot.projects,
+      activeProjectId: activeProjId,
+      people: snapshot.people,
+      conversations: snapshot.conversations,
+      messages: snapshot.messages,
+      soul: snapshot.soul,
+      memory: snapshot.memory,
+      directTabs: snapshot.directTabs,
+      paneState: snapshot.paneState,
+      selectedConversationId: firstConvId,
+      activeBotId: firstBotId,
+    })
+  },
+
+  async init() {
+    const api = window.desktopApi
+    const [storageInfo, hostList, piModels] = await Promise.all([
+      api.storage.getInfo(),
+      api.hosts.list(),
+      api.chat.listModels('pi'),
+    ])
+    const snapshot = await api.workspace.load('local')
+    set({
+      dataDir: storageInfo.dataDir,
+      defaultDataDir: storageInfo.defaultDataDir,
+      hosts: hostList.hosts,
+      activeHostId: 'local',
+      modelsByEngine: { pi: piModels },
+      ready: true,
+    })
+    get().applySnapshot(snapshot)
+    // Fetch agy CLI models asynchronously so startup is never blocked by network latency
+    void get().refreshModels('agy')
+
+    // Clean up any prior IPC listeners (prevents duplicate events under React StrictMode)
+    for (const off of ipcCleanups) off()
+    ipcCleanups = []
+
+    ipcCleanups.push(
+      api.hosts.onStatusChange((ev) => {
+        set((s) => ({
+          hosts: s.hosts.map((h) => (h.id === ev.hostId ? { ...h, status: ev.status } : h)),
+        }))
+        const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
+        if (ev.hostId === (activeProj?.hostId ?? 'local') && ev.status === 'connected') {
+          void get().refreshModels('pi')
+          void get().refreshModels('agy')
+        }
+      }),
+    )
+    ipcCleanups.push(
+      api.workspace.onBotDocChanged((ev) => {
+        if (ev.hostId !== get().activeHostId) return
+        set((s) =>
+          ev.kind === 'soul'
+            ? { soul: { ...s.soul, [ev.botId]: ev.content } }
+            : { memory: { ...s.memory, [ev.botId]: ev.content } },
+        )
+      }),
+      api.workspace.onProjectMemoryChanged((ev) => {
+        if (ev.hostId !== get().activeHostId) return
+        set((s) => ({
+          projects: s.projects.map((p) => (p.id === ev.projectId ? { ...p, memory: ev.content } : p)),
+        }))
+      }),
+    )
+    ipcCleanups.push(
+      api.chat.onAgentEvent((scoped) => {
+        if (scoped.hostId !== get().activeHostId) return
+        const { messageId, sessionKey, conversationId, tabId, botId, event } = scoped
+        set((s) => {
+          const nextStreams = { ...s.activeStreams }
+          let nextMessages = s.messages
+          let nextTabs = s.directTabs
+
+          switch (event.type) {
+            case 'session_ready':
+              if (tabId) {
+                nextTabs = s.directTabs.map((t) =>
+                  t.id === tabId ? { ...t, externalSessionId: event.externalSessionId } : t,
+                )
+              }
+              break
+            case 'turn_start':
+              nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
+              break
+            case 'text_delta':
+              nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId ? { ...m, text: m.text + event.delta, streaming: true } : m,
+              )
+              break
+            case 'tool_start':
+              nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
+              nextMessages = s.messages.map((m) => {
+                if (m.id !== messageId) return m
+                if (m.tools?.some((t) => t.id === event.toolId)) return m
+                return {
+                  ...m,
+                  streaming: true,
+                  tools: [
+                    ...(m.tools ?? []),
+                    { id: event.toolId, name: event.name, target: event.target, status: 'running', output: '' },
+                  ],
+                }
+              })
+              break
+            case 'tool_update':
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      tools: (m.tools ?? []).map((t) => (t.id === event.toolId ? { ...t, output: event.output } : t)),
+                    }
+                  : m,
+              )
+              break
+            case 'tool_end':
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      tools: (m.tools ?? []).map((t) =>
+                        t.id === event.toolId ? { ...t, status: 'done', output: event.output } : t,
+                      ),
+                    }
+                  : m,
+              )
+              break
+            case 'interaction_request':
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      approval: {
+                        id: event.requestId,
+                        tool: event.title,
+                        command: event.detail || event.command || event.title,
+                        cwd: event.cwd || '~',
+                        risk: 'high',
+                        status: 'pending',
+                      },
+                    }
+                  : m,
+              )
+              break
+            case 'error':
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId
+                  ? { ...m, text: m.text ? `${m.text}\n\n⚠️ ${event.message}` : `⚠️ ${event.message}` }
+                  : m,
+              )
+              break
+            case 'turn_end':
+              delete nextStreams[sessionKey]
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId ? { ...m, streaming: false, text: m.text || '（无文本输出）' } : m,
+              )
+              break
+            default:
+              break
+          }
+          return { activeStreams: nextStreams, messages: nextMessages, directTabs: nextTabs }
+        })
+      }),
+    )
+  },
+
+  async switchHost(hostId) {
+    const res = await window.desktopApi.hosts.switch(hostId)
+    set({ hosts: res.hosts, activeHostId: res.activeHostId })
+    get().applySnapshot(res.snapshot)
+    void get().refreshModels('pi')
+    void get().refreshModels('agy')
+  },
+
+  async upsertHost(input) {
+    const res = await window.desktopApi.hosts.upsert(input)
+    set({ hosts: res.hosts, activeHostId: 'local' })
+  },
+
+  async removeHost(hostId) {
+    const res = await window.desktopApi.hosts.remove(hostId)
+    set({ hosts: res.hosts, activeHostId: 'local' })
+    get().applySnapshot(res.snapshot)
+  },
+
+  async updateActiveHostProfile(patch) {
+    const res = await window.desktopApi.hosts.updateProfile('local', patch)
+    set((s) => {
+      const name = res.host.profileName?.trim() || res.host.name
+      const nextMe: Person = {
+        ...s.people.me,
+        name,
+        initials: res.host.profileInitials || Array.from(name)[0] || '主',
+        avatarSeed: res.host.profileAvatarSeed,
+        logo: res.host.profileLogo,
+      }
+      return { hosts: res.hosts, people: { ...s.people, me: nextMe } }
+    })
+  },
+
+  async toggleHostConnection(hostId) {
+    const host = get().hosts.find((h) => h.id === hostId)
+    if (!host || host.kind === 'local') return
+    if (host.status === 'connected') {
+      await window.desktopApi.hosts.disconnect(hostId)
+    } else {
+      await window.desktopApi.hosts.connect(hostId)
+    }
+  },
+
+  async pickDataDir() {
+    return window.desktopApi.storage.pickDirectory()
+  },
+
+  async changeDataDir(nextDir, mode) {
+    const res = await window.desktopApi.storage.changeDataDir({ nextDir, mode })
+    if (res.ok) {
+      const hostList = await window.desktopApi.hosts.list()
+      const snapshot = await window.desktopApi.workspace.load(hostList.activeHostId)
+      set({ dataDir: res.dataDir, hosts: hostList.hosts, activeHostId: hostList.activeHostId })
+      get().applySnapshot(snapshot)
+    }
+    return res
+  },
+
+  async switchProject(projectId) {
+    const s = get()
+    const target = s.projects.find((p) => p.id === projectId)
+    if (!target) return
+    const firstGroup = s.conversations.find(
+      (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === projectId,
+    )
+    const firstBotId =
+      target.kind === 'general'
+        ? Object.values(s.people).find((p) => p.id !== 'me' && (p.scope ?? 'global') === 'global')?.id ?? ''
+        : target.botIds.find((id) => Boolean(s.people[id])) ?? ''
+    const nextSelected = firstGroup?.id ?? (firstBotId ? directConvId(projectId, firstBotId) : '')
+    set({
+      activeProjectId: projectId,
+      selectedConversationId: nextSelected,
+      activeBotId: firstBotId || s.activeBotId,
+    })
+    await window.desktopApi.workspace.setActiveProject(projectId)
+  },
+
+  async createProject(input) {
+    const { project, group, assistantBot } = await window.desktopApi.workspace.createProject(input)
+    set((s) => ({
+      people: assistantBot ? { ...s.people, [assistantBot.id]: assistantBot } : s.people,
+      projects: [...s.projects, project],
+      activeProjectId: project.id,
+      conversations: group ? [group, ...s.conversations] : s.conversations,
+      selectedConversationId: group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : ''),
+      activeBotId: project.botIds[0] ?? assistantBot?.id ?? s.activeBotId,
+    }))
+  },
+
+  async updateProject(projectId, patch) {
+    const updated = await window.desktopApi.workspace.updateProject(projectId, patch)
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+    }))
+  },
+
+  async deleteProject(projectId) {
+    await window.desktopApi.workspace.deleteProject(projectId)
+    set((s) => {
+      const nextProjects = s.projects.filter((p) => p.id !== projectId)
+      const nextActive = s.activeProjectId === projectId ? DEFAULT_PROJECT_ID : s.activeProjectId
+      const nextConvs = s.conversations.filter((c) => (c.projectId ?? DEFAULT_PROJECT_ID) !== projectId)
+      const firstGroup = nextConvs.find((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === nextActive)
+      return {
+        projects: nextProjects,
+        activeProjectId: nextActive,
+        conversations: nextConvs,
+        directTabs: s.directTabs.filter((t) => (t.projectId ?? DEFAULT_PROJECT_ID) !== projectId),
+        selectedConversationId: firstGroup?.id ?? nextConvs[0]?.id ?? '',
+      }
+    })
+  },
+
+  async toggleProjectBot(projectId, botId) {
+    const updated = await window.desktopApi.workspace.toggleProjectBot(projectId, botId)
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+    }))
+  },
+
+  async writeProjectMemory(projectId, content) {
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === projectId ? { ...p, memory: content } : p)),
+    }))
+    await window.desktopApi.workspace.writeProjectMemory(projectId, content)
+  },
+
+  selectConversation(id) {
+    const s = get()
+    const conv = s.conversations.find((c) => c.id === id)
+    const botId =
+      conv?.kind === 'direct'
+        ? (conv.members[1] ?? id)
+        : id.includes('::')
+          ? id.split('::')[1]
+          : s.people[id]
+            ? id
+            : s.activeBotId
+    set((st) => ({
+      selectedConversationId: id,
+      activeBotId: botId,
+      conversations: st.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
+    }))
+    void window.desktopApi.workspace.markRead(id)
+  },
+
+  async createBot(input) {
+    const { bot, conversation, defaultTab } = await window.desktopApi.workspace.createBot(input)
+    const projId = input.projectId ?? get().activeProjectId
+    set((s) => ({
+      people: { ...s.people, [bot.id]: bot },
+      projects: s.projects.map((p) => {
+        if (p.id === projId && p.kind === 'project') {
+          return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
+        }
+        if (p.id === GENERAL_PROJECT_ID && (bot.scope ?? 'global') === 'global') {
+          return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
+        }
+        return p
+      }),
+      conversations: [conversation, ...s.conversations],
+      directTabs: [...s.directTabs, defaultTab],
+      soul: { ...s.soul, [bot.id]: `# ${bot.name}\n\n${bot.role}` },
+      memory: { ...s.memory, [bot.id]: '' },
+      selectedConversationId: conversation.id,
+      activeBotId: bot.id,
+    }))
+  },
+
+  async updateBot(botId, patch) {
+    const updated = await window.desktopApi.workspace.updateBot(botId, patch)
+    set((s) => ({
+      people: { ...s.people, [botId]: updated },
+      conversations: s.conversations.map((c) =>
+        c.kind === 'direct' && c.members.includes(botId)
+          ? { ...c, name: updated.name, subtitle: updated.role }
+          : c,
+      ),
+    }))
+  },
+
+  async deleteBot(botId) {
+    await window.desktopApi.workspace.deleteBot(botId)
+    set((s) => {
+      const nextPeople = { ...s.people }
+      delete nextPeople[botId]
+      const nextConvs = s.conversations
+        .filter((c) => !(c.kind === 'direct' && c.members.includes(botId)))
+        .map((c) => {
+          const members = c.members.filter((m) => m !== botId)
+          return {
+            ...c,
+            members,
+            subtitle: c.kind === 'group' ? `${members.length - 1} 个 bot · 1 位成员` : c.subtitle,
+          }
+        })
+      const nextPanes = { ...s.paneState }
+      delete nextPanes[botId]
+      return {
+        people: nextPeople,
+        conversations: nextConvs,
+        messages: s.messages.filter((m) => m.sender !== botId && m.conversationId !== botId),
+        directTabs: s.directTabs.filter((t) => t.botId !== botId),
+        paneState: nextPanes,
+        activeBotId: Object.keys(nextPeople).find((k) => k !== 'me') ?? '',
+        selectedConversationId: s.selectedConversationId === botId ? (nextConvs[0]?.id ?? '') : s.selectedConversationId,
+      }
+    })
+  },
+
+  async createGroup(input) {
+    const { group, assistantBot } = await window.desktopApi.workspace.createGroup(input)
+    set((s) => ({
+      people: { ...s.people, [assistantBot.id]: assistantBot },
+      conversations: [group, ...s.conversations],
+      selectedConversationId: group.id,
+    }))
+  },
+
+  async updateGroup(groupId, patch) {
+    const updated = await window.desktopApi.workspace.updateGroup(groupId, patch)
+    set((s) => ({
+      conversations: s.conversations.map((c) => (c.id === groupId ? updated : c)),
+    }))
+  },
+
+  async deleteGroup(groupId) {
+    await window.desktopApi.workspace.deleteGroup(groupId)
+    const gaId = `ga-${groupId}`
+    set((s) => {
+      const nextConvs = s.conversations.filter((c) => c.id !== groupId)
+      const nextPeople = { ...s.people }
+      delete nextPeople[gaId]
+      return {
+        people: nextPeople,
+        conversations: nextConvs,
+        messages: s.messages.filter((m) => m.conversationId !== groupId),
+        selectedConversationId: s.selectedConversationId === groupId ? (nextConvs[0]?.id ?? '') : s.selectedConversationId,
+      }
+    })
+  },
+
+  async deleteArtifact(artifactId) {
+    await window.desktopApi.workspace.deleteArtifact(artifactId)
+    set((s) => ({
+      messages: s.messages.map((m) =>
+        m.artifacts?.some((a) => a.id === artifactId)
+          ? { ...m, artifacts: m.artifacts.filter((a) => a.id !== artifactId) }
+          : m,
+      ),
+    }))
+  },
+
+  async upsertTab(tab) {
+    await window.desktopApi.workspace.upsertTab(tab)
+    const projId = tab.projectId ?? get().activeProjectId
+    set((s) => {
+      const exists = s.directTabs.some((t) => t.id === tab.id)
+      const hasDefault = s.directTabs.some(
+        (t) => t.botId === tab.botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId,
+      )
+      const base = hasDefault
+        ? s.directTabs
+        : [
+            ...s.directTabs,
+            { id: defaultTabId(tab.botId, projId), botId: tab.botId, projectId: projId, title: '主会话', kind: 'chat' as const },
+          ]
+      return {
+        directTabs: exists ? base.map((t) => (t.id === tab.id ? tab : t)) : [...base, tab],
+      }
+    })
+  },
+
+  async closeTab(botId, tabId, paneKey, nextPane) {
+    await Promise.all([
+      window.desktopApi.workspace.closeTab(botId, tabId),
+      window.desktopApi.workspace.updatePaneState(paneKey, nextPane),
+    ])
+    set((s) => ({
+      directTabs: s.directTabs.filter((t) => t.id !== tabId),
+      messages: s.messages.filter((m) => m.tabId !== tabId),
+      paneState: { ...s.paneState, [paneKey]: nextPane },
+    }))
+  },
+
+  async updatePaneState(paneKey, pane) {
+    set((s) => ({ paneState: { ...s.paneState, [paneKey]: pane } }))
+    await window.desktopApi.workspace.updatePaneState(paneKey, pane)
+  },
+
+  async sendMessage(input) {
+    const res = await window.desktopApi.workspace.sendMessage(input)
+    set((s) => {
+      const nextStreams = { ...s.activeStreams }
+      for (const assistantMsg of res.assistantMessages) {
+        const matchedKey = Object.values(res.sessionKeys).find((k) =>
+          assistantMsg.tabId ? k.endsWith(`:${assistantMsg.tabId}`) : k.endsWith(`:${assistantMsg.sender}`),
+        )
+        if (matchedKey) {
+          nextStreams[matchedKey] = {
+            messageId: assistantMsg.id,
+            conversationId: assistantMsg.conversationId,
+            tabId: assistantMsg.tabId,
+            botId: assistantMsg.sender,
+          }
+        }
+      }
+      const streamingAssistants = res.assistantMessages.map((m) => ({ ...m, streaming: true }))
+      return {
+        messages: [...s.messages, res.userMessage, ...streamingAssistants],
+        activeStreams: nextStreams,
+      }
+    })
+    return res.userMessage
+  },
+
+  async abortStream(sessionKey) {
+    set((s) => {
+      const target = s.activeStreams[sessionKey]
+      const nextStreams = { ...s.activeStreams }
+      delete nextStreams[sessionKey]
+      return {
+        activeStreams: nextStreams,
+        messages: target
+          ? s.messages.map((m) => (m.id === target.messageId ? { ...m, streaming: false } : m))
+          : s.messages,
+      }
+    })
+    await window.desktopApi.chat.abort(sessionKey)
+  },
+
+  async resolveApproval(messageId, decision) {
+    const updated = await window.desktopApi.workspace.resolveApproval({ messageId, decision })
+    if (!updated) return
+    set((s) => ({
+      messages: s.messages.map((m) => (m.id === messageId ? { ...m, approval: updated.approval } : m)),
+    }))
+  },
+
+  async writeBotDoc(botId, kind, content) {
+    set((s) =>
+      kind === 'soul'
+        ? { soul: { ...s.soul, [botId]: content } }
+        : { memory: { ...s.memory, [botId]: content } },
+    )
+    await window.desktopApi.workspace.writeBotDoc(botId, kind, content)
+  },
+}))

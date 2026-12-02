@@ -1,0 +1,388 @@
+import { execFile } from 'child_process'
+import fs from 'fs'
+import os from 'os'
+import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
+import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
+import { expandTilde, resolveExecutable, resolveLoginShellPath } from '../runtime/path-resolver'
+import { BaseAgentAdapter, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import type { SpawnSpec } from './transport'
+
+const EFFORT_ORDER: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh']
+const EFFORT_ID_RE = /^(.+)-(low|medium|high|xhigh)$/
+const EFFORT_LABEL_RE = /\s*\((Low|Medium|High|XHigh)\)\s*$/i
+
+function parseAgyModelsOutput(stdout: string): ModelOption[] {
+  const grouped = new Map<string, ModelOption>()
+  const order: string[] = []
+
+  const addRaw = (rawId: string, rawLabel: string): void => {
+    const match = rawId.match(EFFORT_ID_RE)
+    if (match) {
+      const baseId = match[1]
+      const effort = match[2] as ThinkingLevel
+      const baseLabel = rawLabel.replace(EFFORT_LABEL_RE, '').trim() || baseId
+      let existing = grouped.get(baseId)
+      if (!existing) {
+        existing = {
+          id: baseId,
+          modelId: baseId,
+          label: baseLabel,
+          provider: 'agy',
+          reasoning: true,
+          supportedEfforts: [],
+          effortModelMap: {},
+        }
+        grouped.set(baseId, existing)
+        order.push(baseId)
+      }
+      if (!existing.supportedEfforts!.includes(effort)) {
+        existing.supportedEfforts!.push(effort)
+        existing.supportedEfforts!.sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b))
+      }
+      existing.effortModelMap![effort] = rawId
+      return
+    }
+
+    if (!grouped.has(rawId)) {
+      grouped.set(rawId, {
+        id: rawId,
+        modelId: rawId,
+        label: rawLabel || rawId,
+        provider: 'agy',
+        reasoning: false,
+      })
+      order.push(rawId)
+    }
+  }
+
+  for (const rawLine of stdout.split('\n')) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('Fetching ') || line.startsWith('Available ')) continue
+    const tabIdx = line.indexOf('\t')
+    if (tabIdx > 0) {
+      const id = line.slice(0, tabIdx).trim()
+      const label = line.slice(tabIdx + 1).trim() || id
+      if (id) addRaw(id, label)
+    } else {
+      const parts = line.split(/\s{2,}/)
+      const id = parts[0]?.trim()
+      const label = parts[1]?.trim() || id
+      if (id && !id.includes(' ')) addRaw(id, label)
+    }
+  }
+
+  return order.map((id) => grouped.get(id)!).filter(Boolean)
+}
+
+function summarizeStepTarget(step: Record<string, unknown>): string {
+  for (const key of ['command', 'path', 'file_path', 'query', 'url', 'title', 'tool_name']) {
+    if (typeof step[key] === 'string' && (step[key] as string).trim()) {
+      return (step[key] as string).trim().slice(0, 140)
+    }
+  }
+  if (step.args && typeof step.args === 'object') {
+    const args = step.args as Record<string, unknown>
+    for (const key of ['CommandLine', 'command', 'Path', 'path', 'query', 'Query']) {
+      if (typeof args[key] === 'string' && (args[key] as string).trim()) {
+        return (args[key] as string).trim().slice(0, 140)
+      }
+    }
+  }
+  return String(step.step_type ?? 'tool')
+}
+
+export class AgyAdapter extends BaseAgentAdapter {
+  readonly id: EngineId = 'agy'
+  private cachedModels = new Map<string, { at: number; models: ModelOption[] }>()
+  private injectedSystemSessions = new Set<string>()
+  private startedSteps = new Map<string, Set<number>>()
+
+  getCapabilities(): AdapterCapabilities {
+    return {
+      streaming: true,
+      sessionResume: true,
+      terminalAttach: true,
+      customModelId: true,
+      toolApproval: false,
+      hotModelSwitch: false,
+    }
+  }
+
+  async checkHealth(host: HostConfig): Promise<AdapterHealth> {
+    if (host.kind === 'remote') {
+      if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
+        return { available: false, reason: '远程主机未连接' }
+      }
+      try {
+        const res = await this.sshPool.execCommand(host.id, 'agy --help | head -n 1', 8000)
+        if (res.code === 0) {
+          return { available: true, version: 'agy (remote)' }
+        }
+        return { available: false, reason: res.stderr.trim() || '远端未找到 agy CLI' }
+      } catch (err) {
+        return { available: false, reason: err instanceof Error ? err.message : String(err) }
+      }
+    }
+
+    const bin = resolveExecutable('agy')
+    if (!bin) {
+      return { available: false, reason: '未在 PATH 中找到 agy 可执行文件' }
+    }
+    return { available: true, version: 'agy CLI' }
+  }
+
+  async listModels(host: HostConfig): Promise<ModelOption[]> {
+    const cached = this.cachedModels.get(host.id)
+    if (cached && Date.now() - cached.at < 60_000 && cached.models.length > 0) {
+      return cached.models
+    }
+
+    if (host.kind === 'remote') {
+      if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
+      try {
+        const res = await this.sshPool.execCommand(host.id, 'agy models', 12_000)
+        if (res.code !== 0) return []
+        const models = parseAgyModelsOutput(res.stdout)
+        if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })
+        return models
+      } catch {
+        return []
+      }
+    }
+
+    const bin = resolveExecutable('agy')
+    if (!bin) return []
+
+    return new Promise((resolve) => {
+      execFile(
+        bin,
+        ['models'],
+        {
+          timeout: 25_000,
+          env: { ...process.env, PATH: resolveLoginShellPath() },
+        },
+        (err, stdout) => {
+          if (err) {
+            resolve(cached?.models ?? [])
+            return
+          }
+          const models = parseAgyModelsOutput(String(stdout ?? ''))
+          if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })
+          resolve(models)
+        },
+      )
+    })
+  }
+
+  private resolveModelAndEffort(
+    hostId: string,
+    rawModel?: string,
+    thinkingLevel?: ThinkingLevel,
+  ): { concreteModel?: string; effort?: ThinkingLevel } {
+    const trimmed = rawModel?.trim()
+    if (!trimmed) {
+      return { effort: thinkingLevel || undefined }
+    }
+
+    const legacyMatch = trimmed.match(EFFORT_ID_RE)
+    const baseId = legacyMatch ? legacyMatch[1] : trimmed
+    const embeddedEffort = legacyMatch ? (legacyMatch[2] as ThinkingLevel) : undefined
+    const requestedEffort = thinkingLevel || embeddedEffort
+
+    const cached = this.cachedModels.get(hostId)?.models ?? []
+    const option = cached.find((m) => m.id === baseId || m.modelId === baseId)
+
+    if (option?.effortModelMap && Object.keys(option.effortModelMap).length > 0) {
+      const map = option.effortModelMap
+      if (requestedEffort && map[requestedEffort]) {
+        return { concreteModel: map[requestedEffort], effort: requestedEffort }
+      }
+      // Default to medium -> high -> first available variant
+      const fallbackEffort: ThinkingLevel = map.medium
+        ? 'medium'
+        : map.high
+          ? 'high'
+          : (option.supportedEfforts?.[0] ?? 'medium')
+      return {
+        concreteModel: map[fallbackEffort] ?? Object.values(map)[0] ?? trimmed,
+        effort: requestedEffort || undefined,
+      }
+    }
+
+    // If cache is cold and user selected a known base model without suffix, map to concrete agy ID
+    if (!legacyMatch && /^(gemini-4-|claude-)/.test(trimmed)) {
+      const eff: ThinkingLevel = requestedEffort || 'medium'
+      return { concreteModel: `${trimmed}-${eff}`, effort: requestedEffort || undefined }
+    }
+
+    return {
+      concreteModel: trimmed,
+      effort: requestedEffort || undefined,
+    }
+  }
+
+  protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
+    const args: string[] = ['--input-format', 'stream-json', '--output-format', 'stream-json']
+
+    const { concreteModel, effort } = this.resolveModelAndEffort(input.host.id, input.model, input.thinkingLevel)
+    if (concreteModel) {
+      args.push('--model', concreteModel)
+    }
+    if (effort) {
+      args.push('--effort', effort)
+    }
+    if (input.externalSessionId?.trim()) {
+      args.push('--conversation', input.externalSessionId.trim())
+    }
+
+    const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
+    if (mode === 'allow-all') {
+      args.push('--dangerously-skip-permissions')
+    } else if (mode === 'allow-read-ask-write') {
+      args.push('--mode', 'auto')
+    }
+
+    if (input.host.kind === 'remote') {
+      return { command: 'agy', args, cwd: input.cwd || '~' }
+    }
+
+    const bin = resolveExecutable('agy')
+    if (!bin) {
+      throw new Error('未找到 agy 可执行文件，请先安装 Antigravity CLI')
+    }
+    const resolvedCwd = expandTilde(input.cwd || '~')
+    const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
+    return { command: bin, args, cwd }
+  }
+
+  protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {
+    // agy CLI selects model via --model flag at spawn time; dispose so next turn respawns with --conversation
+    await this.disposeSession(session.sessionKey)
+  }
+
+  protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
+    const shouldInjectSystem =
+      Boolean(input.systemPrompt?.trim()) && !this.injectedSystemSessions.has(session.sessionKey)
+    const content = shouldInjectSystem
+      ? `<system_context>\n${input.systemPrompt!.trim()}\n</system_context>\n\n${input.promptText}`
+      : input.promptText
+
+    if (shouldInjectSystem) {
+      this.injectedSystemSessions.add(session.sessionKey)
+    }
+
+    this.startedSteps.set(session.sessionKey, new Set())
+    session.emit({ type: 'turn_start', runId })
+    session.transport.writeLine(
+      JSON.stringify({
+        event: 'user',
+        message: { content },
+      }),
+    )
+  }
+
+  protected async dispatchAbort(session: ManagedSession): Promise<void> {
+    session.transport.kill('SIGINT')
+    this.injectedSystemSessions.delete(session.sessionKey)
+    this.startedSteps.delete(session.sessionKey)
+  }
+
+  protected async dispatchInteractionReply(_session: ManagedSession, _reply: InteractionReply): Promise<void> {
+    // agy stream-json currently handles permissions via --mode / --dangerously-skip-permissions
+  }
+
+  protected handleProtocolLine(session: ManagedSession, line: string): void {
+    let msg: Record<string, unknown>
+    try {
+      msg = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      return
+    }
+
+    const eventType = String(msg.event ?? '')
+    const runId = session.activeRunId ?? 'unknown'
+
+    if (eventType === 'init') {
+      const convId = typeof msg.conversation_id === 'string' ? msg.conversation_id : ''
+      if (convId) {
+        session.externalSessionId = convId
+        session.emit({ type: 'session_ready', externalSessionId: convId })
+      }
+      return
+    }
+
+    if (eventType === 'step_update' && msg.step_update && typeof msg.step_update === 'object') {
+      const step = msg.step_update as Record<string, unknown>
+      const stepType = String(step.step_type ?? '')
+      const state = String(step.state ?? '')
+      const stepIdx = typeof step.step_index === 'number' ? step.step_index : -1
+
+      if (stepType === 'user_input') return
+
+      if (stepType === 'agent_response') {
+        if (typeof step.text_delta === 'string' && step.text_delta.length > 0) {
+          session.emit({ type: 'text_delta', runId, delta: step.text_delta })
+        }
+        return
+      }
+
+      if (stepType === 'thinking') {
+        if (typeof step.thinking_delta === 'string' && step.thinking_delta.length > 0) {
+          session.emit({ type: 'thinking_delta', runId, delta: step.thinking_delta })
+        }
+        return
+      }
+
+      // Tool execution steps
+      if (stepIdx >= 0) {
+        const toolId = `agy-step-${runId}-${stepIdx}`
+        let seen = this.startedSteps.get(session.sessionKey)
+        if (!seen) {
+          seen = new Set()
+          this.startedSteps.set(session.sessionKey, seen)
+        }
+        if (!seen.has(stepIdx)) {
+          seen.add(stepIdx)
+          session.emit({
+            type: 'tool_start',
+            runId,
+            toolId,
+            name: stepType || 'tool',
+            target: summarizeStepTarget(step),
+          })
+        }
+        if (state === 'DONE' || state === 'ERROR' || state === 'CANCELLED') {
+          const output =
+            typeof step.output === 'string'
+              ? step.output
+              : typeof step.text_delta === 'string'
+                ? step.text_delta
+                : ''
+          session.emit({
+            type: 'tool_end',
+            runId,
+            toolId,
+            output: output.slice(0, 800),
+            ok: state === 'DONE',
+          })
+        }
+      }
+      return
+    }
+
+    if (eventType === 'result' && msg.result && typeof msg.result === 'object') {
+      const result = msg.result as Record<string, unknown>
+      const convId = typeof result.conversation_id === 'string' ? result.conversation_id : ''
+      if (convId && !session.externalSessionId) {
+        session.externalSessionId = convId
+        session.emit({ type: 'session_ready', externalSessionId: convId })
+      }
+      if (result.status === 'ERROR' && typeof result.error === 'string' && result.error) {
+        session.emit({ type: 'error', runId, message: result.error })
+      }
+      session.busy = false
+      session.activeRunId = null
+      session.emit({ type: 'turn_end', runId })
+    }
+  }
+}

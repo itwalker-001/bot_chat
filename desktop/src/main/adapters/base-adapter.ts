@@ -1,0 +1,291 @@
+import crypto from 'crypto'
+import type { AdapterCapabilities, AdapterHealth, AgentEvent, ModelOption } from '../../shared/events'
+import type { EngineId, HostConfig, ThinkingLevel, ToolPermissionPolicy } from '../../shared/types'
+import type { SshPool } from '../runtime/ssh-pool'
+import { SshProcessTransport } from './ssh-transport'
+import { LocalProcessTransport, type ProcessTransport, type SpawnSpec } from './transport'
+
+function shellQuote(arg: string): string {
+  return `'${arg.replace(/'/g, `'\\''`)}'`
+}
+
+export interface AdapterSendInput {
+  sessionKey: string
+  host: HostConfig
+  botId: string
+  cwd: string
+  model?: string
+  thinkingLevel?: ThinkingLevel
+  systemPrompt?: string
+  promptText: string
+  externalSessionId?: string
+  sessionDir?: string
+  skillsDir?: string
+  toolPolicy?: ToolPermissionPolicy
+  guardExtensionPath?: string
+  streamingBehavior?: 'steer' | 'followUp'
+}
+
+export interface InteractionReply {
+  requestId: string
+  confirmed?: boolean
+  value?: string
+  cancelled?: boolean
+}
+
+export interface PendingRpcRequest {
+  resolve: (data: unknown) => void
+  reject: (err: Error) => void
+  timer: NodeJS.Timeout
+}
+
+export interface ManagedSession {
+  sessionKey: string
+  hostId: string
+  botId: string
+  cwd: string
+  model?: string
+  thinkingLevel?: ThinkingLevel
+  policySignature: string
+  transport: ProcessTransport
+  activeRunId: string | null
+  busy: boolean
+  lastUsedAt: number
+  emit: (event: AgentEvent) => void
+  pendingRequests: Map<string, PendingRpcRequest>
+  stderrTail: string[]
+  externalSessionId?: string
+}
+
+const IDLE_TTL_MS = 15 * 60 * 1000
+const RPC_TIMEOUT_MS = 30_000
+
+/**
+ * Abstract Template-Method Base Class for all Agent Adapters (Pi, Claude Code, Codex, ...).
+ * Centralizes session pooling, JSONL request-response correlation, idle cleanup, and graceful teardown.
+ */
+export abstract class BaseAgentAdapter {
+  abstract readonly id: EngineId
+  abstract getCapabilities(): AdapterCapabilities
+  abstract checkHealth(host: HostConfig): Promise<AdapterHealth>
+  abstract listModels(host: HostConfig): Promise<ModelOption[]>
+
+  protected sessions = new Map<string, ManagedSession>()
+  protected readonly sshPool?: SshPool
+  private readonly sweepTimer: NodeJS.Timeout
+
+  constructor(sshPool?: SshPool) {
+    this.sshPool = sshPool
+    this.sweepTimer = setInterval(() => this.sweepIdleSessions(), 60_000)
+    this.sweepTimer.unref()
+  }
+
+  protected async createTransport(spec: SpawnSpec, host: HostConfig): Promise<ProcessTransport> {
+    if (host.kind === 'remote') {
+      if (!this.sshPool) {
+        throw new Error('SSH 连接池未初始化')
+      }
+      const cwdExpr = spec.cwd && spec.cwd !== '~' ? `cd ${shellQuote(spec.cwd)} 2>/dev/null || cd ~` : 'cd ~'
+      const cmdLine = [spec.command, ...spec.args].map(shellQuote).join(' ')
+      const remoteCmd = `bash -lc ${shellQuote(`${cwdExpr} && exec ${cmdLine}`)}`
+      const stream = await this.sshPool.execStream(host.id, remoteCmd)
+      return new SshProcessTransport(stream)
+    }
+    return new LocalProcessTransport(spec)
+  }
+
+  protected sendRpcRequest(session: ManagedSession, payload: Record<string, unknown>, timeoutMs = RPC_TIMEOUT_MS): Promise<unknown> {
+    const id = `rpc-${crypto.randomUUID().slice(0, 8)}`
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.pendingRequests.delete(id)
+        reject(new Error(`RPC 请求超时 (${String(payload.type ?? 'unknown')})`))
+      }, timeoutMs)
+      session.pendingRequests.set(id, { resolve, reject, timer })
+      try {
+        session.transport.writeLine(JSON.stringify({ id, ...payload }))
+      } catch (err) {
+        clearTimeout(timer)
+        session.pendingRequests.delete(id)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
+  protected resolveRpcResponse(session: ManagedSession, id: string, success: boolean, data: unknown, errorMsg?: string): boolean {
+    const pending = session.pendingRequests.get(id)
+    if (!pending) return false
+    clearTimeout(pending.timer)
+    session.pendingRequests.delete(id)
+    if (success) {
+      pending.resolve(data)
+    } else {
+      pending.reject(new Error(errorMsg || 'RPC request failed'))
+    }
+    return true
+  }
+
+  private async ensureSession(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<ManagedSession> {
+    const existing = this.sessions.get(input.sessionKey)
+    const policySignature = JSON.stringify(input.toolPolicy ?? null)
+    const modelMatches =
+      this.getCapabilities().hotModelSwitch ||
+      input.model === undefined ||
+      input.model === existing?.model
+    if (
+      existing &&
+      existing.transport.isAlive() &&
+      existing.cwd === input.cwd &&
+      existing.policySignature === policySignature &&
+      existing.thinkingLevel === (input.thinkingLevel ?? '') &&
+      modelMatches
+    ) {
+      existing.emit = emit
+      existing.lastUsedAt = Date.now()
+      if (input.model !== undefined && input.model !== existing.model) {
+        await this.dispatchSetModel(existing, input.model)
+        existing.model = input.model
+      }
+      return existing
+    }
+
+    if (existing) {
+      await this.disposeSession(input.sessionKey)
+    }
+
+    const spec = await this.buildSpawnSpec(input)
+    const transport = await this.createTransport(spec, input.host)
+    const session: ManagedSession = {
+      sessionKey: input.sessionKey,
+      hostId: input.host.id,
+      botId: input.botId,
+      cwd: input.cwd,
+      model: input.model,
+      thinkingLevel: input.thinkingLevel ?? '',
+      policySignature,
+      transport,
+      activeRunId: null,
+      busy: false,
+      lastUsedAt: Date.now(),
+      emit,
+      pendingRequests: new Map(),
+      stderrTail: [],
+      externalSessionId: input.externalSessionId,
+    }
+
+    transport.onLine((line) => {
+      session.lastUsedAt = Date.now()
+      this.handleProtocolLine(session, line)
+    })
+
+    transport.onStderr((chunk) => {
+      session.stderrTail.push(chunk)
+      if (session.stderrTail.length > 30) session.stderrTail.shift()
+    })
+
+    transport.onExit((code) => {
+      for (const [, pending] of session.pendingRequests) {
+        clearTimeout(pending.timer)
+        pending.reject(new Error(`Agent 进程已退出 (code=${code})`))
+      }
+      session.pendingRequests.clear()
+      if (session.busy && session.activeRunId) {
+        const tail = session.stderrTail.join('').trim()
+        session.emit({
+          type: 'error',
+          runId: session.activeRunId,
+          message: tail ? `进程异常退出 (code=${code}): ${tail.slice(-240)}` : `进程意外退出 (code=${code})`,
+        })
+        session.emit({ type: 'turn_end', runId: session.activeRunId, aborted: true })
+      }
+      session.busy = false
+      session.activeRunId = null
+      if (this.sessions.get(input.sessionKey) === session) {
+        this.sessions.delete(input.sessionKey)
+      }
+    })
+
+    this.sessions.set(input.sessionKey, session)
+    await this.onSessionStarted(session, input)
+    return session
+  }
+
+  async sendMessage(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<string> {
+    const session = await this.ensureSession(input, emit)
+    const runId = crypto.randomUUID()
+    session.activeRunId = runId
+    session.busy = true
+    session.lastUsedAt = Date.now()
+    await this.dispatchPrompt(session, input, runId)
+    return runId
+  }
+
+  async abort(sessionKey: string): Promise<void> {
+    const session = this.sessions.get(sessionKey)
+    if (!session || !session.transport.isAlive()) return
+    await this.dispatchAbort(session)
+  }
+
+  async replyInteraction(sessionKey: string, reply: InteractionReply): Promise<void> {
+    const session = this.sessions.get(sessionKey)
+    if (!session || !session.transport.isAlive()) return
+    await this.dispatchInteractionReply(session, reply)
+  }
+
+  async disposeSession(sessionKey: string): Promise<void> {
+    const session = this.sessions.get(sessionKey)
+    if (!session) return
+    this.sessions.delete(sessionKey)
+    try {
+      if (session.transport.isAlive()) {
+        await this.dispatchAbort(session)
+      }
+    } catch {
+      // ignore abort error during teardown
+    }
+    session.transport.kill('SIGTERM')
+    const killTimer = setTimeout(() => {
+      if (session.transport.isAlive()) {
+        session.transport.kill('SIGKILL')
+      }
+    }, 3000)
+    killTimer.unref()
+  }
+
+  async disposeHostSessions(hostId: string): Promise<void> {
+    const keys = Array.from(this.sessions.entries())
+      .filter(([, s]) => s.hostId === hostId)
+      .map(([k]) => k)
+    await Promise.all(keys.map((k) => this.disposeSession(k)))
+  }
+
+  async disposeBotSessions(hostId: string, botId: string): Promise<void> {
+    const keys = Array.from(this.sessions.entries())
+      .filter(([, s]) => s.hostId === hostId && s.botId === botId)
+      .map(([k]) => k)
+    await Promise.all(keys.map((k) => this.disposeSession(k)))
+  }
+
+  async disposeAll(): Promise<void> {
+    clearInterval(this.sweepTimer)
+    await Promise.all(Array.from(this.sessions.keys()).map((k) => this.disposeSession(k)))
+  }
+
+  private sweepIdleSessions(): void {
+    const now = Date.now()
+    for (const [key, session] of this.sessions.entries()) {
+      if (!session.busy && now - session.lastUsedAt > IDLE_TTL_MS) {
+        void this.disposeSession(key)
+      }
+    }
+  }
+
+  // --- Subclass protocol hooks ---
+  protected abstract buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec>
+  protected async onSessionStarted(_session: ManagedSession, _input: AdapterSendInput): Promise<void> {}
+  protected async dispatchSetModel(_session: ManagedSession, _model: string): Promise<void> {}
+  protected abstract dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void>
+  protected abstract dispatchAbort(session: ManagedSession): Promise<void>
+  protected abstract dispatchInteractionReply(session: ManagedSession, reply: InteractionReply): Promise<void>
+  protected abstract handleProtocolLine(session: ManagedSession, line: string): void
+}

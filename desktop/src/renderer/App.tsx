@@ -1,0 +1,3274 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import * as Popover from '@radix-ui/react-popover'
+import {
+  ArrowRight,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Columns2,
+  Eye,
+  EyeOff,
+  FileText,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  GitCommitHorizontal,
+  Globe,
+  HardDrive,
+  Laptop,
+  Layers,
+  LockKeyhole,
+  MessageCircle,
+  Moon,
+  Paperclip,
+  Pencil,
+  Plug,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Server,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Sun,
+  TerminalSquare,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
+import type { BotSkillInfo } from '@shared/ipc'
+import {
+  DEFAULT_PROJECT_ID,
+  contextScopeLabels,
+  defaultTabId,
+  directConvId,
+  directPaneKey,
+  engineNames,
+  type Accessory,
+  type ArtifactRef,
+  type AuthMethod,
+  type BotScope,
+  type ContextScope,
+  type Conversation,
+  type DirectTab,
+  type DirectTabKind,
+  type EngineId,
+  type GroupDraft,
+  type GroupHandoff,
+  type HostConfig,
+  type Message,
+  type RoutePreview,
+} from '@shared/types'
+import {
+  accessories,
+  Avatar,
+  AvatarChoices,
+  GeneratedAvatar,
+  GroupAvatar,
+  HostAvatar,
+  PeopleContext,
+} from './components/Avatars'
+import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './components/ModelFields'
+import { BotDocDialog } from './components/BotDocDialog'
+import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
+import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
+import { MessageBubble, MessageExtras } from './components/MessageCards'
+import { TerminalView } from './components/TerminalView'
+import { useWorkspaceStore } from './store/useWorkspaceStore'
+
+const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
+  `${dataDir.replace(/[\\/]+$/, '')}/hosts/${hostId}/bot-chat.sqlite`
+
+function ConversationItem({
+  c,
+  active,
+  last,
+  botScope,
+  onClick,
+}: {
+  c: Conversation
+  active: boolean
+  last?: Message
+  botScope?: BotScope
+  onClick: () => void
+}) {
+  return (
+    <button className={`conversation-item ${active ? 'selected' : ''}`} onClick={onClick}>
+      <span className="item-avatar">
+        {c.kind === 'group' ? <GroupAvatar group={c} /> : <Avatar id={c.members[1]} />}
+      </span>
+      <span className="item-content">
+        <span className="item-top">
+          <strong className="item-name-row">
+            {c.name}
+            {c.kind === 'direct' && botScope && (
+              <span className={`scope-pill ${botScope === 'global' ? 'is-global' : 'is-project'}`}>
+                {botScope === 'global' ? '全局' : '专属'}
+              </span>
+            )}
+          </strong>
+          <small>{last?.time ?? ''}</small>
+        </span>
+        <span className="item-bottom">
+          <span>{last ? (last.sender === 'me' ? '我: ' : '') + last.text : c.subtitle}</span>
+          {Boolean(c.unread) && <b>{c.unread}</b>}
+        </span>
+      </span>
+    </button>
+  )
+}
+
+export default function App() {
+  const store = useWorkspaceStore()
+  const {
+    ready,
+    dataDir,
+    defaultDataDir,
+    hosts,
+    activeHostId,
+    projects,
+    activeProjectId,
+    people,
+    conversations,
+    messages,
+    soul,
+    memory,
+    directTabs,
+    paneState,
+    selectedConversationId,
+    activeBotId,
+    modelsByEngine,
+    activeStreams,
+  } = store
+
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('bot-chat-theme') === 'dark' ? 'dark' : 'light'
+    } catch {
+      return 'light'
+    }
+  })
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      localStorage.setItem('bot-chat-theme', theme)
+    } catch {
+      // ignore
+    }
+  }, [theme])
+
+  useEffect(() => {
+    void store.init()
+  }, [])
+
+  // UI transient states
+  const [query, setQuery] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [showMembers, setShowMembers] = useState(true)
+  const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance'>('info')
+  const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
+  const [editingTabId, setEditingTabId] = useState<string | null>(null)
+  const [editingTabTitle, setEditingTabTitle] = useState('')
+  const [contextScope, setContextScope] = useState<ContextScope>('sinceLast')
+  const [mentionOpen, setMentionOpen] = useState(false)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [expandedRouteMsgId, setExpandedRouteMsgId] = useState<string | null>(null)
+  const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({})
+  const [expandedArtifactIds, setExpandedArtifactIds] = useState<Record<string, boolean>>({})
+  const [pinnedArtifacts, setPinnedArtifacts] = useState<Record<string, ArtifactRef[]>>({})
+  const [sendWarning, setSendWarning] = useState('')
+  const [syncedMsgIds, setSyncedMsgIds] = useState<Record<string, boolean>>({})
+
+  // Dialog states
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [profileTab, setProfileTab] = useState<'hosts' | 'identity' | 'storage'>('hosts')
+  const [dataDirDraft, setDataDirDraft] = useState('')
+  const [migrateMode, setMigrateMode] = useState<'move' | 'switch'>('move')
+  const [storageNotice, setStorageNotice] = useState('')
+  const [storageError, setStorageError] = useState('')
+
+  const [connectOpen, setConnectOpen] = useState(false)
+  const [editingHostId, setEditingHostId] = useState<string | null>(null)
+  const [connHost, setConnHost] = useState('')
+  const [connPort, setConnPort] = useState('22')
+  const [connUser, setConnUser] = useState('root')
+  const [connAuth, setConnAuth] = useState<AuthMethod>('password')
+  const [connPassword, setConnPassword] = useState('')
+  const [showConnPassword, setShowConnPassword] = useState(false)
+  const [connKeyPath, setConnKeyPath] = useState('~/.ssh/id_ed25519')
+  const [connPassphrase, setConnPassphrase] = useState('')
+  const [showConnPassphrase, setShowConnPassphrase] = useState(false)
+  const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
+  const [connAlias, setConnAlias] = useState('')
+  const [connProxyJump, setConnProxyJump] = useState('')
+  const [connKeepAlive, setConnKeepAlive] = useState('30')
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string
+    description: string
+    confirmLabel: string
+    onConfirm: () => Promise<void>
+  } | null>(null)
+  const [docModalOpen, setDocModalOpen] = useState(false)
+  const [docModalKind, setDocModalKind] = useState<'soul' | 'memory'>('soul')
+  const [skillsModalOpen, setSkillsModalOpen] = useState(false)
+  const [toolPolicyModalOpen, setToolPolicyModalOpen] = useState(false)
+  const [createProjectOpen, setCreateProjectOpen] = useState(false)
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
+  const [projectMemoryOpen, setProjectMemoryOpen] = useState(false)
+  const [newBotScope, setNewBotScope] = useState<BotScope>('project')
+  const [botSkills, setBotSkills] = useState<{ skillsDir: string; skills: BotSkillInfo[] }>({
+    skillsDir: '',
+    skills: [],
+  })
+  const [skillsLoading, setSkillsLoading] = useState(false)
+
+  const refreshBotSkills = async (botId: string) => {
+    if (!botId) return
+    setSkillsLoading(true)
+    try {
+      const res = await window.desktopApi.workspace.listBotSkills(botId)
+      setBotSkills(res)
+    } catch {
+      setBotSkills({ skillsDir: '', skills: [] })
+    } finally {
+      setSkillsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if ((showMembers || skillsModalOpen) && activeBotId && people[activeBotId]) {
+      void refreshBotSkills(activeBotId)
+    }
+  }, [showMembers, skillsModalOpen, activeBotId, activeHostId])
+  const [newName, setNewName] = useState('')
+  const [newGroupLogo, setNewGroupLogo] = useState('')
+  const [newMembers, setNewMembers] = useState<string[]>([])
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false)
+  const [groupDraft, setGroupDraft] = useState<GroupDraft | null>(null)
+  const [directOpen, setDirectOpen] = useState(false)
+
+  const [botOpen, setBotOpen] = useState(false)
+  const [newBotName, setNewBotName] = useState('')
+  const [newBotRole, setNewBotRole] = useState('')
+  const [newBotCwd, setNewBotCwd] = useState('')
+  const [newBotLogo, setNewBotLogo] = useState('')
+  const [newBotAccessory, setNewBotAccessory] = useState<Accessory>('none')
+  const [newBotSeed, setNewBotSeed] = useState('beam:moss')
+  const [newBotEngine, setNewBotEngine] = useState<EngineId>('pi')
+  const [newBotModel, setNewBotModel] = useState('')
+  const [logoError, setLogoError] = useState('')
+
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const groupInputRef = useRef<HTMLTextAreaElement>(null)
+  const groupLogoInputRef = useRef<HTMLInputElement>(null)
+
+  const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0]
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0]
+  const effectiveProjectId = activeProject?.id ?? DEFAULT_PROJECT_ID
+  const globalBots = useMemo(
+    () => Object.values(people).filter((p) => p.id !== 'me' && (p.scope ?? 'global') === 'global'),
+    [people],
+  )
+  const projectBotIds = useMemo(() => {
+    if (!activeProject) return Object.keys(people).filter((id) => id !== 'me')
+    if (activeProject.kind === 'general') return globalBots.map((b) => b.id)
+    const groupAssistantIds = conversations
+      .filter((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === activeProject.id)
+      .map((g) => `ga-${g.id}`)
+      .filter((id) => Boolean(people[id]))
+    return Array.from(new Set([...groupAssistantIds, ...activeProject.botIds.filter((id) => Boolean(people[id]))]))
+  }, [activeProject, globalBots, people, conversations])
+  const projectConversations = useMemo(() => {
+    const groups = conversations.filter(
+      (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === effectiveProjectId,
+    )
+    const directs: Conversation[] = projectBotIds.map((botId) => {
+      const cid = directConvId(effectiveProjectId, botId)
+      const existing = conversations.find((c) => c.id === cid)
+      if (existing) return existing
+      const p = people[botId]
+      return {
+        id: cid,
+        projectId: effectiveProjectId,
+        name: p?.name ?? botId,
+        kind: 'direct',
+        subtitle: p?.role ?? '',
+        members: ['me', botId],
+      }
+    })
+    return [...groups, ...directs]
+  }, [conversations, effectiveProjectId, projectBotIds, people])
+
+  const conversation = useMemo(() => {
+    const found = projectConversations.find((c) => c.id === selectedConversationId)
+    if (found) return found
+    // Allow opening direct chat with a per-group assistant (ga-*) clicked from Group Details
+    const candidateBotId = selectedConversationId.includes('::')
+      ? selectedConversationId.split('::')[1]
+      : selectedConversationId
+    const assistant = people[candidateBotId]
+    if (assistant && candidateBotId.startsWith('ga-')) {
+      return {
+        id: selectedConversationId,
+        projectId: effectiveProjectId,
+        name: assistant.name,
+        kind: 'direct' as const,
+        subtitle: assistant.role,
+        members: ['me', assistant.id],
+      }
+    }
+    return projectConversations[0]
+  }, [projectConversations, selectedConversationId, people, effectiveProjectId])
+  const visible = useMemo(
+    () => messages.filter((m) => m.conversationId === conversation?.id),
+    [messages, conversation?.id],
+  )
+  const filtered = projectConversations.filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
+  const directBotId = conversation?.kind === 'direct' ? conversation.members[1] : ''
+  const activePaneKey = directBotId ? directPaneKey(effectiveProjectId, directBotId) : ''
+
+  const getBotTabs = (botId: string, projId = effectiveProjectId): DirectTab[] => {
+    const tabs = directTabs.filter(
+      (t) => t.botId === botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId,
+    )
+    return tabs.length
+      ? tabs
+      : [{ id: defaultTabId(botId, projId), botId, projectId: projId, title: '主会话', kind: 'chat' }]
+  }
+
+  const currentBotTabs = directBotId ? getBotTabs(directBotId) : []
+  const currentPane = activePaneKey ? paneState[activePaneKey] : undefined
+  const primaryTab = currentBotTabs.find((t) => t.id === currentPane?.activeTabId) ?? currentBotTabs[0]
+  const secondaryTab = currentPane?.splitTabId
+    ? currentBotTabs.find((t) => t.id === currentPane.splitTabId && t.id !== primaryTab?.id)
+    : undefined
+  const isSplit = Boolean(secondaryTab)
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [conversation?.id, visible.length])
+
+  if (!ready || !activeHost) {
+    return (
+      <div className="app" style={{ alignItems: 'center', justifyContent: 'center' }}>
+        <div className="empty-chat" style={{ paddingTop: 0 }}>
+          <Sparkles size={24} />
+          <p>正在加载 Bot Chat 工作空间…</p>
+        </div>
+      </div>
+    )
+  }
+
+  function readLogo(file: File | undefined, onRead: (value: string) => void) {
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 180_000) {
+      setLogoError('仅支持 180 KB 以内的 PNG、JPEG 或 WebP 图片')
+      return
+    }
+    setLogoError('')
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') onRead(reader.result)
+    }
+    reader.readAsDataURL(file)
+  }
+
+  function handleSelectConversation(id: string) {
+    store.selectConversation(id)
+    setShowMembers(true)
+    setBotDetailTab('info')
+    setFocusedPane('primary')
+    setEditingTabId(null)
+    setMentionOpen(false)
+    setMentionIndex(0)
+    setSendWarning('')
+  }
+
+  function openConnectModal() {
+    setEditingHostId(null)
+    setConnHost('')
+    setConnPort('22')
+    setConnUser('root')
+    setConnAuth('password')
+    setConnPassword('')
+    setShowConnPassword(false)
+    setConnKeyPath('~/.ssh/id_ed25519')
+    setConnPassphrase('')
+    setShowConnPassphrase(false)
+    setConnAlias('')
+    setConnProxyJump('')
+    setConnKeepAlive('30')
+    setConnAdvancedOpen(false)
+    setConnectOpen(true)
+  }
+
+  function openEditHostModal(host: HostConfig) {
+    setEditingHostId(host.id)
+    setConnHost(host.host ?? '')
+    setConnPort(host.port ?? '22')
+    setConnUser(host.username ?? 'root')
+    setConnAuth(host.authMethod ?? 'key')
+    setConnPassword('')
+    setShowConnPassword(false)
+    setConnKeyPath(host.keyPath ?? '~/.ssh/id_ed25519')
+    setConnPassphrase('')
+    setShowConnPassphrase(false)
+    setConnAlias(host.name !== host.host ? host.name : '')
+    setConnProxyJump(host.proxyJump ?? '')
+    setConnKeepAlive(host.keepAliveSec ?? '30')
+    setConnAdvancedOpen(Boolean(host.proxyJump || host.name !== host.host))
+    setConnectOpen(true)
+  }
+
+  const connPreview = `${connUser.trim() || 'user'}@${connHost.trim() || 'host'}:${connPort.trim() || '22'}`
+  const canSubmitConnection = Boolean(
+    connHost.trim() &&
+      connUser.trim() &&
+      (connAuth === 'password' ? Boolean(editingHostId) || Boolean(connPassword.trim()) : connKeyPath.trim()),
+  )
+
+  async function submitConnection() {
+    if (!canSubmitConnection) return
+    await store.upsertHost({
+      id: editingHostId ?? undefined,
+      name: connAlias.trim() || connHost.trim(),
+      host: connHost.trim(),
+      port: connPort.trim() || '22',
+      username: connUser.trim(),
+      authMethod: connAuth,
+      password: connAuth === 'password' ? connPassword.trim() || undefined : undefined,
+      keyPath: connAuth === 'key' ? connKeyPath.trim() : undefined,
+      passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
+      proxyJump: connProxyJump.trim() || undefined,
+      keepAliveSec: connKeepAlive.trim() || undefined,
+    })
+    setConnectOpen(false)
+    setEditingHostId(null)
+  }
+
+  async function handlePickDataDir() {
+    const picked = await store.pickDataDir()
+    if (picked) {
+      setDataDirDraft(picked)
+      setStorageNotice('')
+      setStorageError('')
+    }
+  }
+
+  async function handleApplyDataDir() {
+    const next = dataDirDraft.trim() || defaultDataDir
+    setStorageError('')
+    setStorageNotice('')
+    const res = await store.changeDataDir(next, migrateMode)
+    if (res.ok) {
+      setDataDirDraft(res.dataDir)
+      setStorageNotice(
+        migrateMode === 'move'
+          ? `已完成 SQLite WAL 检查点并迁移数据至 ${res.dataDir}`
+          : `已切换数据目录至 ${res.dataDir}`,
+      )
+    } else {
+      setStorageError(res.error ?? '切换数据目录失败')
+    }
+  }
+
+  async function openNewTab(
+    botId: string,
+    kind: DirectTabKind,
+    targetPane?: 'primary' | 'secondary',
+    overrides?: { title?: string; cwd?: string; branch?: string },
+  ) {
+    const existing = getBotTabs(botId, effectiveProjectId)
+    const pKey = directPaneKey(effectiveProjectId, botId)
+    const sourceTab =
+      (botId === directBotId ? (isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab) : undefined) ??
+      existing[0]
+    const inheritedCwd =
+      overrides?.cwd ?? (sourceTab?.cwd?.trim() || activeProject?.rootPath?.trim() || people[botId]?.cwd?.trim() || undefined)
+    const inheritedBranch = overrides?.branch ?? (sourceTab?.branch?.trim() || undefined)
+    const count = existing.filter((t) => t.kind === kind).length + 1
+    const newTab: DirectTab = {
+      id: crypto.randomUUID(),
+      botId,
+      projectId: effectiveProjectId,
+      title: overrides?.title ?? (kind === 'chat' ? `AI 对话 ${count}` : `CLI ${count}`),
+      kind,
+      ...(inheritedCwd ? { cwd: inheritedCwd } : {}),
+      ...(inheritedBranch ? { branch: inheritedBranch } : {}),
+    }
+    await store.upsertTab(newTab)
+    const pane = targetPane ?? (isSplit ? focusedPane : 'primary')
+    const cur = paneState[pKey] ?? { activeTabId: defaultTabId(botId, effectiveProjectId), splitTabId: null }
+    await store.updatePaneState(
+      pKey,
+      pane === 'secondary' ? { ...cur, splitTabId: newTab.id } : { ...cur, activeTabId: newTab.id },
+    )
+    if (pane === 'secondary') setFocusedPane('secondary')
+  }
+
+  async function selectTab(botId: string, tabId: string) {
+    const pKey = directPaneKey(effectiveProjectId, botId)
+    const cur = paneState[pKey] ?? { activeTabId: primaryTab?.id ?? defaultTabId(botId, effectiveProjectId), splitTabId: null }
+    if (cur.splitTabId && cur.splitTabId === tabId) {
+      setFocusedPane('secondary')
+      return
+    }
+    if (cur.activeTabId === tabId) {
+      setFocusedPane('primary')
+      return
+    }
+    const next =
+      cur.splitTabId && focusedPane === 'secondary'
+        ? { ...cur, splitTabId: tabId }
+        : { ...cur, activeTabId: tabId }
+    await store.updatePaneState(pKey, next)
+  }
+
+  async function handleCloseTab(botId: string, tabId: string) {
+    const visibleTabs = getBotTabs(botId, effectiveProjectId)
+    if (visibleTabs.length <= 1) return
+    const pKey = directPaneKey(effectiveProjectId, botId)
+    const remaining = visibleTabs.filter((t) => t.id !== tabId)
+    const cur = paneState[pKey] ?? { activeTabId: remaining[0].id, splitTabId: null }
+    let nextActive =
+      cur.activeTabId === tabId
+        ? cur.splitTabId && cur.splitTabId !== tabId
+          ? cur.splitTabId
+          : remaining[0].id
+        : cur.activeTabId
+    let nextSplit = cur.splitTabId === tabId || cur.splitTabId === nextActive ? null : cur.splitTabId
+    if (nextSplit && !remaining.some((t) => t.id === nextSplit)) nextSplit = null
+    if (!remaining.some((t) => t.id === nextActive)) nextActive = remaining[0].id
+    if (!nextSplit) setFocusedPane('primary')
+    setDrafts((ds) => {
+      const next = { ...ds }
+      delete next[tabId]
+      return next
+    })
+    await store.closeTab(botId, tabId, pKey, { activeTabId: nextActive, splitTabId: nextSplit })
+  }
+
+  async function toggleSplit(botId: string) {
+    const pKey = directPaneKey(effectiveProjectId, botId)
+    if (isSplit) {
+      await store.updatePaneState(pKey, { activeTabId: primaryTab?.id ?? defaultTabId(botId, effectiveProjectId), splitTabId: null })
+      setFocusedPane('primary')
+      return
+    }
+    const other = currentBotTabs.find((t) => t.id !== primaryTab?.id)
+    if (other) {
+      await store.updatePaneState(pKey, { activeTabId: primaryTab?.id ?? defaultTabId(botId, effectiveProjectId), splitTabId: other.id })
+      setFocusedPane('secondary')
+    } else {
+      await openNewTab(botId, 'chat', 'secondary')
+    }
+  }
+
+  async function commitRenameTab() {
+    if (!editingTabId || !directBotId) {
+      setEditingTabId(null)
+      return
+    }
+    const nextTitle = editingTabTitle.trim()
+    const target = currentBotTabs.find((t) => t.id === editingTabId)
+    if (nextTitle && target) {
+      await store.upsertTab({ ...target, title: nextTitle })
+    }
+    setEditingTabId(null)
+  }
+
+  async function openHandoffTab(route: RoutePreview, msg: Message) {
+    if (!conversation) return
+    const bot = people[route.botId]
+    if (!bot) return
+    const pKey = directPaneKey(effectiveProjectId, route.botId)
+    const tabId = `handoff:${conversation.id}:${route.botId}`
+    const handoff: GroupHandoff = {
+      sourceGroupId: conversation.id,
+      sourceGroupName: conversation.name,
+      scope: route.scope ?? 'sinceLast',
+      triggerText: msg.text,
+      triggerTime: msg.time,
+      items: route.contextItems ?? [],
+      artifacts: route.artifacts ?? [],
+    }
+    await store.upsertTab({
+      id: tabId,
+      botId: route.botId,
+      projectId: effectiveProjectId,
+      title: `群接续 · ${conversation.name}`,
+      kind: 'chat',
+      handoff,
+    })
+    await store.updatePaneState(pKey, {
+      ...(paneState[pKey] ?? { splitTabId: null }),
+      activeTabId: tabId,
+    })
+    handleSelectConversation(directConvId(effectiveProjectId, route.botId))
+  }
+
+  function pinArtifactForHandoff(groupId: string, artifact: ArtifactRef) {
+    setPinnedArtifacts((prev) => {
+      const cur = prev[groupId] ?? []
+      if (cur.some((a) => a.id === artifact.id)) return prev
+      return { ...prev, [groupId]: [...cur, artifact] }
+    })
+    groupInputRef.current?.focus()
+  }
+
+  function unpinArtifact(groupId: string, artifactId: string) {
+    setPinnedArtifacts((prev) => ({
+      ...prev,
+      [groupId]: (prev[groupId] ?? []).filter((a) => a.id !== artifactId),
+    }))
+  }
+
+  async function handleSend(tabId?: string) {
+    if (!conversation) return
+    const key = tabId ?? conversation.id
+    const text = (drafts[key] ?? '').trim()
+    if (!text) return
+
+    if (conversation.kind === 'direct' && directBotId) {
+      const targetBot = people[directBotId]
+      if (!targetBot?.model?.trim()) {
+        setSendWarning(`请先点击右下角「未选模型」为「${targetBot?.name ?? '当前 Bot'}」选择运行模型后再发送。`)
+        return
+      }
+    } else if (conversation.kind === 'group') {
+      const mentionedNames = new Set(Array.from(text.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
+      const missingModelBots = conversation.members
+        .filter((id) => id !== 'me' && people[id] && mentionedNames.has(people[id].name) && !people[id].model?.trim())
+        .map((id) => people[id].name)
+      if (missingModelBots.length > 0) {
+        setSendWarning(`被 @ 的 Bot 尚未选择模型：${missingModelBots.join('、')}，请先进入对应 Bot 选择模型后再发送。`)
+        return
+      }
+    }
+
+    setSendWarning('')
+    const saved = await store.sendMessage({
+      conversationId: conversation.id,
+      projectId: effectiveProjectId,
+      tabId,
+      text,
+      scope: conversation.kind === 'group' ? contextScope : undefined,
+      pinnedArtifacts: conversation.kind === 'group' ? pinnedArtifacts[conversation.id] : undefined,
+    })
+    if (saved.routes?.length) {
+      setExpandedRouteMsgId(saved.id)
+      setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
+    }
+    setDrafts((ds) => ({ ...ds, [key]: '' }))
+    setMentionOpen(false)
+    setMentionIndex(0)
+    if (!tabId) groupInputRef.current?.focus()
+  }
+
+  function appendMention(id: string) {
+    if (!conversation) return
+    setDrafts((ds) => ({
+      ...ds,
+      [conversation.id]: (ds[conversation.id] ?? '').replace(/@[^@\s]*$/, '') + `@${people[id].name} `,
+    }))
+    setMentionOpen(false)
+    setMentionIndex(0)
+    groupInputRef.current?.focus()
+  }
+
+  function startDirect(botId: string) {
+    setDirectOpen(false)
+    handleSelectConversation(directConvId(effectiveProjectId, botId))
+  }
+
+  async function handleCreateGroup() {
+    const name = newName.trim()
+    if (!name || !newMembers.length) return
+    await store.createGroup({
+      name,
+      logo: newGroupLogo || undefined,
+      members: newMembers,
+      projectId: effectiveProjectId,
+    })
+    setCreateOpen(false)
+    setNewName('')
+    setNewGroupLogo('')
+    setNewMembers([])
+  }
+
+  async function handleSaveGroupSettings() {
+    if (!conversation || !groupDraft?.name.trim() || groupDraft.members.length < 2) return
+    await store.updateGroup(conversation.id, groupDraft)
+    setGroupSettingsOpen(false)
+  }
+
+  function handleDeleteGroup() {
+    if (!conversation || conversation.kind !== 'group') return
+    const targetId = conversation.id
+    const targetName = conversation.name
+    setConfirmDialog({
+      title: `解散群聊「${targetName}」？`,
+      description: '解散后该群的聊天记录与路由快照将被永久清除，无法恢复。',
+      confirmLabel: '确认解散',
+      onConfirm: async () => {
+        await store.deleteGroup(targetId)
+        setGroupSettingsOpen(false)
+      },
+    })
+  }
+
+  async function handleCreateBot() {
+    const name = newBotName.trim()
+    if (!name || Object.values(people).some((p) => p.name === name)) return
+    await store.createBot({
+      name,
+      role: newBotRole.trim() || '自定义 Bot',
+      cwd: newBotCwd.trim() || undefined,
+      logo: newBotLogo || undefined,
+      avatarSeed: newBotSeed,
+      accessory: newBotAccessory,
+      engine: newBotEngine,
+      model: newBotModel.trim(),
+      scope: activeProject?.kind === 'general' ? 'global' : newBotScope,
+      projectId: effectiveProjectId,
+    })
+    setBotOpen(false)
+    setNewBotName('')
+    setNewBotRole('')
+    setNewBotCwd('')
+    setNewBotLogo('')
+    setNewBotAccessory('none')
+    setNewBotEngine('pi')
+    setNewBotModel('')
+  }
+
+  function handleDeleteBot() {
+    if (!people[activeBotId]) return
+    const targetId = activeBotId
+    const targetName = people[activeBotId].name
+    setConfirmDialog({
+      title: `删除 Bot「${targetName}」？`,
+      description: '删除后该 Bot 的私聊记录、多开标签、SOUL.md / MEMORY.md 与群成员关系都会一并移除。',
+      confirmLabel: '确认删除',
+      onConfirm: async () => {
+        await store.deleteBot(targetId)
+        setShowMembers(false)
+      },
+    })
+  }
+
+  async function syncDirectReplyToGroup(targetGroupId: string, botName: string, message: Message) {
+    const cleanBody = message.text.trim().replace(/@/g, '@\u200b')
+    if (!cleanBody) return
+    await store.sendMessage({
+      conversationId: targetGroupId,
+      projectId: effectiveProjectId,
+      text: `【同步自与 ${botName} 的私聊结论】\n${cleanBody}`,
+    })
+    setSyncedMsgIds((prev) => ({ ...prev, [message.id]: true }))
+    window.setTimeout(() => {
+      setSyncedMsgIds((prev) => {
+        const next = { ...prev }
+        delete next[message.id]
+        return next
+      })
+    }, 2500)
+  }
+
+  function renderDirectPane(botId: string, tab: DirectTab, pane: 'primary' | 'secondary') {
+    const bot = people[botId]
+    if (!bot) return null
+    const convId = directConvId(effectiveProjectId, botId)
+    const tabMessages = messages.filter(
+      (m) => m.conversationId === convId && (m.tabId ?? defaultTabId(botId, effectiveProjectId)) === tab.id,
+    )
+    const tabDraft = drafts[tab.id] ?? ''
+    const effectiveCwd = activeProject?.rootPath?.trim() || '~'
+    const activeTabStream = Object.entries(activeStreams).find(([, s]) => s.tabId === tab.id)
+    const tabSessionKey = activeTabStream?.[0] ?? `${activeHost.id}:${effectiveProjectId}:${tab.id}`
+    const isTabStreaming = Boolean(activeTabStream) || tabMessages.some((m) => m.streaming)
+
+    return (
+      <div
+        key={`${pane}-${tab.id}`}
+        className={`chat-pane ${isSplit && focusedPane === pane ? 'pane-focused' : ''}`}
+        onMouseDown={() => {
+          if (isSplit) setFocusedPane(pane)
+        }}
+      >
+        {isSplit && (
+          <div className="pane-header">
+            <span className="pane-title">
+              {tab.kind === 'terminal' ? <TerminalSquare size={13} /> : <MessageCircle size={13} />}
+              {tab.title}
+            </span>
+            {pane === 'secondary' && (
+              <button
+                type="button"
+                className="pane-close"
+                title="关闭分屏"
+                aria-label="关闭分屏"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void toggleSplit(botId)
+                }}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+        {tab.kind === 'terminal' ? (
+          <TerminalView
+            host={activeHost}
+            botId={botId}
+            botName={bot.name}
+            tabId={tab.id}
+            tabTitle={tab.title}
+            engineLabel={engineNames[bot.engine ?? 'pi'] ?? (bot.engine ?? 'pi')}
+            cwd={effectiveCwd}
+            branch={tab.branch}
+          />
+        ) : (
+          <>
+            <div className="messages">
+              <div className="timeline">
+                <div className="date-divider">
+                  <span>{tab.title}</span>
+                </div>
+                {tab.handoff && (
+                  <div className="handoff-card">
+                    <div className="handoff-head">
+                      <div className="handoff-title">
+                        <Users size={14} />
+                        <strong>群聊上下文接续 · {tab.handoff.sourceGroupName}</strong>
+                        <span className="handoff-badge">
+                          {contextScopeLabels[tab.handoff.scope]} · {tab.handoff.items.length} 条
+                          {tab.handoff.artifacts?.length ? ` · ${tab.handoff.artifacts.length} 个产物` : ''}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => handleSelectConversation(tab.handoff!.sourceGroupId)}
+                      >
+                        返回群聊
+                      </button>
+                    </div>
+                    <div className="handoff-trigger">
+                      <span>触发指令（{tab.handoff.triggerTime}）：</span>
+                      {tab.handoff.triggerText}
+                    </div>
+                    {tab.handoff.artifacts && tab.handoff.artifacts.length > 0 && (
+                      <div className="handoff-artifacts">
+                        {tab.handoff.artifacts.map((art) => (
+                          <div className="handoff-artifact-chip" key={art.id}>
+                            {art.kind === 'commit' || art.kind === 'worktree' ? (
+                              <GitCommitHorizontal size={12} />
+                            ) : (
+                              <FileText size={12} />
+                            )}
+                            <strong>{art.title}</strong>
+                            <code>{art.ref}</code>
+                            <span>{art.access === 'read-only' ? '只读' : '拉分支'}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {tab.handoff.items.length > 0 && (
+                      <div className="handoff-items">
+                        {tab.handoff.items.map((item, idx) => (
+                          <div className="handoff-item" key={idx}>
+                            <strong>{item.senderName}</strong>
+                            <small>{item.time}</small>
+                            <span>{item.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {tabMessages.map((m) => {
+                  const projectGroups = projectConversations.filter((c) => c.kind === 'group')
+                  const defaultTargetGroup =
+                    (tab.handoff?.sourceGroupId
+                      ? projectGroups.find((g) => g.id === tab.handoff?.sourceGroupId)
+                      : undefined) ?? projectGroups[0]
+                  const canSyncToGroup =
+                    m.sender !== 'me' && !m.streaming && Boolean(m.text.trim()) && projectGroups.length > 0
+                  const isSynced = Boolean(syncedMsgIds[m.id])
+
+                  return (
+                    <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id}>
+                      <Avatar id={m.sender} size="small" />
+                      <div className="message-content">
+                        <div className="message-meta">
+                          <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
+                          <span>{m.time}</span>
+                          {canSyncToGroup &&
+                            (projectGroups.length === 1 && defaultTargetGroup ? (
+                              <button
+                                type="button"
+                                className={`sync-group-btn ${isSynced ? 'is-synced' : ''}`}
+                                onClick={() => void syncDirectReplyToGroup(defaultTargetGroup.id, bot.name, m)}
+                              >
+                                {isSynced ? (
+                                  <>
+                                    <Check size={11} /> 已同步到「{defaultTargetGroup.name}」
+                                  </>
+                                ) : (
+                                  <>
+                                    同步到「{defaultTargetGroup.name}」 <ArrowRight size={11} />
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <DropdownMenu.Root>
+                                <DropdownMenu.Trigger asChild>
+                                  <button type="button" className={`sync-group-btn ${isSynced ? 'is-synced' : ''}`}>
+                                    {isSynced ? (
+                                      <>
+                                        <Check size={11} /> 已同步到群聊
+                                      </>
+                                    ) : (
+                                      <>
+                                        同步到群聊 <ChevronDown size={11} />
+                                      </>
+                                    )}
+                                  </button>
+                                </DropdownMenu.Trigger>
+                                <DropdownMenu.Portal>
+                                  <DropdownMenu.Content className="popup" sideOffset={4} align="start">
+                                    {projectGroups.map((g) => (
+                                      <DropdownMenu.Item
+                                        key={g.id}
+                                        className="popup-item"
+                                        onSelect={() => void syncDirectReplyToGroup(g.id, bot.name, m)}
+                                      >
+                                        <Users size={14} /> {g.name}
+                                      </DropdownMenu.Item>
+                                    ))}
+                                  </DropdownMenu.Content>
+                                </DropdownMenu.Portal>
+                              </DropdownMenu.Root>
+                            ))}
+                        </div>
+                        <MessageBubble message={m} people={people} />
+                        <MessageExtras
+                          message={m}
+                          conversation={conversation}
+                          expandedToolIds={expandedToolIds}
+                          expandedArtifactIds={expandedArtifactIds}
+                          pinnedArtifacts={[]}
+                          onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
+                          onToggleArtifact={(aid) => setExpandedArtifactIds((p) => ({ ...p, [aid]: !p[aid] }))}
+                          onPinArtifact={() => {}}
+                          onUnpinArtifact={() => {}}
+                          onResolveApproval={(mid, dec) => void store.resolveApproval(mid, dec)}
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+                {!tabMessages.length && !tab.handoff && (
+                  <div className="empty-chat">
+                    <MessageCircle size={24} />
+                    <p>在「{tab.title}」中开始新对话</p>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="composer-area">
+              {sendWarning && (
+                <div className="composer-warning" role="alert">
+                  <span>{sendWarning}</span>
+                  <button type="button" aria-label="关闭提示" onClick={() => setSendWarning('')}>
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+              <div className="composer">
+                <textarea
+                  aria-label={`在 ${tab.title} 输入消息`}
+                  rows={2}
+                  value={tabDraft}
+                  onChange={(e) => setDrafts((ds) => ({ ...ds, [tab.id]: e.target.value }))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      void handleSend(tab.id)
+                    }
+                  }}
+                  placeholder={`在「${tab.title}」发送消息给${bot.name}...`}
+                />
+                <div className="composer-bottom">
+                  <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
+                  <div className="composer-actions">
+                    <Popover.Root key={`${botId}-${tab.id}`}>
+                      <Popover.Trigger asChild>
+                        <button
+                          type="button"
+                          className={`composer-model ${!bot.model?.trim() ? 'is-unset' : ''}`}
+                          title={`${engineNames[bot.engine ?? 'pi'] ?? (bot.engine ?? 'pi')} · 切换适配器与模型`}
+                          aria-label="选择适配器和模型"
+                        >
+                          <EngineIcon engine={bot.engine ?? 'pi'} />
+                          <span>
+                            {displayModel(bot.engine ?? 'pi', bot.model, modelsByEngine[bot.engine ?? 'pi'])}
+                          </span>
+                          <ChevronDown size={14} />
+                        </button>
+                      </Popover.Trigger>
+                      <Popover.Portal>
+                        <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
+                          <ModelFields
+                            prefix={`composer-${tab.id}`}
+                            engine={bot.engine ?? 'pi'}
+                            model={bot.model ?? ''}
+                            thinkingLevel={bot.thinkingLevel ?? ''}
+                            dynamicModels={modelsByEngine[bot.engine ?? 'pi']}
+                            onEngine={(engine) => {
+                              void store.updateBot(botId, { engine, model: '' })
+                              void store.refreshModels(engine)
+                            }}
+                            onModel={(model) => {
+                              setSendWarning('')
+                              void store.updateBot(botId, { model })
+                            }}
+                            onThinkingLevel={(thinkingLevel) => void store.updateBot(botId, { thinkingLevel })}
+                            onRefreshModels={(eng) => store.refreshModels(eng)}
+                          />
+                        </Popover.Content>
+                      </Popover.Portal>
+                    </Popover.Root>
+                    <ThinkingLevelPicker
+                      engine={bot.engine ?? 'pi'}
+                      model={bot.model}
+                      thinkingLevel={bot.thinkingLevel ?? ''}
+                      dynamicModels={modelsByEngine[bot.engine ?? 'pi']}
+                      onChange={(thinkingLevel) => void store.updateBot(botId, { thinkingLevel })}
+                    />
+                    {isTabStreaming ? (
+                      <button
+                        type="button"
+                        className="stop-btn"
+                        onClick={() => void store.abortStream(tabSessionKey)}
+                        title="停止生成"
+                      >
+                        <Square size={13} />
+                        <span>停止</span>
+                      </button>
+                    ) : (
+                      <button
+                        className="send-btn"
+                        onClick={() => void handleSend(tab.id)}
+                        disabled={!tabDraft.trim()}
+                        title="发送消息"
+                      >
+                        <Send size={17} />
+                        <span>发送</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <PeopleContext.Provider value={people}>
+      <div className="app">
+        <aside className="rail">
+          {projects
+            .filter((p) => p.kind === 'general')
+            .map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`rail-project-btn is-general ${activeProject?.id === p.id ? 'active' : ''}`}
+                title={`${p.name}（跨项目全局 Bot）`}
+                aria-label={p.name}
+                onClick={() => void store.switchProject(p.id)}
+              >
+                <Layers size={18} strokeWidth={1.9} />
+              </button>
+            ))}
+          <div className="rail-divider" />
+          <div className="rail-projects">
+            {projects
+              .filter((p) => p.kind === 'project')
+              .map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`rail-project-btn ${p.logo ? 'has-logo' : ''} ${activeProject?.id === p.id ? 'active' : ''}`}
+                  title={`${p.name}${p.rootPath ? ` · ${p.rootPath}` : ''}`}
+                  aria-label={p.name}
+                  onClick={() => void store.switchProject(p.id)}
+                >
+                  {p.logo ? <img src={p.logo} alt="" /> : <span>{p.initials}</span>}
+                </button>
+              ))}
+            <button
+              type="button"
+              className="rail-project-add"
+              title="新建项目空间"
+              aria-label="新建项目空间"
+              onClick={() => setCreateProjectOpen(true)}
+            >
+              <Plus size={17} />
+            </button>
+          </div>
+          <div className="rail-spacer" />
+          <button
+            className="rail-button"
+            title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
+            aria-label="切换浅色或深色主题"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}
+          </button>
+          <button
+            className="rail-button"
+            title="主机、身份与存储设置"
+            aria-label="主机、身份与存储设置"
+            onClick={() => {
+              setProfileTab('hosts')
+              setDataDirDraft(dataDir)
+              setStorageNotice('')
+              setStorageError('')
+              setProfileOpen(true)
+            }}
+          >
+            <Settings2 size={19} />
+          </button>
+        </aside>
+
+        <aside className="sidebar">
+          <div className="sidebar-top">
+            <div className="section-title">
+              <div className="project-header-meta">
+                <span className="app-name">{activeProject?.name ?? 'Bot Chat'}</span>
+                <span
+                  className="app-caption project-path-caption"
+                  title={(() => {
+                    if (activeProject?.kind === 'general') return '跨项目全局空间'
+                    const pHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local'))
+                    if (pHost?.kind === 'remote') {
+                      return `${pHost.name} (${pHost.address}) · ${activeProject?.rootPath || '~'}`
+                    }
+                    return activeProject?.rootPath || '未绑定项目目录'
+                  })()}
+                >
+                  {(() => {
+                    if (activeProject?.kind === 'general') return '跨项目全局空间'
+                    const pHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local'))
+                    if (pHost?.kind === 'remote') {
+                      return (
+                        <span className="project-remote-caption">
+                          <span className={`host-live-dot ${pHost.status}`} />
+                          {pHost.name}:{activeProject?.rootPath || '~'}
+                        </span>
+                      )
+                    }
+                    return activeProject?.rootPath || '未绑定项目目录'
+                  })()}
+                </span>
+              </div>
+              <div className="sidebar-top-actions">
+                {activeProject?.kind === 'project' && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="项目设置、引入跨项目 Bot 与项目共享记忆"
+                    aria-label="项目设置"
+                    onClick={() => setProjectSettingsOpen(true)}
+                  >
+                    <Settings2 size={17} />
+                  </button>
+                )}
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button className="icon-btn" title="新建会话或 Bot" aria-label="新建会话">
+                      <Plus size={19} />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content className="popup" sideOffset={6} align="end">
+                      <DropdownMenu.Item
+                        className="popup-item"
+                        onSelect={() => {
+                          setNewMembers([])
+                          setCreateOpen(true)
+                        }}
+                      >
+                        <Users size={16} /> 新建群聊
+                      </DropdownMenu.Item>
+                      {activeProject?.kind === 'project' && (
+                        <DropdownMenu.Item className="popup-item" onSelect={() => setProjectSettingsOpen(true)}>
+                          <Globe size={16} /> 引入跨项目 Bot
+                        </DropdownMenu.Item>
+                      )}
+                      <DropdownMenu.Separator className="popup-separator" />
+                      <DropdownMenu.Item
+                        className="popup-item"
+                        onSelect={() => {
+                          setNewBotScope(activeProject?.kind === 'general' ? 'global' : 'project')
+                          setBotOpen(true)
+                        }}
+                      >
+                        <Bot size={16} /> 创建 Bot
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+              </div>
+            </div>
+            {activeProject?.kind === 'project' && (
+              <button
+                type="button"
+                className="project-memory-pill"
+                onClick={() => setProjectMemoryOpen(true)}
+              >
+                <FileText size={13} />
+                <span>项目共享记忆 · MEMORY.md</span>
+                <small>查看</small>
+              </button>
+            )}
+            <div className="search">
+              <Search size={17} />
+              <input
+                aria-label="搜索会话"
+                placeholder={`在「${activeProject?.name ?? '项目'}」内搜索`}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
+                <button title="清除搜索" onClick={() => setQuery('')}>
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="conversation-list">
+            {filtered.some((c) => c.kind === 'group') && (
+              <>
+                <div className="list-heading">
+                  项目群聊 <span>{filtered.filter((c) => c.kind === 'group').length}</span>
+                </div>
+                {filtered
+                  .filter((c) => c.kind === 'group')
+                  .map((c) => (
+                    <ConversationItem
+                      key={c.id}
+                      c={c}
+                      active={conversation?.id === c.id}
+                      onClick={() => handleSelectConversation(c.id)}
+                      last={messages.filter((m) => m.conversationId === c.id).at(-1)}
+                    />
+                  ))}
+              </>
+            )}
+            <div className={`list-heading ${filtered.some((c) => c.kind === 'group') ? 'space-top' : ''}`}>
+              {activeProject?.kind === 'general' ? '跨项目全局 Bot' : '项目 Bot 团队'}{' '}
+              <span>{filtered.filter((c) => c.kind === 'direct').length}</span>
+            </div>
+            {filtered
+              .filter((c) => c.kind === 'direct')
+              .map((c) => (
+                <ConversationItem
+                  key={c.id}
+                  c={c}
+                  botScope={people[c.members[1]]?.scope ?? 'global'}
+                  active={conversation?.id === c.id}
+                  onClick={() => handleSelectConversation(c.id)}
+                  last={messages.filter((m) => m.conversationId === c.id).at(-1)}
+                />
+              ))}
+            {!filtered.length && <p className="empty-search">当前空间没有匹配的会话</p>}
+          </div>
+        </aside>
+
+        <main className="chat">
+          {conversation ? (
+            <>
+              <header className="chat-header">
+                <div className="header-avatar">
+                  {conversation.kind === 'group' ? (
+                    <GroupAvatar group={conversation} />
+                  ) : (
+                    <Avatar id={conversation.members[1]} />
+                  )}
+                </div>
+                <div className="header-details">
+                  <h1>{conversation.name}</h1>
+                  <span>
+                    {conversation.kind === 'group' ? (
+                      conversation.subtitle
+                    ) : (
+                      <>
+                        {displayModel(
+                          people[conversation.members[1]]?.engine ?? 'pi',
+                          people[conversation.members[1]]?.model,
+                          modelsByEngine[people[conversation.members[1]]?.engine ?? 'pi'],
+                        )}{' '}
+                        · {currentBotTabs.length} 个会话
+                        {activeHost.status !== 'connected' ? ' · 主机未连接' : ''}
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="header-actions">
+                  {conversation.kind === 'direct' && directBotId ? (
+                    <>
+                      <button
+                        type="button"
+                        className={isSplit ? 'icon-btn selected-tool' : 'icon-btn'}
+                        title={isSplit ? '关闭分屏' : '分屏并排查看'}
+                        aria-label={isSplit ? '关闭分屏' : '分屏并排查看'}
+                        aria-pressed={isSplit}
+                        onClick={() => void toggleSplit(directBotId)}
+                      >
+                        <Columns2 size={18} />
+                      </button>
+                      <button
+                        className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
+                        title="Bot 详情"
+                        aria-label="Bot 详情"
+                        onClick={() => setShowMembers((x) => !x)}
+                      >
+                        <Settings2 size={19} />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
+                        title="群成员与详情"
+                        aria-label="群成员与详情"
+                        onClick={() => setShowMembers((x) => !x)}
+                      >
+                        <Users size={19} />
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="群设置"
+                        aria-label="群设置"
+                        onClick={() => {
+                          setGroupDraft({
+                            name: conversation.name,
+                            logo: conversation.logo ?? '',
+                            members: [...conversation.members],
+                          })
+                          setLogoError('')
+                          setGroupSettingsOpen(true)
+                        }}
+                      >
+                        <Settings2 size={19} />
+                      </button>
+                    </>
+                  )}
+                  <input
+                    ref={groupLogoInputRef}
+                    className="visually-hidden"
+                    aria-label="上传群 Logo"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      readLogo(e.target.files?.[0], (logo) => setGroupDraft((d) => (d ? { ...d, logo } : d)))
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
+              </header>
+
+              {conversation.kind === 'direct' && directBotId && (
+                <div className="direct-tabbar" role="tablist" aria-label="Bot 会话标签页">
+                  <div className="direct-tabs">
+                    {currentBotTabs.map((tab) => {
+                      const isPrimary = primaryTab?.id === tab.id
+                      const isSecondary = secondaryTab?.id === tab.id
+                      const isCurrentFocused =
+                        (isPrimary && (!isSplit || focusedPane === 'primary')) ||
+                        (isSecondary && focusedPane === 'secondary')
+                      return (
+                        <div
+                          key={tab.id}
+                          role="tab"
+                          aria-selected={isPrimary || isSecondary}
+                          className={`direct-tab ${isCurrentFocused ? 'tab-active' : isPrimary || isSecondary ? 'tab-visible' : ''}`}
+                          onClick={() => void selectTab(directBotId, tab.id)}
+                          onDoubleClick={() => {
+                            setEditingTabId(tab.id)
+                            setEditingTabTitle(tab.title)
+                          }}
+                          title="双击重命名会话"
+                        >
+                          {tab.kind === 'terminal' ? <TerminalSquare size={13} /> : <MessageCircle size={13} />}
+                          {editingTabId === tab.id ? (
+                            <input
+                              className="tab-rename-input"
+                              autoFocus
+                              value={editingTabTitle}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => setEditingTabTitle(e.target.value)}
+                              onBlur={() => void commitRenameTab()}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitRenameTab()
+                                else if (e.key === 'Escape') setEditingTabId(null)
+                              }}
+                            />
+                          ) : (
+                            <span className="direct-tab-title">{tab.title}</span>
+                          )}
+                          {isSplit && (isPrimary || isSecondary) && (
+                            <span className="pane-badge">{isPrimary ? '左' : '右'}</span>
+                          )}
+                          {currentBotTabs.length > 1 && (
+                            <button
+                              type="button"
+                              className="direct-tab-close"
+                              title="关闭会话"
+                              aria-label={`关闭 ${tab.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void handleCloseTab(directBotId, tab.id)
+                              }}
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                  <div className="direct-tab-actions">
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger asChild>
+                        <button type="button" className="tab-add-btn" title="新建 AI 对话或 CLI 会话" aria-label="新建会话">
+                          <Plus size={14} />
+                          <span>新会话</span>
+                          <ChevronDown size={12} />
+                        </button>
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content className="popup tab-add-popup" sideOffset={6} align="end">
+                          <DropdownMenu.Item
+                            className="popup-item popup-item-stack"
+                            onSelect={() => void openNewTab(directBotId, 'chat')}
+                          >
+                            <MessageCircle size={15} />
+                            <span>
+                              <strong>AI 对话</strong>
+                              <small>结构化聊天 · 独立上下文</small>
+                            </span>
+                          </DropdownMenu.Item>
+                          <DropdownMenu.Item
+                            className="popup-item popup-item-stack"
+                            onSelect={() => void openNewTab(directBotId, 'terminal')}
+                          >
+                            <TerminalSquare size={15} />
+                            <span>
+                              <strong>CLI</strong>
+                              <small>打开交互式终端会话</small>
+                            </span>
+                          </DropdownMenu.Item>
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Root>
+                  </div>
+                </div>
+              )}
+
+              <div className="chat-body">
+                {conversation.kind === 'direct' && directBotId && primaryTab ? (
+                  <div className={`chat-panes ${isSplit ? 'split' : ''}`}>
+                    {renderDirectPane(directBotId, primaryTab, 'primary')}
+                    {secondaryTab && renderDirectPane(directBotId, secondaryTab, 'secondary')}
+                  </div>
+                ) : (
+                  (() => {
+                    const groupDraftText = drafts[conversation.id] ?? ''
+                    const draftMentionNames = new Set(
+                      Array.from(groupDraftText.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]),
+                    )
+                    const draftMentionedBots = conversation.members.filter(
+                      (id) => id !== 'me' && people[id] && draftMentionNames.has(people[id].name),
+                    )
+                    const mentionQuery = groupDraftText.split('@').at(-1) ?? ''
+                    const mentionCandidates = conversation.members.filter(
+                      (id) => id !== 'me' && people[id]?.name.includes(mentionQuery),
+                    )
+                    const currentPinned = pinnedArtifacts[conversation.id] ?? []
+                    const activeGroupStreams = Object.entries(activeStreams).filter(
+                      ([, info]) => info.conversationId === conversation.id && !info.tabId,
+                    )
+
+                    return (
+                      <>
+                        <div className="messages">
+                          <div className="timeline">
+                            <div className="date-divider">
+                              <span>今天</span>
+                            </div>
+                            <div className="conversation-note">
+                              <div className="note-icon">
+                                <Users size={19} />
+                              </div>
+                              <div>
+                                <strong>{conversation.name}</strong>
+                                <span>
+                                  你和 {conversation.members.length - 1} 位 bot 在这里协作。@ 提及成员时会自动带入群聊上下文与上游产物引用。
+                                </span>
+                              </div>
+                            </div>
+                            {visible.map((m) => (
+                              <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id}>
+                                <Avatar id={m.sender} size="small" />
+                                <div className="message-content">
+                                  <div className="message-meta">
+                                    <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
+                                    <span>{m.time}</span>
+                                  </div>
+                                  <MessageBubble message={m} people={people} />
+                                  <MessageExtras
+                                    message={m}
+                                    conversation={conversation}
+                                    expandedToolIds={expandedToolIds}
+                                    expandedArtifactIds={expandedArtifactIds}
+                                    pinnedArtifacts={currentPinned}
+                                    onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
+                                    onToggleArtifact={(aid) => setExpandedArtifactIds((p) => ({ ...p, [aid]: !p[aid] }))}
+                                    onPinArtifact={(art) => pinArtifactForHandoff(conversation.id, art)}
+                                    onUnpinArtifact={(aid) => unpinArtifact(conversation.id, aid)}
+                                    onResolveApproval={(mid, dec) => void store.resolveApproval(mid, dec)}
+                                  />
+                                  {m.routes?.length ? (
+                                    <div className="route-card">
+                                      <div className="route-card-head">
+                                        <span>路由交接 · {m.routes.length} 个目标 Bot</span>
+                                        <button
+                                          type="button"
+                                          className="route-toggle"
+                                          onClick={() => setExpandedRouteMsgId((id) => (id === m.id ? null : m.id))}
+                                        >
+                                          {expandedRouteMsgId === m.id ? '收起带入内容' : '查看带入内容'}
+                                        </button>
+                                      </div>
+                                      <div className="route-list">
+                                        {m.routes.map((route) => (
+                                          <div className="route-item" key={route.botId}>
+                                            <span className="route-target">
+                                              <strong>@{route.name}</strong>
+                                              <small>
+                                                {route.model} · 带入{' '}
+                                                {route.contextItems?.length ?? 0} 条前情
+                                                {route.artifacts?.length ? ` + ${route.artifacts.length} 个产物引用` : ''}（
+                                                {contextScopeLabels[route.scope ?? 'sinceLast']}）
+                                              </small>
+                                            </span>
+                                            <button
+                                              type="button"
+                                              className="route-handoff-btn"
+                                              onClick={() => void openHandoffTab(route, m)}
+                                            >
+                                              私聊标签接续 <ArrowRight size={12} />
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                      {expandedRouteMsgId === m.id && (
+                                        <div className="route-context-box">
+                                          {m.routes.map((route) => (
+                                            <div className="route-context-group" key={route.botId}>
+                                              <div className="route-context-title">
+                                                注入给 @{route.name} 的交接信封（{route.contextItems?.length ?? 0} 条前情
+                                                {route.artifacts?.length ? ` · ${route.artifacts.length} 个产物` : ''}）
+                                              </div>
+                                              {route.artifacts && route.artifacts.length > 0 && (
+                                                <div className="handoff-artifacts">
+                                                  {route.artifacts.map((art) => (
+                                                    <div className="handoff-artifact-chip" key={art.id}>
+                                                      {art.kind === 'commit' || art.kind === 'worktree' ? (
+                                                        <GitCommitHorizontal size={12} />
+                                                      ) : (
+                                                        <FileText size={12} />
+                                                      )}
+                                                      <strong>{art.title}</strong>
+                                                      <code>{art.ref}</code>
+                                                      <span>{art.access === 'read-only' ? '只读' : '拉分支'}</span>
+                                                    </div>
+                                                  ))}
+                                                </div>
+                                              )}
+                                              {route.contextItems?.length ? (
+                                                route.contextItems.map((item, idx) => (
+                                                  <div className="handoff-item" key={idx}>
+                                                    <strong>{item.senderName}</strong>
+                                                    <small>{item.time}</small>
+                                                    <span>{item.text}</span>
+                                                  </div>
+                                                ))
+                                              ) : (
+                                                <div className="route-context-empty">暂无历史群消息，仅发送当前指令。</div>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </div>
+                            ))}
+                            {!visible.length && (
+                              <div className="empty-chat">
+                                <MessageCircle size={24} />
+                                <p>开始这段对话</p>
+                              </div>
+                            )}
+                            <div ref={bottomRef} />
+                          </div>
+                        </div>
+
+                        <div className="composer-area">
+                          {sendWarning && (
+                            <div className="composer-warning" role="alert">
+                              <span>{sendWarning}</span>
+                              <button type="button" aria-label="关闭提示" onClick={() => setSendWarning('')}>
+                                <X size={13} />
+                              </button>
+                            </div>
+                          )}
+                          {activeGroupStreams.length > 0 && (
+                            <div className="group-stream-bar">
+                              {activeGroupStreams.map(([key, info]) => (
+                                <span className="group-stream-pill" key={key}>
+                                  <span>{people[info.botId]?.name ?? 'Bot'} 正在回复…</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void store.abortStream(key)}
+                                    title="中止该 Bot 输出"
+                                  >
+                                    <Square size={10} /> 停止
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="composer">
+                            {currentPinned.length > 0 && (
+                              <div className="pinned-artifacts-bar">
+                                <span className="pinned-label">
+                                  <Paperclip size={11} /> 将随本次 @ 交接的产物：
+                                </span>
+                                {currentPinned.map((art) => (
+                                  <span className="pinned-chip" key={art.id}>
+                                    <strong>{art.title}</strong>
+                                    <button
+                                      type="button"
+                                      aria-label={`移除产物 ${art.title}`}
+                                      onClick={() => unpinArtifact(conversation.id, art.id)}
+                                    >
+                                      <X size={11} />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <textarea
+                              ref={groupInputRef}
+                              aria-label="输入消息"
+                              rows={2}
+                              value={groupDraftText}
+                              onChange={(e) => {
+                                const val = e.target.value
+                                setDrafts((ds) => ({ ...ds, [conversation.id]: val }))
+                                setMentionOpen(/@[^@\s]*$/.test(val))
+                                setMentionIndex(0)
+                              }}
+                              onKeyDown={(e) => {
+                                if (mentionOpen && mentionCandidates.length > 0) {
+                                  if (e.key === 'ArrowDown') {
+                                    e.preventDefault()
+                                    setMentionIndex((i) => (i + 1) % mentionCandidates.length)
+                                    return
+                                  }
+                                  if (e.key === 'ArrowUp') {
+                                    e.preventDefault()
+                                    setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length)
+                                    return
+                                  }
+                                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                    e.preventDefault()
+                                    appendMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)])
+                                    return
+                                  }
+                                }
+                                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                  e.preventDefault()
+                                  void handleSend()
+                                } else if (e.key === 'Escape') {
+                                  setMentionOpen(false)
+                                }
+                              }}
+                              placeholder="发送消息到群聊，输入 @ 提及 bot..."
+                            />
+                            {mentionOpen && mentionCandidates.length > 0 && (
+                              <div className="mention-menu">
+                                <div className="mention-title">提及成员</div>
+                                {mentionCandidates.map((id, idx) => (
+                                  <button
+                                    key={id}
+                                    className={idx === Math.min(mentionIndex, mentionCandidates.length - 1) ? 'mention-active' : ''}
+                                    onMouseEnter={() => setMentionIndex(idx)}
+                                    onClick={() => appendMention(id)}
+                                  >
+                                    <Avatar id={id} size="small" />
+                                    <span>{people[id].name}</span>
+                                    <span className="mention-role">{people[id]?.role}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {draftMentionedBots.length > 0 && (
+                              <div className="composer-context-bar">
+                                <span className="context-bar-label">
+                                  将带入群聊上下文给 {draftMentionedBots.map((id) => `@${people[id].name}`).join('、')}
+                                </span>
+                                <div className="context-scope-pills" role="group" aria-label="上下文带入范围">
+                                  {(['sinceLast', 'recent6', 'all'] as ContextScope[]).map((scope) => (
+                                    <button
+                                      key={scope}
+                                      type="button"
+                                      className={contextScope === scope ? 'scope-active' : ''}
+                                      onClick={() => setContextScope(scope)}
+                                    >
+                                      {contextScopeLabels[scope]}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            <div className="composer-bottom">
+                              <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
+                              <div className="composer-actions">
+                                <button
+                                  className="send-btn"
+                                  onClick={() => void handleSend()}
+                                  disabled={!groupDraftText.trim()}
+                                  title="发送消息"
+                                >
+                                  <Send size={17} />
+                                  <span>发送</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </>
+                    )
+                  })()
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="empty-chat">
+              <MessageCircle size={28} />
+              <p>当前主机下暂无会话，点击左上角 + 新建群聊或创建 Bot。</p>
+            </div>
+          )}
+        </main>
+
+        {/* Right Details: Group */}
+        {conversation?.kind === 'group' &&
+          showMembers &&
+          (() => {
+            const groupArtifacts = visible.flatMap((m) => m.artifacts ?? [])
+            return (
+              <aside className="details group-details">
+                <div className="details-header">
+                  <span>群详情</span>
+                  <button className="icon-btn" title="关闭详情" onClick={() => setShowMembers(false)}>
+                    <X size={17} />
+                  </button>
+                </div>
+                <div className="details-scroll">
+                  <div className="group-identity">
+                    <GroupAvatar group={conversation} />
+                    <div className="group-identity-meta">
+                      <strong>{conversation.name}</strong>
+                      <span>{conversation.subtitle}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="group-edit-pill"
+                      onClick={() => {
+                        setGroupDraft({
+                          name: conversation.name,
+                          logo: conversation.logo ?? '',
+                          members: [...conversation.members],
+                        })
+                        setLogoError('')
+                        setGroupSettingsOpen(true)
+                      }}
+                    >
+                      管理
+                    </button>
+                  </div>
+                  <div className="detail-group">
+                    <div className="detail-label">
+                      <span>协作成员 · {conversation.members.length}</span>
+                    </div>
+                    <div className="group-member-feed">
+                      {conversation.members.map((id) => {
+                        const p = people[id]
+                        const isMe = id === 'me'
+                        const isStreaming =
+                          !isMe &&
+                          Object.values(activeStreams).some(
+                            (s) => s.conversationId === conversation.id && s.botId === id,
+                          )
+                        const content = (
+                          <>
+                            <Avatar id={id} size="small" />
+                            <div className="group-member-info">
+                              <strong>{p?.name ?? (isMe ? '我' : '已移除')}</strong>
+                              <small>
+                                {isMe
+                                  ? activeHost.kind === 'remote'
+                                    ? activeHost.address
+                                    : '本地主机'
+                                  : (p?.role ?? '')}
+                              </small>
+                            </div>
+                            {isMe ? (
+                              <span className="member-tag-host">主机</span>
+                            ) : isStreaming ? (
+                              <span className="member-state-pill streaming">
+                                <span className="status-indicator streaming" />
+                                生成中
+                              </span>
+                            ) : (
+                              <span
+                                className={`member-tag-scope ${(p?.scope ?? 'global') === 'global' ? 'is-global' : 'is-project'}`}
+                              >
+                                {(p?.scope ?? 'global') === 'global' ? '全局' : '专属'}
+                              </span>
+                            )}
+                          </>
+                        )
+                        return isMe ? (
+                          <div className="group-member-card is-self" key={id}>
+                            {content}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="group-member-card"
+                            key={id}
+                            title={`进入 ${p?.name ?? 'Bot'} 私聊`}
+                            onClick={() => startDirect(id)}
+                          >
+                            {content}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                  <div className="detail-group">
+                    <div className="detail-label">
+                      <span>群产物 · {groupArtifacts.length}</span>
+                    </div>
+                    {groupArtifacts.length > 0 ? (
+                      <div className="group-artifact-feed">
+                        {groupArtifacts.map((art) => {
+                          const isPinned = (pinnedArtifacts[conversation.id] ?? []).some((a) => a.id === art.id)
+                          return (
+                            <div className={`group-artifact-row ${isPinned ? 'pinned' : ''}`} key={art.id}>
+                              <button
+                                type="button"
+                                className="group-artifact-select"
+                                title={isPinned ? '点击取消引用' : '点击附加到输入框以引用交接'}
+                                onClick={() =>
+                                  isPinned
+                                    ? unpinArtifact(conversation.id, art.id)
+                                    : pinArtifactForHandoff(conversation.id, art)
+                                }
+                              >
+                                <span className={`artifact-icon kind-${art.kind}`}>
+                                  {art.kind === 'commit' || art.kind === 'worktree' ? (
+                                    <GitCommitHorizontal size={13} />
+                                  ) : (
+                                    <FileText size={13} />
+                                  )}
+                                </span>
+                                <span className="group-artifact-meta">
+                                  <strong>{art.title}</strong>
+                                  <small>{art.ref}</small>
+                                </span>
+                                {isPinned && <span className="group-artifact-pinned-tag">已引用</span>}
+                              </button>
+                              <div className="group-artifact-actions">
+                                <button
+                                  type="button"
+                                  className={`group-artifact-action-btn ${isPinned ? 'is-active' : ''}`}
+                                  title={isPinned ? '取消引用' : '引用到输入框'}
+                                  aria-label={isPinned ? '取消引用' : '引用到输入框'}
+                                  onClick={() =>
+                                    isPinned
+                                      ? unpinArtifact(conversation.id, art.id)
+                                      : pinArtifactForHandoff(conversation.id, art)
+                                  }
+                                >
+                                  <Paperclip size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="group-artifact-action-btn is-danger"
+                                  title={`移除群产物「${art.title}」`}
+                                  aria-label={`移除群产物 ${art.title}`}
+                                  onClick={() => {
+                                    setConfirmDialog({
+                                      title: `移除群产物「${art.title}」？`,
+                                      description: '移除后该产物将从当前群产物列表中清除，不影响底层代码或文件。',
+                                      confirmLabel: '确认移除',
+                                      onConfirm: async () => {
+                                        unpinArtifact(conversation.id, art.id)
+                                        await store.deleteArtifact(art.id)
+                                      },
+                                    })
+                                  }}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <p className="detail-empty-hint">Bot 产出的文档或 Git commit 将汇总于此，便于一键引用交接。</p>
+                    )}
+                  </div>
+                </div>
+              </aside>
+            )
+          })()}
+
+        {/* Right Details: Bot */}
+        {conversation?.kind === 'direct' && showMembers && people[activeBotId] && (
+          <aside className="details bot-details">
+            <div className="details-header">
+              <span>Bot 详情</span>
+              <button className="icon-btn" title="关闭详情" onClick={() => setShowMembers(false)}>
+                <X size={17} />
+              </button>
+            </div>
+            <div className="bot-identity">
+              <Avatar id={activeBotId} />
+              <div>
+                <strong>{people[activeBotId].name}</strong>
+                <span>{people[activeBotId].role}</span>
+              </div>
+            </div>
+            <div className="bot-detail-tabs" role="tablist" aria-label="Bot 详情视图">
+              <button
+                role="tab"
+                aria-selected={botDetailTab === 'info'}
+                className={botDetailTab === 'info' ? 'tab-active' : ''}
+                onClick={() => setBotDetailTab('info')}
+              >
+                资料
+              </button>
+              <button
+                role="tab"
+                aria-selected={botDetailTab === 'appearance'}
+                className={botDetailTab === 'appearance' ? 'tab-active' : ''}
+                onClick={() => setBotDetailTab('appearance')}
+              >
+                外观
+              </button>
+            </div>
+            <div className="settings-content">
+              {botDetailTab === 'appearance' && (
+                <section className="settings-appearance">
+                  <div className="field-label">头像</div>
+                  <div className="logo-picker">
+                    <Avatar id={activeBotId} />
+                    <label className="button-secondary upload-button">
+                      <Upload size={15} /> 上传图片
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => {
+                          readLogo(e.target.files?.[0], (logo) => void store.updateBot(activeBotId, { logo }))
+                          e.target.value = ''
+                        }}
+                      />
+                    </label>
+                    {people[activeBotId].logo && (
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          void store.updateBot(activeBotId, {
+                            logo: '',
+                            avatarSeed: people[activeBotId].avatarSeed ?? activeBotId,
+                          })
+                        }
+                      >
+                        移除图片
+                      </button>
+                    )}
+                  </div>
+                  <AvatarChoices
+                    selected={people[activeBotId].logo ? undefined : people[activeBotId].avatarSeed ?? activeBotId}
+                    onSelect={(seed) => void store.updateBot(activeBotId, { avatarSeed: seed, logo: '' })}
+                  />
+                  {logoError && <p className="logo-error">{logoError}</p>}
+                  <div className="field-label">配饰</div>
+                  <div className="accessory-list">
+                    {accessories.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.label}
+                        aria-label={item.label}
+                        aria-pressed={(people[activeBotId].accessory ?? 'none') === item.id}
+                        className={
+                          'accessory-option ' +
+                          (item.id === (people[activeBotId].accessory ?? 'none') ? 'chosen-accessory' : '')
+                        }
+                        onClick={() => void store.updateBot(activeBotId, { accessory: item.id })}
+                      >
+                        {item.icon ? <item.icon size={19} strokeWidth={2.2} /> : <X size={16} />}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {botDetailTab === 'info' && (
+                <section className="settings-info">
+                  <div className="bot-fields">
+                    <label className="field-label" htmlFor="bot-edit-name">
+                      名称
+                      <input
+                        id="bot-edit-name"
+                        className="field-input"
+                        value={people[activeBotId].name}
+                        onChange={(e) => void store.updateBot(activeBotId, { name: e.target.value })}
+                      />
+                    </label>
+                    <label className="field-label" htmlFor="bot-edit-role">
+                      职责
+                      <input
+                        id="bot-edit-role"
+                        className="field-input"
+                        value={people[activeBotId].role}
+                        onChange={(e) => void store.updateBot(activeBotId, { role: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="feature-field-title">
+                    <span>角色与记忆</span>
+                  </div>
+                  <div className="runtime-list bot-doc-list">
+                    <button
+                      type="button"
+                      className="runtime-row"
+                      onClick={() => {
+                        setDocModalKind('soul')
+                        setDocModalOpen(true)
+                      }}
+                    >
+                      <span className="runtime-mark">
+                        <FileText size={16} />
+                      </span>
+                      <span className="runtime-row-text">
+                        <strong>SOUL.md</strong>
+                        <small>
+                          {(soul[activeBotId] ?? '').trim().split('\n')[0]?.replace(/^#+\s*/, '') || '角色设定 · 暂无内容'}
+                        </small>
+                      </span>
+                      <ChevronRight size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="runtime-row"
+                      onClick={() => {
+                        setDocModalKind('memory')
+                        setDocModalOpen(true)
+                      }}
+                    >
+                      <span className="runtime-mark model-mark">
+                        <Sparkles size={16} />
+                      </span>
+                      <span className="runtime-row-text">
+                        <strong>MEMORY.md</strong>
+                        <small>
+                          {(memory[activeBotId] ?? '').trim()
+                            ? `已记录 ${(memory[activeBotId] ?? '').trim().split('\n').filter((l) => l.trim()).length} 条 · ${(memory[activeBotId] ?? '').trim().split('\n')[0]?.replace(/^[-*#]+\s*/, '')}`
+                            : '长期记忆 · 暂无内容'}
+                        </small>
+                      </span>
+                      <ChevronRight size={16} />
+                    </button>
+                  </div>
+                  <div className="feature-field-title">
+                    <span>能力与权限</span>
+                  </div>
+                  <div className="setting-rows">
+                    <button
+                      type="button"
+                      className="setting-row-btn"
+                      onClick={() => {
+                        setSkillsModalOpen(true)
+                        void refreshBotSkills(activeBotId)
+                      }}
+                    >
+                      <Code2 size={17} />
+                      <span>Skills</span>
+                      <small>
+                        {botSkills.skills.length > 0 ? `已装 ${botSkills.skills.length} 个` : '未安装'}
+                      </small>
+                      <ChevronRight size={15} className="setting-row-chevron" />
+                    </button>
+                    <button
+                      type="button"
+                      className="setting-row-btn"
+                      onClick={() => setToolPolicyModalOpen(true)}
+                    >
+                      <ShieldCheck size={17} />
+                      <span>Tools 权限</span>
+                      <small>{formatToolPolicySummary(people[activeBotId].toolPolicy)}</small>
+                      <ChevronRight size={15} className="setting-row-chevron" />
+                    </button>
+                  </div>
+                </section>
+              )}
+            </div>
+            <div className="bot-details-footer">
+              <button className="button-danger" onClick={() => void handleDeleteBot()}>
+                删除 Bot
+              </button>
+            </div>
+          </aside>
+        )}
+
+        {/* Unified Confirm Dialog (replaces browser confirm()) */}
+        <Dialog.Root open={Boolean(confirmDialog)} onOpenChange={(open) => { if (!open) setConfirmDialog(null) }}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay confirm-overlay" />
+            <Dialog.Content className="dialog confirm-dialog">
+              <div className="dialog-head">
+                <div>
+                  <Dialog.Title>{confirmDialog?.title}</Dialog.Title>
+                  <Dialog.Description>{confirmDialog?.description}</Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn" aria-label="关闭">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <div className="dialog-actions">
+                <Dialog.Close asChild>
+                  <button type="button" className="button-secondary">
+                    取消
+                  </button>
+                </Dialog.Close>
+                <button
+                  type="button"
+                  className="button-danger-solid"
+                  onClick={async () => {
+                    const action = confirmDialog?.onConfirm
+                    setConfirmDialog(null)
+                    if (action) await action()
+                  }}
+                >
+                  {confirmDialog?.confirmLabel ?? '确认'}
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Bot SOUL.md / MEMORY.md Modal */}
+        {people[activeBotId] && (
+          <BotDocDialog
+            open={docModalOpen}
+            onOpenChange={setDocModalOpen}
+            botName={people[activeBotId].name}
+            activeKind={docModalKind}
+            onChangeKind={setDocModalKind}
+            soul={soul[activeBotId] ?? ''}
+            memory={memory[activeBotId] ?? ''}
+            onChangeDoc={(kind, content) => void store.writeBotDoc(activeBotId, kind, content)}
+          />
+        )}
+
+        {/* Bot Installed Skills Modal */}
+        {people[activeBotId] && (
+          <Dialog.Root open={skillsModalOpen} onOpenChange={setSkillsModalOpen}>
+            <Dialog.Portal>
+              <Dialog.Overlay className="dialog-overlay" />
+              <Dialog.Content className="dialog skills-dialog">
+                <div className="dialog-head">
+                  <div>
+                    <Dialog.Title className="dialog-title-inline">
+                      <Code2 size={16} />
+                      {people[activeBotId].name} · 专属 Skills
+                    </Dialog.Title>
+                    <Dialog.Description>
+                      该 Bot 独立加载的技能目录，安装或卸载技能时仅对当前 Bot 生效。
+                    </Dialog.Description>
+                  </div>
+                  <Dialog.Close className="icon-btn" aria-label="关闭">
+                    <X size={18} />
+                  </Dialog.Close>
+                </div>
+
+                <div className="skills-path-bar">
+                  <code title={botSkills.skillsDir}>{botSkills.skillsDir || '正在读取路径…'}</code>
+                  {activeHost.kind === 'local' && (
+                    <button
+                      type="button"
+                      className="button-secondary skills-refresh-btn"
+                      onClick={() => void window.desktopApi.workspace.openBotSkillsDir(activeBotId)}
+                    >
+                      <FolderOpen size={13} />
+                      打开目录
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button-secondary skills-refresh-btn"
+                    disabled={skillsLoading}
+                    onClick={() => void refreshBotSkills(activeBotId)}
+                  >
+                    <RefreshCw size={13} className={skillsLoading ? 'spin-icon' : ''} />
+                    刷新
+                  </button>
+                </div>
+
+                <div className="skills-list">
+                  {botSkills.skills.length > 0 ? (
+                    botSkills.skills.map((skill) => (
+                      <div key={skill.path} className="skill-item-card">
+                        <div className="skill-item-head">
+                          <strong>{skill.name}</strong>
+                          <div className="skill-item-actions">
+                            <span className="skill-badge">已挂载</span>
+                            <button
+                              type="button"
+                              className="icon-btn skill-delete-btn"
+                              title={`卸载 ${skill.name}`}
+                              onClick={() => {
+                                setConfirmDialog({
+                                  title: `卸载技能「${skill.name}」`,
+                                  description: `将从 ${people[activeBotId].name} 的专属目录中移除该技能文件，且不影响其他 Bot。`,
+                                  confirmLabel: '确认卸载',
+                                  onConfirm: async () => {
+                                    const next = await window.desktopApi.workspace.removeBotSkill(activeBotId, skill.path)
+                                    setBotSkills(next)
+                                  },
+                                })
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        {skill.description && <p>{skill.description}</p>}
+                        <code>{skill.path}</code>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="skills-empty">
+                      <p>暂未安装专属 Skill。</p>
+                      <small>
+                        你可以直接在对话中让 {people[activeBotId].name} 安装技能（例如：“帮我安装 UI 审核和原型制作相关 skill”），它会自动安装到上述专属目录。
+                      </small>
+                    </div>
+                  )}
+                </div>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
+
+        {/* Bot Tool Permission Policy Modal */}
+        {people[activeBotId] && (
+          <ToolPolicyDialog
+            open={toolPolicyModalOpen}
+            onOpenChange={setToolPolicyModalOpen}
+            botName={people[activeBotId].name}
+            policy={people[activeBotId].toolPolicy}
+            onSave={async (nextPolicy) => {
+              await store.updateBot(activeBotId, { toolPolicy: nextPolicy })
+            }}
+          />
+        )}
+
+        {/* Create Project & Project Settings Modals */}
+        <CreateProjectDialog
+          open={createProjectOpen}
+          onOpenChange={setCreateProjectOpen}
+          hosts={hosts}
+          globalBots={globalBots}
+          onPickLocalDir={() => store.pickDataDir()}
+          onAddRemoteHost={openConnectModal}
+          onConnectHost={(id) => store.toggleHostConnection(id)}
+          onCreate={(input) => store.createProject(input)}
+        />
+        <ProjectMemoryDialog
+          open={projectMemoryOpen}
+          onOpenChange={setProjectMemoryOpen}
+          projectName={activeProject?.name ?? '当前项目'}
+          memory={activeProject?.memory ?? ''}
+          onChangeMemory={(content) => {
+            if (activeProject) void store.writeProjectMemory(activeProject.id, content)
+          }}
+        />
+        <ProjectSettingsDialog
+          open={projectSettingsOpen}
+          onOpenChange={setProjectSettingsOpen}
+          project={activeProject}
+          hosts={hosts}
+          globalBots={globalBots}
+          onPickLocalDir={() => store.pickDataDir()}
+          onAddRemoteHost={openConnectModal}
+          onConnectHost={(id) => store.toggleHostConnection(id)}
+          onUpdateProject={(patch) =>
+            activeProject ? store.updateProject(activeProject.id, patch) : Promise.resolve()
+          }
+          onToggleBot={(botId) =>
+            activeProject ? store.toggleProjectBot(activeProject.id, botId) : Promise.resolve()
+          }
+          onDeleteProject={() => {
+            if (!activeProject) return
+            const targetId = activeProject.id
+            const targetName = activeProject.name
+            setProjectSettingsOpen(false)
+            setConfirmDialog({
+              title: `删除项目「${targetName}」？`,
+              description: '将删除该项目空间下的项目群聊与项目标签，跨项目全局 Bot 不会被删除。',
+              confirmLabel: '确认删除',
+              onConfirm: async () => {
+                await store.deleteProject(targetId)
+              },
+            })
+          }}
+        />
+
+        {/* Create Group Dialog */}
+        <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog">
+              <div className="dialog-head">
+                <div>
+                  <Dialog.Title>新建群聊</Dialog.Title>
+                  <Dialog.Description>选择参与协作的 Bot 成员。</Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <label className="field-label" htmlFor="group-name">
+                群名称
+              </label>
+              <input
+                id="group-name"
+                className="field-input"
+                value={newName}
+                placeholder="例如：新产品项目群"
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateGroup()
+                }}
+              />
+              <div className="field-label choose-label">群 Logo</div>
+              <div className="logo-picker">
+                <GroupAvatar group={{ id: '', name: newName, kind: 'group', subtitle: '', members: [], logo: newGroupLogo }} />
+                <label className="button-secondary upload-button">
+                  <Upload size={15} /> 上传图片
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      readLogo(e.target.files?.[0], setNewGroupLogo)
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+                {newGroupLogo && (
+                  <button className="text-button" onClick={() => setNewGroupLogo('')}>
+                    移除
+                  </button>
+                )}
+              </div>
+              {logoError && <p className="logo-error">{logoError}</p>}
+              <div className="field-label choose-label">
+                选择 Bot <span>{newMembers.length} 已选择</span>
+              </div>
+              <div className="choose-members">
+                {Object.values(people)
+                  .filter((p) => p.id !== 'me' && !p.id.startsWith('ga-'))
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      className={`choose-member ${newMembers.includes(p.id) ? 'chosen' : ''}`}
+                      onClick={() =>
+                        setNewMembers((ms) => (ms.includes(p.id) ? ms.filter((id) => id !== p.id) : [...ms, p.id]))
+                      }
+                    >
+                      <Avatar id={p.id} />
+                      <span>
+                        <strong>{p.name}</strong>
+                        <small>{p.role}</small>
+                      </span>
+                      <span className="check-square">{newMembers.includes(p.id) && <Check size={14} />}</span>
+                    </button>
+                  ))}
+              </div>
+              <div className="dialog-actions">
+                <Dialog.Close asChild>
+                  <button className="button-secondary">取消</button>
+                </Dialog.Close>
+                <button
+                  className="button-primary"
+                  disabled={!newName.trim() || !newMembers.length}
+                  onClick={() => void handleCreateGroup()}
+                >
+                  创建群聊 <ArrowRight size={16} />
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Manage Group Dialog */}
+        <Dialog.Root open={groupSettingsOpen} onOpenChange={setGroupSettingsOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog group-settings-dialog">
+              <div className="dialog-head group-settings-head">
+                <div>
+                  <Dialog.Title>管理群聊</Dialog.Title>
+                  <Dialog.Description>编辑群信息与参与协作的 Bot 成员</Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn" aria-label="关闭">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              {groupDraft && conversation && (
+                <>
+                  <div className="group-settings-identity">
+                    <button
+                      className="group-logo-edit"
+                      type="button"
+                      title="更换群 Logo"
+                      aria-label="更换群 Logo"
+                      onClick={() => groupLogoInputRef.current?.click()}
+                    >
+                      <GroupAvatar group={{ ...conversation, logo: groupDraft.logo }} />
+                      <span className="group-logo-edit-icon">
+                        <Upload size={12} />
+                      </span>
+                    </button>
+                    <div className="group-settings-name-col">
+                      <label className="field-label" htmlFor="group-edit-name">
+                        群名称
+                      </label>
+                      <input
+                        id="group-edit-name"
+                        className="field-input"
+                        aria-label="群名称"
+                        value={groupDraft.name}
+                        maxLength={40}
+                        onChange={(e) => setGroupDraft((d) => (d ? { ...d, name: e.target.value } : d))}
+                      />
+                      <div className="group-logo-options">
+                        <button type="button" className="text-button" onClick={() => groupLogoInputRef.current?.click()}>
+                          更换 Logo
+                        </button>
+                        {groupDraft.logo && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => setGroupDraft((d) => (d ? { ...d, logo: '' } : d))}
+                          >
+                            移除
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {logoError && <p className="logo-error group-settings-err">{logoError}</p>}
+                  <div className="group-settings-main">
+                    <div className="group-settings-label">
+                      <strong>协作成员</strong>
+                      <span>已加入 {groupDraft.members.length - 1} 个 Bot</span>
+                    </div>
+                    <div className="group-member-list">
+                      <div className="group-member-row is-host">
+                        <Avatar id="me" size="small" />
+                        <span>
+                          <strong>{people.me?.name}</strong>
+                          <small>当前主机 · {activeHost.name}</small>
+                        </span>
+                        <span className="member-tag-host">主机</span>
+                      </div>
+                      {Object.values(people)
+                        .filter((p) => p.id !== 'me')
+                        .map((p) => {
+                          const inGroup = groupDraft.members.includes(p.id)
+                          return (
+                            <div
+                              className={'group-member-row ' + (inGroup ? 'member-selected' : 'member-unselected')}
+                              key={p.id}
+                            >
+                              <Avatar id={p.id} size="small" />
+                              <span>
+                                <strong>{p.name}</strong>
+                                <small>{p.role}</small>
+                              </span>
+                              <button
+                                type="button"
+                                className={`member-action-btn ${inGroup ? 'is-remove' : 'is-add'}`}
+                                onClick={() =>
+                                  setGroupDraft((d) =>
+                                    d
+                                      ? {
+                                          ...d,
+                                          members: d.members.includes(p.id)
+                                            ? d.members.filter((m) => m !== p.id)
+                                            : [...d.members, p.id],
+                                        }
+                                      : d,
+                                  )
+                                }
+                              >
+                                {inGroup ? (
+                                  '移除'
+                                ) : (
+                                  <>
+                                    <Plus size={12} />
+                                    加入
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )
+                        })}
+                    </div>
+                  </div>
+                  <div className="group-settings-footer group-settings-footer-between">
+                    <button type="button" className="button-danger" onClick={handleDeleteGroup}>
+                      解散群聊
+                    </button>
+                    {(() => {
+                      const prevMembers = [...conversation.members].sort().join(',')
+                      const nextMembers = [...groupDraft.members].sort().join(',')
+                      const hasChanges =
+                        groupDraft.name.trim() !== conversation.name ||
+                        (groupDraft.logo || '') !== (conversation.logo || '') ||
+                        prevMembers !== nextMembers
+                      return (
+                        <div className="group-settings-footer-actions">
+                          <Dialog.Close asChild>
+                            <button className="button-secondary">{hasChanges ? '取消' : '关闭'}</button>
+                          </Dialog.Close>
+                          {hasChanges && (
+                            <button
+                              className="button-primary"
+                              disabled={!groupDraft.name.trim() || groupDraft.members.length < 2}
+                              onClick={() => void handleSaveGroupSettings()}
+                            >
+                              保存
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })()}
+                  </div>
+                </>
+              )}
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Hosts, Identity & Storage Dialog */}
+        <Dialog.Root open={profileOpen} onOpenChange={setProfileOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog host-dialog">
+              <div className="dialog-head">
+                <div>
+                  <Dialog.Title className="dialog-title-inline">主机、身份与存储</Dialog.Title>
+                  <Dialog.Description>
+                    每台主机拥有 1:1 对应的显示资料与独立 SQLite，并支持自定义桌面端数据存储目录。
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn" aria-label="关闭">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <div className="bot-detail-tabs host-tabs" role="tablist" aria-label="主机、身份与存储">
+                <button
+                  role="tab"
+                  aria-selected={profileTab === 'hosts'}
+                  className={profileTab === 'hosts' ? 'tab-active' : ''}
+                  onClick={() => setProfileTab('hosts')}
+                >
+                  远程主机
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={profileTab === 'identity'}
+                  className={profileTab === 'identity' ? 'tab-active' : ''}
+                  onClick={() => setProfileTab('identity')}
+                >
+                  个人资料
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={profileTab === 'storage'}
+                  className={profileTab === 'storage' ? 'tab-active' : ''}
+                  onClick={() => setProfileTab('storage')}
+                >
+                  存储目录
+                </button>
+              </div>
+              {profileTab === 'hosts' ? (
+                <div className="host-panel">
+                  <p className="host-panel-desc">
+                    所有项目、Bot 与会话统一保存在本地数据库；远程 SSH 主机仅用于提供项目目录与远端命令执行。
+                  </p>
+                  <div className="host-list">
+                    {hosts.map((h) => (
+                      <div key={h.id} className="host-card">
+                        <HostAvatar host={h} size="small" />
+                        <div className="host-card-body">
+                          <div className="host-card-top">
+                            <strong>{h.name}</strong>
+                            <span className={`host-kind-tag ${h.kind}`}>{h.kind === 'remote' ? '远程 SSH' : '本机'}</span>
+                            <span className={`host-status-pill ${h.status}`}>
+                              {h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中…' : '未连接'}
+                            </span>
+                          </div>
+                          <small>
+                            {h.kind === 'remote' ? h.address : '本地目录与本地 CLI 执行'}
+                          </small>
+                        </div>
+                        {h.kind === 'remote' && (
+                          <div className="host-card-actions">
+                            <button
+                              type="button"
+                              className={`host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
+                              disabled={h.status === 'connecting'}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void store.toggleHostConnection(h.id)
+                              }}
+                            >
+                              <Plug size={12} />
+                              {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中' : '连接'}
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="编辑连接配置"
+                              aria-label={`编辑 ${h.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                openEditHostModal(h)
+                              }}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn host-del-btn"
+                              title="移除远程主机"
+                              aria-label={`移除 ${h.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void store.removeHost(h.id)
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <button type="button" className="button-secondary host-new-trigger" onClick={openConnectModal}>
+                    <Plus size={15} /> 新建连接
+                  </button>
+                </div>
+              ) : profileTab === 'identity' ? (
+                <div className="identity-panel">
+                  <div className="identity-host-banner">
+                    {activeHost.kind === 'remote' ? <Server size={14} /> : <Laptop size={14} />}
+                    <span>
+                      当前绑定主机：<strong>{activeHost.name}</strong>（{activeHost.address ?? '本地主机'}）
+                    </span>
+                  </div>
+                  <div className="logo-picker">
+                    <Avatar id="me" />
+                    <label className="button-secondary upload-button">
+                      <Upload size={15} /> 上传头像
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => {
+                          readLogo(e.target.files?.[0], (logo) => void store.updateActiveHostProfile({ profileLogo: logo }))
+                          e.target.value = ''
+                        }}
+                      />
+                    </label>
+                    {activeHost.profileLogo && (
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          void store.updateActiveHostProfile({
+                            profileLogo: '',
+                            profileAvatarSeed: activeHost.profileAvatarSeed ?? '',
+                          })
+                        }
+                      >
+                        移除图片
+                      </button>
+                    )}
+                  </div>
+                  <AvatarChoices
+                    allowInitials
+                    selected={activeHost.profileLogo ? undefined : activeHost.profileAvatarSeed}
+                    onSelect={(seed) =>
+                      void store.updateActiveHostProfile({ profileAvatarSeed: seed, profileLogo: '' })
+                    }
+                  />
+                  {logoError && <p className="logo-error">{logoError}</p>}
+                  <label className="field-label choose-label" htmlFor="profile-name">
+                    显示名称（仅当前主机）
+                  </label>
+                  <input
+                    className="field-input"
+                    id="profile-name"
+                    value={activeHost.profileName ?? activeHost.name}
+                    maxLength={24}
+                    onChange={(e) =>
+                      void store.updateActiveHostProfile({
+                        profileName: e.target.value,
+                        profileInitials: Array.from(e.target.value)[0] ?? '主',
+                      })
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="storage-panel">
+                  <div className="identity-host-banner">
+                    <HardDrive size={14} />
+                    <span>
+                      统一存放各主机 SQLite、聊天记录、<code>SOUL.md</code>/<code>MEMORY.md</code> 与群产物，可改至非系统盘避免系统盘耗尽。
+                    </span>
+                  </div>
+                  <label className="field-label" htmlFor="desktop-data-dir">
+                    桌面端数据工作目录（Data Dir）
+                  </label>
+                  <div className="storage-dir-row">
+                    <input
+                      id="desktop-data-dir"
+                      className="field-input mono-input"
+                      placeholder={defaultDataDir}
+                      value={dataDirDraft}
+                      onChange={(e) => {
+                        setDataDirDraft(e.target.value)
+                        setStorageNotice('')
+                        setStorageError('')
+                      }}
+                    />
+                    <button type="button" className="button-secondary" onClick={() => void handlePickDataDir()}>
+                      <FolderOpen size={14} /> 选择目录
+                    </button>
+                  </div>
+                  <div className="storage-migrate-opts" role="radiogroup" aria-label="目录切换策略">
+                    <label>
+                      <input
+                        type="radio"
+                        name="migrate-mode"
+                        checked={migrateMode === 'move'}
+                        onChange={() => setMigrateMode('move')}
+                      />
+                      <span>
+                        <strong>迁移已有数据并切换</strong>
+                        <small>安全关闭 SQLite 后复制现有库与 Markdown 到新目录</small>
+                      </span>
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="migrate-mode"
+                        checked={migrateMode === 'switch'}
+                        onChange={() => setMigrateMode('switch')}
+                      />
+                      <span>
+                        <strong>仅切换目录路径</strong>
+                        <small>保留旧目录文件，从新目录加载或初始化空库</small>
+                      </span>
+                    </label>
+                  </div>
+                  <div className="storage-dir-actions">
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setDataDirDraft(defaultDataDir)
+                        setStorageNotice('')
+                        setStorageError('')
+                      }}
+                    >
+                      填入默认目录
+                    </button>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      disabled={!dataDirDraft.trim() || dataDirDraft.trim() === dataDir}
+                      onClick={() => void handleApplyDataDir()}
+                    >
+                      应用目录变更
+                    </button>
+                  </div>
+                  {storageNotice && <div className="storage-notice">{storageNotice}</div>}
+                  {storageError && <p className="logo-error">{storageError}</p>}
+                  <div className="storage-tree">
+                    <div className="storage-tree-title">当前目录落盘结构</div>
+                    <pre>{`${dataDir.replace(/[\\/]+$/, '')}/\n├── hosts.json\n├── logs/\n└── hosts/\n    └── ${activeHost.id}/\n        ├── bot-chat.sqlite\n        ├── groups/<groupId>/artifacts/\n        └── bots/<botId>/\n            ├── SOUL.md\n            ├── MEMORY.md\n            └── sessions/`}</pre>
+                  </div>
+                </div>
+              )}
+              <div className="dialog-actions">
+                <Dialog.Close asChild>
+                  <button className="button-primary">
+                    完成 <Check size={16} />
+                  </button>
+                </Dialog.Close>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Connect / Edit SSH Host Dialog */}
+        <Dialog.Root open={connectOpen} onOpenChange={setConnectOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog connect-dialog">
+              <div className="dialog-head connect-head">
+                <div>
+                  <Dialog.Title className="dialog-title-inline">{editingHostId ? '编辑连接' : '新建连接'}</Dialog.Title>
+                  <Dialog.Description className="connect-preview">{connPreview}</Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn" aria-label="关闭">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <div className="connect-form">
+                <div className="connect-row-host">
+                  <div>
+                    <label className="field-label" htmlFor="conn-host">
+                      主机
+                    </label>
+                    <input
+                      id="conn-host"
+                      className="field-input mono-input"
+                      placeholder="172.16.10.137 或 hostname"
+                      value={connHost}
+                      onChange={(e) => setConnHost(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" htmlFor="conn-port">
+                      端口
+                    </label>
+                    <input
+                      id="conn-port"
+                      className="field-input mono-input"
+                      placeholder="22"
+                      value={connPort}
+                      onChange={(e) => setConnPort(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="conn-user">
+                    用户名
+                  </label>
+                  <input
+                    id="conn-user"
+                    className="field-input mono-input"
+                    placeholder="root"
+                    value={connUser}
+                    onChange={(e) => setConnUser(e.target.value)}
+                  />
+                </div>
+                <div className="auth-block">
+                  <div className="auth-row">
+                    <span className="field-label">认证方式</span>
+                    <div className="auth-switch" role="group" aria-label="认证方式">
+                      <button
+                        type="button"
+                        className={connAuth === 'password' ? 'auth-active' : ''}
+                        onClick={() => setConnAuth('password')}
+                      >
+                        密码
+                      </button>
+                      <button
+                        type="button"
+                        className={connAuth === 'key' ? 'auth-active' : ''}
+                        onClick={() => setConnAuth('key')}
+                      >
+                        私钥
+                      </button>
+                    </div>
+                  </div>
+                  {connAuth === 'password' ? (
+                    <div className="password-wrap">
+                      <input
+                        aria-label="密码"
+                        type={showConnPassword ? 'text' : 'password'}
+                        className="field-input mono-input"
+                        placeholder={editingHostId ? '留空则保留原密码' : '输入登录密码'}
+                        value={connPassword}
+                        onChange={(e) => setConnPassword(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void submitConnection()
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="password-eye"
+                        onClick={() => setShowConnPassword((v) => !v)}
+                      >
+                        {showConnPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="key-auth-fields">
+                      <input
+                        aria-label="私钥路径"
+                        className="field-input mono-input"
+                        placeholder="~/.ssh/id_ed25519"
+                        value={connKeyPath}
+                        onChange={(e) => setConnKeyPath(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void submitConnection()
+                        }}
+                      />
+                      <div className="password-wrap">
+                        <input
+                          aria-label="私钥口令（可选）"
+                          type={showConnPassphrase ? 'text' : 'password'}
+                          className="field-input mono-input"
+                          placeholder="私钥口令 Passphrase（可选）"
+                          value={connPassphrase}
+                          onChange={(e) => setConnPassphrase(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void submitConnection()
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="password-eye"
+                          onClick={() => setShowConnPassphrase((v) => !v)}
+                        >
+                          {showConnPassphrase ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="connect-advanced">
+                <button
+                  type="button"
+                  className="advanced-toggle"
+                  onClick={() => setConnAdvancedOpen((v) => !v)}
+                >
+                  {connAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  <span>高级选项</span>
+                </button>
+                {connAdvancedOpen && (
+                  <div className="advanced-fields">
+                    <div>
+                      <label className="field-label" htmlFor="conn-alias">
+                        显示名称（可选）
+                      </label>
+                      <input
+                        id="conn-alias"
+                        className="field-input"
+                        placeholder="例如：GPU 开发机"
+                        value={connAlias}
+                        onChange={(e) => setConnAlias(e.target.value)}
+                      />
+                    </div>
+                    <div className="connect-row-even">
+                      <div>
+                        <label className="field-label" htmlFor="conn-jump">
+                          跳板机 ProxyJump（可选）
+                        </label>
+                        <input
+                          id="conn-jump"
+                          className="field-input mono-input"
+                          placeholder="bastion@jump.internal"
+                          value={connProxyJump}
+                          onChange={(e) => setConnProxyJump(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor="conn-keepalive">
+                          KeepAlive 间隔（秒）
+                        </label>
+                        <input
+                          id="conn-keepalive"
+                          className="field-input mono-input"
+                          placeholder="30"
+                          value={connKeepAlive}
+                          onChange={(e) => setConnKeepAlive(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="connect-footer">
+                <Dialog.Close asChild>
+                  <button type="button" className="connect-cancel">
+                    取消
+                  </button>
+                </Dialog.Close>
+                <button
+                  type="button"
+                  className="connect-submit"
+                  disabled={!canSubmitConnection}
+                  onClick={() => void submitConnection()}
+                >
+                  {editingHostId ? '保存修改' : '添加主机'}
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Create Bot Dialog */}
+        <Dialog.Root open={botOpen} onOpenChange={setBotOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog">
+              <div className="dialog-head">
+                <div>
+                  <Dialog.Title>创建 Bot</Dialog.Title>
+                  <Dialog.Description>定义新的协作 Bot，创建后会自动初始化 SOUL.md 与 MEMORY.md。</Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <label className="field-label" htmlFor="new-bot-name">
+                名称
+              </label>
+              <input
+                className="field-input"
+                id="new-bot-name"
+                placeholder="例如：文档助手"
+                value={newBotName}
+                onChange={(e) => setNewBotName(e.target.value)}
+              />
+              <label className="field-label choose-label" htmlFor="new-bot-role">
+                职责
+              </label>
+              <input
+                className="field-input"
+                id="new-bot-role"
+                placeholder="例如：维护项目文档"
+                value={newBotRole}
+                onChange={(e) => setNewBotRole(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateBot()
+                }}
+              />
+              <div className="field-label choose-label">Bot 作用域</div>
+              <div className="scope-selector">
+                <button
+                  type="button"
+                  className={newBotScope === 'global' || activeProject?.kind === 'general' ? 'scope-opt active' : 'scope-opt'}
+                  onClick={() => setNewBotScope('global')}
+                >
+                  <Globe size={14} />
+                  <span>
+                    <strong>跨项目全局 Bot</strong>
+                    <small>可被多个项目引入，复用 SOUL 与 Skills</small>
+                  </span>
+                </button>
+                {activeProject?.kind === 'project' && (
+                  <button
+                    type="button"
+                    className={newBotScope === 'project' ? 'scope-opt active' : 'scope-opt'}
+                    onClick={() => setNewBotScope('project')}
+                  >
+                    <FolderGit2 size={14} />
+                    <span>
+                      <strong>仅「{activeProject.name}」专属</strong>
+                      <small>只出现在当前项目团队中</small>
+                    </span>
+                  </button>
+                )}
+              </div>
+              <div className="feature-field-title choose-label">
+                <span>运行配置</span>
+              </div>
+              <ModelFields
+                prefix="new-bot"
+                engine={newBotEngine}
+                model={newBotModel}
+                dynamicModels={modelsByEngine[newBotEngine]}
+                onEngine={(engine) => {
+                  setNewBotEngine(engine)
+                  setNewBotModel('')
+                }}
+                onModel={setNewBotModel}
+              />
+              <div className="field-label choose-label">基础头像与配件</div>
+              <div className="logo-picker">
+                <span className="avatar-shell">
+                  {newBotLogo ? (
+                    <img className="avatar-image" src={newBotLogo} alt="" />
+                  ) : (
+                    <GeneratedAvatar preset={newBotSeed} />
+                  )}
+                  {(() => {
+                    const Badge = accessories.find((a) => a.id === newBotAccessory)?.icon
+                    return Badge ? (
+                      <span className={`avatar-badge accessory-badge accessory-${newBotAccessory}`}>
+                        <Badge size={13} strokeWidth={2.4} />
+                      </span>
+                    ) : null
+                  })()}
+                </span>
+                <label className="button-secondary upload-button">
+                  <Upload size={15} /> 上传图片
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      readLogo(e.target.files?.[0], setNewBotLogo)
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+                {newBotLogo && (
+                  <button className="text-button" onClick={() => setNewBotLogo('')}>
+                    使用生成头像
+                  </button>
+                )}
+              </div>
+              <AvatarChoices
+                selected={newBotLogo ? undefined : newBotSeed}
+                onSelect={(seed) => {
+                  setNewBotSeed(seed)
+                  setNewBotLogo('')
+                }}
+              />
+              {logoError && <p className="logo-error">{logoError}</p>}
+              <div className="accessory-list">
+                {accessories.map((a) => (
+                  <button
+                    key={a.id}
+                    title={a.label}
+                    aria-label={a.label}
+                    aria-pressed={newBotAccessory === a.id}
+                    className={`accessory-option accessory-${a.id} ${newBotAccessory === a.id ? 'chosen-accessory' : ''}`}
+                    onClick={() => setNewBotAccessory(a.id)}
+                  >
+                    {a.icon ? <a.icon size={19} strokeWidth={2.2} /> : <X size={16} />}
+                  </button>
+                ))}
+              </div>
+              <div className="dialog-actions">
+                <Dialog.Close asChild>
+                  <button className="button-secondary">取消</button>
+                </Dialog.Close>
+                <button
+                  className="button-primary"
+                  disabled={!newBotName.trim() || Object.values(people).some((p) => p.name === newBotName.trim())}
+                  onClick={() => void handleCreateBot()}
+                >
+                  创建并私聊 <ArrowRight size={16} />
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Direct Chat Picker Dialog */}
+        <Dialog.Root open={directOpen} onOpenChange={setDirectOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog">
+              <div className="dialog-head">
+                <div>
+                  <Dialog.Title>发起私聊</Dialog.Title>
+                  <Dialog.Description>选择一个 Bot 开始对话。</Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <div className="direct-list">
+                {Object.values(people)
+                  .filter((p) => p.id !== 'me')
+                  .map((p) => (
+                    <button key={p.id} onClick={() => startDirect(p.id)}>
+                      <Avatar id={p.id} />
+                      <span>
+                        <strong>{p.name}</strong>
+                        <small>{p.role}</small>
+                      </span>
+                      <ArrowRight size={16} />
+                    </button>
+                  ))}
+                {Object.keys(people).length <= 1 && <p>还没有 Bot，先创建一个吧。</p>}
+              </div>
+              <div className="dialog-actions">
+                <button
+                  className="button-secondary"
+                  onClick={() => {
+                    setDirectOpen(false)
+                    setBotOpen(true)
+                  }}
+                >
+                  <Plus size={16} /> 创建 Bot
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
+    </PeopleContext.Provider>
+  )
+}

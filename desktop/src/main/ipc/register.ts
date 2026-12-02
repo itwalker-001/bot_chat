@@ -1,0 +1,438 @@
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { IPC_CHANNELS } from '../../shared/ipc'
+import type {
+  CreateBotInput,
+  CreateGroupInput,
+  CreateProjectInput,
+  HostProfilePatch,
+  SendMessageInput,
+  UpdateProjectPatch,
+  UpsertHostInput,
+} from '../../shared/ipc'
+import type { BotPaneState, DirectTab, EngineId, GroupDraft, HostConfig, Person } from '../../shared/types'
+import type { AdapterRegistry } from '../adapters/registry'
+import type { ChatOrchestrator } from '../router/chat-orchestrator'
+import type { GitWorktreeService } from '../runtime/git-worktree'
+import type { PtyManager } from '../runtime/pty-manager'
+import type { SshPool } from '../runtime/ssh-pool'
+import type { BootstrapStorage } from '../storage/bootstrap'
+import type { BotFileStore } from '../storage/file-store'
+import type { HostStore } from '../storage/host-store'
+import type { HostsRegistry } from '../storage/hosts-registry'
+
+export interface MainServices {
+  bootstrap: BootstrapStorage
+  hostsRegistry: HostsRegistry
+  fileStore: BotFileStore
+  hostStore: HostStore
+  sshPool: SshPool
+  ptyManager: PtyManager
+  gitWorktree: GitWorktreeService
+  adapterRegistry: AdapterRegistry
+  orchestrator: ChatOrchestrator
+  getMainWindow: () => BrowserWindow | null
+}
+
+export function registerIpcHandlers(services: MainServices): void {
+  const {
+    bootstrap,
+    hostsRegistry,
+    fileStore,
+    hostStore,
+    sshPool,
+    ptyManager,
+    gitWorktree,
+    adapterRegistry,
+    orchestrator,
+    getMainWindow,
+  } = services
+
+  const broadcast = (channel: string, payload: unknown) => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(channel, payload)
+    }
+  }
+
+  // 1. Storage & dataDir
+  ipcMain.handle(IPC_CHANNELS.STORAGE_GET_INFO, () => ({
+    dataDir: bootstrap.getDataDir(),
+    defaultDataDir: bootstrap.getDefaultDataDir(),
+  }))
+
+  ipcMain.handle(IPC_CHANNELS.STORAGE_PICK_DIR, async () => {
+    const win = getMainWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 Bot Chat 数据存储目录',
+      defaultPath: bootstrap.getDataDir(),
+      properties: ['openDirectory', 'createDirectory'],
+    }
+    const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (res.canceled || res.filePaths.length === 0) return null
+    return res.filePaths[0]
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.STORAGE_CHANGE_DIR,
+    (_ev, input: { nextDir: string; mode: 'move' | 'switch' }) => {
+      return bootstrap.applyDataDirChange(
+        input.nextDir,
+        input.mode,
+        () => {
+          fileStore.closeAllWatchers()
+          hostStore.checkpointAndCloseAll()
+        },
+        () => {
+          const next = bootstrap.getDataDir()
+          fileStore.setDataDir(next)
+          hostStore.setDataDir(next)
+          hostsRegistry.reload(next)
+        },
+      )
+    },
+  )
+
+  const resolveProjectExecHost = async (projectId?: string): Promise<HostConfig> => {
+    const localHost = hostsRegistry.getLocalHost()
+    const snapshot = await hostStore.loadSnapshot(localHost)
+    const project = snapshot.projects.find((p) => p.id === (projectId ?? snapshot.activeProjectId))
+    return (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
+  }
+
+  // 2. Hosts & Identity (Unified local DB; remote SSH hosts act purely as project directory & execution providers)
+  ipcMain.handle(IPC_CHANNELS.HOSTS_LIST, () => hostsRegistry.list())
+
+  ipcMain.handle(IPC_CHANNELS.HOSTS_SWITCH, async () => {
+    const localHost = hostsRegistry.getLocalHost()
+    const snapshot = await hostStore.loadSnapshot(localHost)
+    const { hosts } = hostsRegistry.list()
+    return { hosts, activeHostId: localHost.id, snapshot }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.HOSTS_UPSERT, async (_ev, input: UpsertHostInput) => {
+    const { host } = hostsRegistry.upsert(input)
+    const { hosts } = hostsRegistry.list()
+    return { host, hosts, activeHostId: 'local' }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.HOSTS_REMOVE, async (_ev, hostId: string) => {
+    const localHost = hostsRegistry.getLocalHost()
+    ptyManager.disposeHost(hostId)
+    await adapterRegistry.disposeHost(hostId)
+    sshPool.disconnect(hostId)
+    await hostStore.resetProjectsHost(localHost, hostId)
+    hostsRegistry.remove(hostId)
+    const snapshot = await hostStore.loadSnapshot(localHost)
+    const { hosts } = hostsRegistry.list()
+    return { hosts, activeHostId: localHost.id, snapshot }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.HOSTS_UPDATE_PROFILE,
+    (_ev, hostId: string, patch: HostProfilePatch) => {
+      const host = hostsRegistry.updateProfile(hostId, patch)
+      const { hosts } = hostsRegistry.list()
+      return { host, hosts }
+    },
+  )
+
+  // Real ssh2 connect / disconnect
+  ipcMain.handle(IPC_CHANNELS.HOSTS_CONNECT, async (_ev, hostId: string) => {
+    const target = hostsRegistry.getHost(hostId)
+    if (!target) return { status: 'disconnected' as const, error: '主机不存在' }
+    if (target.kind === 'local') return { status: 'connected' as const }
+    try {
+      await sshPool.connect(hostId)
+      return { status: 'connected' as const }
+    } catch (err) {
+      return {
+        status: 'disconnected' as const,
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.HOSTS_DISCONNECT, async (_ev, hostId: string) => {
+    ptyManager.disposeHost(hostId)
+    await adapterRegistry.disposeHost(hostId)
+    sshPool.disconnect(hostId)
+    return { status: 'disconnected' as const }
+  })
+
+  // 3. Workspace CRUD (SQLite + Markdown)
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LOAD, async (_ev, hostId: string) => {
+    const host = hostsRegistry.getHost(hostId) ?? hostsRegistry.getActiveHost()
+    return hostStore.loadSnapshot(host)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_BOT, async (_ev, input: CreateBotInput) => {
+    const host = hostsRegistry.getActiveHost()
+    const result = await hostStore.createBot(host, input)
+    const snapshot = await hostStore.loadSnapshot(host)
+    fileStore.watchHostBots(
+      host.id,
+      Object.keys(snapshot.people).filter((id) => id !== 'me'),
+    )
+    return result
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_UPDATE_BOT,
+    async (_ev, botId: string, patch: Partial<Person>) => {
+      const host = hostsRegistry.getActiveHost()
+      const updated = await hostStore.updateBot(host, botId, patch)
+      if (patch.toolPolicy !== undefined) {
+        await adapterRegistry.disposeBot(host.id, botId)
+      }
+      return updated
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_BOT, async (_ev, botId: string) => {
+    return hostStore.deleteBot(hostsRegistry.getActiveHost(), botId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_GROUP, async (_ev, input: CreateGroupInput) => {
+    return hostStore.createGroup(hostsRegistry.getActiveHost(), input)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_UPDATE_GROUP,
+    async (_ev, groupId: string, patch: GroupDraft) => {
+      return hostStore.updateGroup(hostsRegistry.getActiveHost(), groupId, patch)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_GROUP, async (_ev, groupId: string) => {
+    return hostStore.deleteGroup(hostsRegistry.getActiveHost(), groupId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_MARK_READ, async (_ev, conversationId: string) => {
+    return hostStore.markRead(hostsRegistry.getActiveHost(), conversationId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_UPSERT_TAB, async (_ev, tab: DirectTab) => {
+    return hostStore.upsertTab(hostsRegistry.getActiveHost(), tab)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CLOSE_TAB, async (_ev, botId: string, tabId: string) => {
+    ptyManager.detach(tabId)
+    return hostStore.closeTab(hostsRegistry.getActiveHost(), botId, tabId)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_UPDATE_PANE,
+    async (_ev, botId: string, pane: BotPaneState) => {
+      return hostStore.updatePaneState(hostsRegistry.getActiveHost(), botId, pane)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_SEND_MESSAGE, async (_ev, input: SendMessageInput) => {
+    const host = hostsRegistry.getActiveHost()
+    const userMessage = await hostStore.sendMessage(host, input)
+    if (input.tabId) {
+      const botId = input.conversationId.includes('::')
+        ? input.conversationId.split('::')[1]
+        : input.conversationId
+      const { assistantMessage, sessionKey } = await orchestrator.runDirectTurn({
+        host,
+        conversationId: input.conversationId,
+        projectId: input.projectId,
+        botId,
+        tabId: input.tabId,
+        userText: input.text,
+      })
+      return {
+        userMessage,
+        assistantMessages: [assistantMessage],
+        sessionKeys: { [input.tabId]: sessionKey },
+      }
+    }
+    if (userMessage.routes?.length) {
+      const snapshot = await hostStore.loadSnapshot(host)
+      const groupName = snapshot.conversations.find((c) => c.id === input.conversationId)?.name ?? '群聊'
+      const { assistantMessages, sessionKeys } = await orchestrator.runGroupRoutes({
+        host,
+        groupId: input.conversationId,
+        groupName,
+        triggerText: input.text,
+        routes: userMessage.routes,
+      })
+      return { userMessage, assistantMessages, sessionKeys }
+    }
+    return { userMessage, assistantMessages: [], sessionKeys: {} }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_RESOLVE_APPROVAL,
+    async (_ev, input: { messageId: string; decision: 'approved' | 'rejected' }) => {
+      const updated = await hostStore.resolveApproval(hostsRegistry.getActiveHost(), input.messageId, input.decision)
+      await orchestrator.replyApproval(input.messageId, input.decision)
+      return updated
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_WRITE_DOC,
+    async (_ev, botId: string, kind: 'soul' | 'memory', content: string) => {
+      const host = hostsRegistry.getActiveHost()
+      fileStore.writeDoc(host.id, botId, kind, content)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, async (_ev, botId: string) => {
+    const host = hostsRegistry.getActiveHost()
+    const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
+    const skills = fileStore.listBotSkills(host.id, botId)
+    return { skillsDir, skills }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_REMOVE_SKILL, async (_ev, botId: string, skillPath: string) => {
+    const host = hostsRegistry.getActiveHost()
+    fileStore.removeBotSkill(host.id, botId, skillPath)
+    await adapterRegistry.disposeBot(host.id, botId)
+    const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
+    const skills = fileStore.listBotSkills(host.id, botId)
+    return { skillsDir, skills }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_SKILLS_DIR, async (_ev, botId: string) => {
+    const host = hostsRegistry.getActiveHost()
+    const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
+    await shell.openPath(skillsDir)
+  })
+
+  // Projects & Cross-Project Bot Pool
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, async (_ev, input: CreateProjectInput) => {
+    return hostStore.createProject(hostsRegistry.getActiveHost(), input)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_UPDATE_PROJECT,
+    async (_ev, projectId: string, patch: UpdateProjectPatch) => {
+      return hostStore.updateProject(hostsRegistry.getActiveHost(), projectId, patch)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_PROJECT, async (_ev, projectId: string) => {
+    return hostStore.deleteProject(hostsRegistry.getActiveHost(), projectId)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_TOGGLE_PROJECT_BOT,
+    async (_ev, projectId: string, botId: string) => {
+      return hostStore.toggleProjectBot(hostsRegistry.getActiveHost(), projectId, botId)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_SET_ACTIVE_PROJECT, async (_ev, projectId: string) => {
+    return hostStore.setActiveProject(hostsRegistry.getActiveHost(), projectId)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_WRITE_PROJECT_MEMORY,
+    async (_ev, projectId: string, content: string) => {
+      const host = hostsRegistry.getActiveHost()
+      fileStore.writeProjectMemory(host.id, projectId, content)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_ARTIFACT, async (_ev, artifactId: string) => {
+    await hostStore.deleteArtifact(hostsRegistry.getActiveHost(), artifactId)
+  })
+
+  // Git Worktree automation (executes on active project's bound host)
+  ipcMain.handle(IPC_CHANNELS.GIT_INSPECT, async (_ev, cwd: string) => {
+    const execHost = await resolveProjectExecHost()
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      await sshPool.connect(execHost.id)
+    }
+    return gitWorktree.inspect(execHost, cwd)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.GIT_CREATE_WORKTREE,
+    async (_ev, input: { repoCwd: string; branchName: string; baseRef?: string }) => {
+      const execHost = await resolveProjectExecHost()
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        await sshPool.connect(execHost.id)
+      }
+      return gitWorktree.createWorktree(execHost, input)
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.GIT_REMOVE_WORKTREE,
+    async (_ev, input: { repoCwd: string; worktreePath: string; force?: boolean }) => {
+      const execHost = await resolveProjectExecHost()
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        await sshPool.connect(execHost.id)
+      }
+      return gitWorktree.removeWorktree(execHost, input)
+    },
+  )
+
+  // 4. Adapter health, models.json discovery & abort
+  ipcMain.handle(IPC_CHANNELS.CHAT_CHECK_HEALTH, async (_ev, engine: EngineId) => {
+    const adapter = adapterRegistry.get(engine)
+    if (!adapter) {
+      return { available: false, reason: `适配器「${engine}」尚未启用` }
+    }
+    const execHost = await resolveProjectExecHost()
+    const targetHost =
+      execHost.kind === 'remote' && sshPool.isConnected(execHost.id) ? execHost : hostsRegistry.getLocalHost()
+    return adapter.checkHealth(targetHost)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CHAT_LIST_MODELS, async (_ev, engine: EngineId) => {
+    const adapter = adapterRegistry.get(engine)
+    if (!adapter) return []
+    const execHost = await resolveProjectExecHost()
+    if (execHost.kind === 'remote' && sshPool.isConnected(execHost.id)) {
+      const remoteModels = await adapter.listModels(execHost)
+      if (remoteModels.length > 0) return remoteModels
+    }
+    return adapter.listModels(hostsRegistry.getLocalHost())
+  })
+
+  ipcMain.handle(IPC_CHANNELS.CHAT_ABORT, async (_ev, sessionKey: string) => {
+    await orchestrator.abort(sessionKey)
+  })
+
+  // 5. PTY Terminal (local node-pty & remote ssh2.shell routed by project's bound host)
+  ipcMain.handle(
+    IPC_CHANNELS.TERMINAL_ATTACH,
+    async (_ev, input: { botId: string; tabId: string; cwd?: string; cols: number; rows: number }) => {
+      const localHost = hostsRegistry.getLocalHost()
+      const snapshot = await hostStore.loadSnapshot(localHost)
+      const tab = snapshot.directTabs.find((t) => t.id === input.tabId)
+      const project = snapshot.projects.find((p) => p.id === (tab?.projectId ?? snapshot.activeProjectId))
+      const execHost = (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        await sshPool.connect(execHost.id)
+      }
+      const effectiveCwd = project?.rootPath?.trim() || '~'
+      return ptyManager.attach({
+        host: execHost,
+        tabId: input.tabId,
+        cwd: effectiveCwd,
+        cols: input.cols,
+        rows: input.rows,
+      })
+    },
+  )
+
+  ipcMain.on(IPC_CHANNELS.TERMINAL_WRITE, (_ev, input: { tabId: string; data: string }) => {
+    ptyManager.write(input.tabId, input.data)
+  })
+
+  ipcMain.on(IPC_CHANNELS.TERMINAL_RESIZE, (_ev, input: { tabId: string; cols: number; rows: number }) => {
+    ptyManager.resize(input.tabId, input.cols, input.rows)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.TERMINAL_DETACH, (_ev, input: { tabId: string }) => {
+    ptyManager.detach(input.tabId)
+  })
+
+  void broadcast
+}

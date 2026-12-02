@@ -1,0 +1,39 @@
+appId: com.botchat.desktop
+productName: Bot Chat
+directories:
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - node_modules/**/*
+  - "!node_modules/node-pty/prebuilds/darwin-*/**"
+  - "!node_modules/node-pty/prebuilds/win32-arm64/**"
+  - "!node_modules/node-pty/prebuilds/**/*.pdb"
+  - "!node_modules/node-pty/build/**"
+  - "!node_modules/better-sqlite3/deps/**"
+  - "!node_modules/better-sqlite3/src/**"
+  - "!node_modules/**/*.map"
+  - "!node_modules/**/test/**"
+  - "!node_modules/**/tests/**"
+asarUnpack:
+  - "**/*.node"
+  - "**/*.dll"
+  - "**/*.exe"
+  - "node_modules/better-sqlite3/**"
+  - "node_modules/node-pty/**"
+npmRebuild: false
+afterPack: ./scripts/after-pack-win.cjs
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  signAndEditExecutable: false
+  artifactName: "${productName}-Setup-${version}-x64.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Bot Chat
+  uninstallDisplayName: Bot Chat

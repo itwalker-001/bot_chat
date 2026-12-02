@@ -1,0 +1,100 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { ScopedAgentEvent } from '../shared/events'
+import {
+  IPC_CHANNELS,
+  type BotDocChangedEvent,
+  type DesktopApi,
+  type HostStatusChangedEvent,
+  type ProjectMemoryChangedEvent,
+} from '../shared/ipc'
+
+const desktopApi: DesktopApi = {
+  storage: {
+    getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),
+    pickDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_PICK_DIR),
+    changeDataDir: (input) => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_CHANGE_DIR, input),
+  },
+  hosts: {
+    list: () => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_LIST),
+    switch: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_SWITCH, hostId),
+    upsert: (input) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_UPSERT, input),
+    remove: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_REMOVE, hostId),
+    updateProfile: (hostId, patch) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_UPDATE_PROFILE, hostId, patch),
+    connect: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_CONNECT, hostId),
+    disconnect: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_DISCONNECT, hostId),
+    onStatusChange: (cb) => {
+      const listener = (_: unknown, ev: HostStatusChangedEvent) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.HOSTS_STATUS_CHANGED, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.HOSTS_STATUS_CHANGED, listener)
+    },
+  },
+  workspace: {
+    load: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LOAD, hostId),
+    createBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_BOT, input),
+    updateBot: (botId, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_BOT, botId, patch),
+    deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_BOT, botId),
+    createGroup: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_GROUP, input),
+    updateGroup: (groupId, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_GROUP, groupId, patch),
+    deleteGroup: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_GROUP, groupId),
+    markRead: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_MARK_READ, conversationId),
+    upsertTab: (tab) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPSERT_TAB, tab),
+    closeTab: (botId, tabId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CLOSE_TAB, botId, tabId),
+    updatePaneState: (botId, pane) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_PANE, botId, pane),
+    sendMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SEND_MESSAGE, input),
+    resolveApproval: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_RESOLVE_APPROVAL, input),
+    writeBotDoc: (botId, kind, content) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WRITE_DOC, botId, kind, content),
+    onBotDocChanged: (cb) => {
+      const listener = (_: unknown, ev: BotDocChangedEvent) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, listener)
+    },
+    listBotSkills: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, botId),
+    removeBotSkill: (botId, skillPath) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_SKILL, botId, skillPath),
+    openBotSkillsDir: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN_SKILLS_DIR, botId),
+    createProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, input),
+    updateProject: (projectId, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_PROJECT, projectId, patch),
+    deleteProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_PROJECT, projectId),
+    toggleProjectBot: (projectId, botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_TOGGLE_PROJECT_BOT, projectId, botId),
+    setActiveProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SET_ACTIVE_PROJECT, projectId),
+    writeProjectMemory: (projectId, content) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WRITE_PROJECT_MEMORY, projectId, content),
+    onProjectMemoryChanged: (cb) => {
+      const listener = (_: unknown, ev: ProjectMemoryChangedEvent) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.WORKSPACE_PROJECT_MEMORY_CHANGED, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_PROJECT_MEMORY_CHANGED, listener)
+    },
+    deleteArtifact: (artifactId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_ARTIFACT, artifactId),
+  },
+  git: {
+    inspect: (cwd) => ipcRenderer.invoke(IPC_CHANNELS.GIT_INSPECT, cwd),
+    createWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CREATE_WORKTREE, input),
+    removeWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_REMOVE_WORKTREE, input),
+  },
+  chat: {
+    checkHealth: (engine) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine),
+    listModels: (engine) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_LIST_MODELS, engine),
+    abort: (sessionKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ABORT, sessionKey),
+    onAgentEvent: (cb) => {
+      const listener = (_: unknown, ev: ScopedAgentEvent) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.CHAT_AGENT_EVENT, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.CHAT_AGENT_EVENT, listener)
+    },
+  },
+  terminal: {
+    attach: (input) => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_ATTACH, input),
+    write: (input) => ipcRenderer.send(IPC_CHANNELS.TERMINAL_WRITE, input),
+    resize: (input) => ipcRenderer.send(IPC_CHANNELS.TERMINAL_RESIZE, input),
+    detach: (input) => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_DETACH, input),
+    onData: (cb) => {
+      const listener = (_: unknown, ev: { tabId: string; data: string }) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.TERMINAL_DATA, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.TERMINAL_DATA, listener)
+    },
+    onExit: (cb) => {
+      const listener = (_: unknown, ev: { tabId: string; code: number | null }) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.TERMINAL_EXIT, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.TERMINAL_EXIT, listener)
+    },
+  },
+}
+
+contextBridge.exposeInMainWorld('desktopApi', desktopApi)

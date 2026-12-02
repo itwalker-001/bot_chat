@@ -1,0 +1,484 @@
+import path from 'path'
+import type { AgentEvent, ScopedAgentEvent } from '../../shared/events'
+import {
+  DEFAULT_PROJECT_ID,
+  directConvId,
+  type ApprovalCard,
+  type HostConfig,
+  type Message,
+  type RoutePreview,
+  type ToolCallItem,
+} from '../../shared/types'
+import type { AdapterRegistry } from '../adapters/registry'
+import type { BotFileStore } from '../storage/file-store'
+import type { HostStore } from '../storage/host-store'
+import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
+
+interface ActiveRunTracker {
+  host: HostConfig
+  sessionKey: string
+  engineId: string
+  messageId: string
+  text: string
+  tools: ToolCallItem[]
+  approval?: ApprovalCard
+}
+
+interface DirectProgressItem {
+  senderName: string
+  time: string
+  tabTitle?: string
+  text: string
+}
+
+function formatGroupHandoffPrompt(
+  groupName: string,
+  route: RoutePreview,
+  triggerText: string,
+  recentDirectProgress?: DirectProgressItem[],
+): string {
+  const lines: string[] = [
+    `[群聊协作交接信封 · ${groupName}]`,
+    '你在群聊中被 @ 提及，请结合以下前情、上游产物以及你刚刚在私聊中的最新进展完成任务，并给出简洁清晰的群内结论：',
+  ]
+  if (recentDirectProgress?.length) {
+    lines.push('\n## 你刚刚在私聊中的最新进展（仅你可见，供接续参考）')
+    for (const item of recentDirectProgress) {
+      const tabLabel = item.tabTitle ? ` · ${item.tabTitle}` : ''
+      lines.push(`- [${item.senderName}${tabLabel} · ${item.time}] ${item.text}`)
+    }
+  }
+  if (route.artifacts?.length) {
+    lines.push('\n## 上游产物引用（请按需直接读取文件或查看 Git diff）')
+    for (const art of route.artifacts) {
+      lines.push(`- [${art.kind} · ${art.access}] ${art.title} -> ${art.ref}（${art.summary}）`)
+    }
+  }
+  if (route.contextItems?.length) {
+    lines.push('\n## 群聊前情记录')
+    for (const item of route.contextItems) {
+      lines.push(`- [${item.senderName}${item.role ? ` · ${item.role}` : ''} · ${item.time}] ${item.text}`)
+    }
+  }
+  lines.push(`\n## 当前触发指令\n${triggerText}`)
+  return lines.join('\n')
+}
+
+export class ChatOrchestrator {
+  private readonly hostStore: HostStore
+  private readonly fileStore: BotFileStore
+  private readonly registry: AdapterRegistry
+  private readonly emitScoped: (ev: ScopedAgentEvent) => void
+  private readonly resolveHost: (hostId?: string) => HostConfig
+  private readonly ensureHostConnected?: (hostId: string) => Promise<void>
+  private readonly activeRuns = new Map<string, ActiveRunTracker>()
+  private readonly pendingApprovals = new Map<string, { sessionKey: string; engineId: string; requestId: string }>()
+
+  constructor(deps: {
+    hostStore: HostStore
+    fileStore: BotFileStore
+    registry: AdapterRegistry
+    emitScoped: (ev: ScopedAgentEvent) => void
+    resolveHost: (hostId?: string) => HostConfig
+    ensureHostConnected?: (hostId: string) => Promise<void>
+  }) {
+    this.hostStore = deps.hostStore
+    this.fileStore = deps.fileStore
+    this.registry = deps.registry
+    this.emitScoped = deps.emitScoped
+    this.resolveHost = deps.resolveHost
+    this.ensureHostConnected = deps.ensureHostConnected
+  }
+
+  async runDirectTurn(input: {
+    host: HostConfig
+    conversationId: string
+    projectId?: string
+    botId: string
+    tabId: string
+    userText: string
+  }): Promise<{ assistantMessage: Message; sessionKey: string }> {
+    const { host: storageHost, conversationId, projectId, botId, tabId, userText } = input
+    const snapshot = await this.hostStore.loadSnapshot(storageHost)
+    const bot = snapshot.people[botId]
+    if (!bot) throw new Error(`Bot not found: ${botId}`)
+
+    const tab = snapshot.directTabs.find((t) => t.id === tabId)
+    const effectiveProjectId = projectId ?? tab?.projectId ?? snapshot.activeProjectId
+    const project = snapshot.projects.find((p) => p.id === effectiveProjectId)
+    const execHost = this.resolveHost(project?.hostId)
+    const effectiveCwd = project?.rootPath?.trim() || '~'
+    const engineId = bot.engine ?? 'pi'
+    const sessionKey = `${execHost.id}:${effectiveProjectId}:${tabId}`
+
+    const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
+      conversationId,
+      tabId,
+      sender: botId,
+      text: '',
+    })
+
+    const soul = this.fileStore.readDoc(storageHost.id, botId, 'soul')
+    const memory = this.fileStore.readDoc(storageHost.id, botId, 'memory')
+    const botDir = this.fileStore.getBotDir(storageHost.id, botId)
+    const sessionDir = path.join(botDir, 'sessions')
+    const isLocalExec = execHost.kind === 'local'
+    const skillsDir = isLocalExec ? this.fileStore.getBotSkillsDir(storageHost.id, botId) : undefined
+    const installedSkills = isLocalExec ? this.fileStore.listBotSkills(storageHost.id, botId) : undefined
+    const guardExtensionPath = isLocalExec ? this.fileStore.ensurePiGuardExtension() : undefined
+    const memoryFilePath = isLocalExec ? path.join(botDir, 'MEMORY.md') : undefined
+    const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
+    const projectMemory = project?.kind === 'project' ? this.fileStore.readProjectMemory(storageHost.id, project.id) : undefined
+    const projectMemoryFilePath =
+      isLocalExec && project?.kind === 'project'
+        ? this.fileStore.getProjectMemoryPath(storageHost.id, project.id)
+        : undefined
+
+    this.launchTurn({
+      storageHost,
+      execHost,
+      conversationId,
+      tabId,
+      botId,
+      engineId,
+      model: bot.model,
+      thinkingLevel: bot.thinkingLevel,
+      cwd: effectiveCwd,
+      systemPrompt: buildBotRuntimeSystemPrompt({
+        bot,
+        host: execHost,
+        cwd: effectiveCwd,
+        hasProjectRoot: Boolean(project?.rootPath?.trim()),
+        branch: tab?.branch,
+        scene: 'direct',
+        projectName: project?.kind === 'project' ? project.name : undefined,
+        projectMemory,
+        projectMemoryFilePath,
+        soul,
+        memory,
+        memoryFilePath,
+        soulFilePath,
+        skillsDir,
+        installedSkills,
+      }),
+      promptText: userText,
+      externalSessionId: tab?.externalSessionId,
+      sessionDir,
+      skillsDir,
+      toolPolicy: bot.toolPolicy,
+      guardExtensionPath,
+      sessionKey,
+      assistantMessage,
+    })
+
+    return { assistantMessage, sessionKey }
+  }
+
+  async runGroupRoutes(input: {
+    host: HostConfig
+    groupId: string
+    groupName: string
+    triggerText: string
+    routes: RoutePreview[]
+  }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
+    const { host: storageHost, groupId, groupName, triggerText, routes } = input
+    const snapshot = await this.hostStore.loadSnapshot(storageHost)
+    const groupConv = snapshot.conversations.find((c) => c.id === groupId)
+    const project = snapshot.projects.find((p) => p.id === (groupConv?.projectId ?? snapshot.activeProjectId))
+    const execHost = this.resolveHost(project?.hostId)
+    const isLocalExec = execHost.kind === 'local'
+    const projectMemory = project?.kind === 'project' ? this.fileStore.readProjectMemory(storageHost.id, project.id) : undefined
+    const projectMemoryFilePath =
+      isLocalExec && project?.kind === 'project'
+        ? this.fileStore.getProjectMemoryPath(storageHost.id, project.id)
+        : undefined
+    const assistantMessages: Message[] = []
+    const sessionKeys: Record<string, string> = {}
+
+    for (const route of routes) {
+      const bot = snapshot.people[route.botId]
+      if (!bot) continue
+      const engineId = bot.engine ?? 'pi'
+      const sessionKey = `${execHost.id}:group:${groupId}:${route.botId}`
+      const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
+        conversationId: groupId,
+        sender: route.botId,
+        text: '',
+      })
+      assistantMessages.push(assistantMessage)
+      sessionKeys[route.botId] = sessionKey
+
+      const soul = this.fileStore.readDoc(storageHost.id, route.botId, 'soul')
+      const memory = this.fileStore.readDoc(storageHost.id, route.botId, 'memory')
+      const botDir = this.fileStore.getBotDir(storageHost.id, route.botId)
+      const sessionDir = path.join(botDir, 'sessions')
+      const skillsDir = isLocalExec ? this.fileStore.getBotSkillsDir(storageHost.id, route.botId) : undefined
+      const installedSkills = isLocalExec ? this.fileStore.listBotSkills(storageHost.id, route.botId) : undefined
+      const guardExtensionPath = isLocalExec ? this.fileStore.ensurePiGuardExtension() : undefined
+      const memoryFilePath = isLocalExec ? path.join(botDir, 'MEMORY.md') : undefined
+      const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
+      const groupArtifactsDir = isLocalExec ? this.fileStore.getGroupArtifactsDir(storageHost.id, groupId) : undefined
+      const effectiveCwd = project?.rootPath?.trim() || '~'
+
+      const groupMembers = (groupConv?.members ?? [])
+        .filter((id) => id !== 'me' && Boolean(snapshot.people[id]))
+        .map((id) => ({ name: snapshot.people[id].name, role: snapshot.people[id].role }))
+
+      // Bounded Context Handoff (Direct -> Group): pull the target Bot's latest direct progress in this project
+      const effectiveProjectId = groupConv?.projectId ?? snapshot.activeProjectId ?? DEFAULT_PROJECT_ID
+      const directCid = directConvId(effectiveProjectId, route.botId)
+      const handoffTabId = `handoff:${groupId}:${route.botId}`
+      const allDirectMsgs = snapshot.messages.filter(
+        (m) => m.conversationId === directCid && m.text.trim().length > 0,
+      )
+      const handoffDirectMsgs = allDirectMsgs.filter((m) => m.tabId === handoffTabId)
+      const sourceDirectMsgs = handoffDirectMsgs.length > 0 ? handoffDirectMsgs : allDirectMsgs
+      const recentDirectProgress: DirectProgressItem[] = sourceDirectMsgs.slice(-4).map((m) => {
+        const tabObj = m.tabId ? snapshot.directTabs.find((t) => t.id === m.tabId) : undefined
+        const senderName = m.sender === 'me' ? '我' : (snapshot.people[m.sender]?.name ?? bot.name)
+        const compactText = m.text.replace(/\s+/g, ' ').trim().slice(0, 320)
+        return {
+          senderName,
+          time: m.time,
+          tabTitle: tabObj?.title,
+          text: compactText,
+        }
+      })
+
+      this.launchTurn({
+        storageHost,
+        execHost,
+        conversationId: groupId,
+        botId: route.botId,
+        engineId,
+        model: bot.model,
+        thinkingLevel: bot.thinkingLevel,
+        cwd: effectiveCwd,
+        systemPrompt: buildBotRuntimeSystemPrompt({
+          bot,
+          host: execHost,
+          cwd: effectiveCwd,
+          hasProjectRoot: Boolean(project?.rootPath?.trim()),
+          scene: 'group',
+          groupName,
+          groupMembers,
+          groupArtifactsDir,
+          projectName: project?.kind === 'project' ? project.name : undefined,
+          projectMemory,
+          projectMemoryFilePath,
+          soul,
+          memory,
+          memoryFilePath,
+          soulFilePath,
+          skillsDir,
+          installedSkills,
+        }),
+        promptText: formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
+        sessionDir,
+        skillsDir,
+        toolPolicy: bot.toolPolicy,
+        guardExtensionPath,
+        sessionKey,
+        assistantMessage,
+      })
+    }
+
+    return { assistantMessages, sessionKeys }
+  }
+
+  private launchTurn(params: {
+    storageHost: HostConfig
+    execHost: HostConfig
+    conversationId: string
+    tabId?: string
+    botId: string
+    engineId: string
+    model?: string
+    thinkingLevel?: import('../../shared/types').ThinkingLevel
+    cwd: string
+    systemPrompt: string
+    promptText: string
+    externalSessionId?: string
+    sessionDir: string
+    skillsDir?: string
+    toolPolicy?: import('../../shared/types').ToolPermissionPolicy
+    guardExtensionPath?: string
+    sessionKey: string
+    assistantMessage: Message
+  }): void {
+    const {
+      storageHost,
+      execHost,
+      conversationId,
+      tabId,
+      botId,
+      engineId,
+      model,
+      thinkingLevel,
+      cwd,
+      systemPrompt,
+      promptText,
+      externalSessionId,
+      sessionDir,
+      skillsDir,
+      toolPolicy,
+      guardExtensionPath,
+      sessionKey,
+      assistantMessage,
+    } = params
+
+    const tracker: ActiveRunTracker = {
+      host: storageHost,
+      sessionKey,
+      engineId,
+      messageId: assistantMessage.id,
+      text: '',
+      tools: [],
+    }
+    this.activeRuns.set(sessionKey, tracker)
+
+    const onEvent = (event: AgentEvent) => {
+      switch (event.type) {
+        case 'session_ready':
+          if (tabId) {
+            void this.hostStore.updateTabSessionId(storageHost, tabId, event.externalSessionId)
+          }
+          break
+        case 'text_delta':
+          tracker.text += event.delta
+          break
+        case 'tool_start':
+          tracker.tools.push({
+            id: event.toolId,
+            name: event.name,
+            target: event.target,
+            status: 'running',
+            output: '',
+          })
+          break
+        case 'tool_update': {
+          const item = tracker.tools.find((t) => t.id === event.toolId)
+          if (item) item.output = event.output
+          break
+        }
+        case 'tool_end': {
+          const item = tracker.tools.find((t) => t.id === event.toolId)
+          if (item) {
+            item.status = 'done'
+            item.output = event.output
+          }
+          break
+        }
+        case 'interaction_request': {
+          const card: ApprovalCard = {
+            id: event.requestId,
+            tool: event.title,
+            command: event.detail || event.command || event.title,
+            cwd: event.cwd || cwd,
+            risk: 'high',
+            status: 'pending',
+          }
+          tracker.approval = card
+          this.pendingApprovals.set(assistantMessage.id, {
+            sessionKey,
+            engineId,
+            requestId: event.requestId,
+          })
+          void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
+            text: tracker.text,
+            tools: tracker.tools,
+            approval: card,
+          })
+          break
+        }
+        case 'error':
+          if (!tracker.text.trim()) {
+            tracker.text = `⚠️ ${event.message}`
+          } else {
+            tracker.text += `\n\n⚠️ ${event.message}`
+          }
+          break
+        case 'turn_end':
+          void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
+            text: tracker.text || '（无文本输出）',
+            tools: tracker.tools.length ? tracker.tools : undefined,
+            approval: tracker.approval,
+          })
+          this.activeRuns.delete(sessionKey)
+          break
+        default:
+          break
+      }
+
+      this.emitScoped({
+        hostId: storageHost.id,
+        conversationId,
+        tabId,
+        botId,
+        messageId: assistantMessage.id,
+        sessionKey,
+        event,
+      })
+    }
+
+    let adapter
+    try {
+      adapter = this.registry.require(engineId)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      onEvent({ type: 'error', message: msg })
+      onEvent({ type: 'turn_end', runId: 'init-error', aborted: true })
+      return
+    }
+
+    void (async () => {
+      if (execHost.kind === 'remote' && this.ensureHostConnected) {
+        await this.ensureHostConnected(execHost.id)
+      }
+      await adapter.sendMessage(
+        {
+          sessionKey,
+          host: execHost,
+          botId,
+          cwd,
+          model,
+          thinkingLevel,
+          systemPrompt,
+          promptText,
+          externalSessionId,
+          sessionDir,
+          skillsDir,
+          toolPolicy,
+          guardExtensionPath,
+        },
+        onEvent,
+      )
+    })().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err)
+      onEvent({ type: 'error', message: msg })
+      onEvent({ type: 'turn_end', runId: 'dispatch-error', aborted: true })
+    })
+  }
+
+  async abort(sessionKey: string): Promise<void> {
+    const tracker = this.activeRuns.get(sessionKey)
+    if (!tracker) return
+    const adapter = this.registry.get(tracker.engineId)
+    if (adapter) {
+      await adapter.abort(sessionKey)
+    }
+  }
+
+  async replyApproval(messageId: string, decision: 'approved' | 'rejected'): Promise<void> {
+    const pending = this.pendingApprovals.get(messageId)
+    if (!pending) return
+    this.pendingApprovals.delete(messageId)
+    const adapter = this.registry.get(pending.engineId)
+    if (adapter) {
+      await adapter.replyInteraction(pending.sessionKey, {
+        requestId: pending.requestId,
+        confirmed: decision === 'approved',
+      })
+    }
+  }
+}

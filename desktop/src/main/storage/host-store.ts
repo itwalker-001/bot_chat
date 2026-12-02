@@ -1,0 +1,1336 @@
+import crypto from 'crypto'
+import fs from 'fs'
+import path from 'path'
+import Database from 'better-sqlite3'
+import {
+  DEFAULT_PROJECT_ID,
+  DEFAULT_TOOL_POLICY,
+  GENERAL_PROJECT_ID,
+  defaultTabId,
+  directConvId,
+  type ArtifactRef,
+  type BotPaneState,
+  type BotScope,
+  type ContextScope,
+  type ContextSnapshotItem,
+  type Conversation,
+  type DirectTab,
+  type GroupDraft,
+  type HostConfig,
+  type HostDbSnapshot,
+  type Message,
+  type Person,
+  type Project,
+  type RoutePreview,
+  type ThinkingLevel,
+  type ToolPermissionPolicy,
+} from '../../shared/types'
+import type {
+  CreateBotInput,
+  CreateGroupInput,
+  CreateProjectInput,
+  SendMessageInput,
+  UpdateProjectPatch,
+} from '../../shared/ipc'
+import type { BotFileStore } from './file-store'
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bots (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT 'blue',
+  initials TEXT NOT NULL,
+  online INTEGER NOT NULL DEFAULT 1,
+  logo TEXT,
+  avatar_seed TEXT,
+  accessory TEXT NOT NULL DEFAULT 'none',
+  engine TEXT NOT NULL DEFAULT 'pi',
+  model TEXT NOT NULL DEFAULT '',
+  cwd TEXT,
+  tool_policy_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('group', 'direct')),
+  name TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  logo TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  unread INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversation_members (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  member_id TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conversation_id, member_id)
+);
+
+CREATE TABLE IF NOT EXISTS direct_tabs (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'terminal')),
+  cwd TEXT,
+  branch TEXT,
+  external_session_id TEXT,
+  handoff_json TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bot_panes (
+  bot_id TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+  active_tab_id TEXT NOT NULL,
+  split_tab_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  tab_id TEXT,
+  sender TEXT NOT NULL,
+  text TEXT NOT NULL,
+  time_label TEXT NOT NULL,
+  label TEXT,
+  routes_json TEXT,
+  tools_json TEXT,
+  approval_json TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_conv_tab_created
+  ON messages(conversation_id, tab_id, created_at);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  message_id TEXT REFERENCES messages(id) ON DELETE CASCADE,
+  producer_bot_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('doc', 'commit', 'worktree', 'file')),
+  title TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  access TEXT NOT NULL CHECK (access IN ('read-only', 'branch-from')),
+  preview TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_conv_created
+  ON artifacts(conversation_id, created_at DESC);
+`
+
+export interface HostStore {
+  loadSnapshot(host: HostConfig): Promise<HostDbSnapshot>
+  createProject(host: HostConfig, input: CreateProjectInput): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }>
+  updateProject(host: HostConfig, projectId: string, patch: UpdateProjectPatch): Promise<Project>
+  resetProjectsHost(host: HostConfig, removedHostId: string): Promise<void>
+  deleteProject(host: HostConfig, projectId: string): Promise<void>
+  toggleProjectBot(host: HostConfig, projectId: string, botId: string): Promise<Project>
+  setActiveProject(host: HostConfig, projectId: string): Promise<void>
+  createBot(host: HostConfig, input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }>
+  updateBot(host: HostConfig, botId: string, patch: Partial<Person>): Promise<Person>
+  deleteBot(host: HostConfig, botId: string): Promise<void>
+  createGroup(host: HostConfig, input: CreateGroupInput): Promise<{ group: Conversation; assistantBot: Person }>
+  updateGroup(host: HostConfig, groupId: string, patch: GroupDraft): Promise<Conversation>
+  deleteGroup(host: HostConfig, groupId: string): Promise<void>
+  deleteArtifact(host: HostConfig, artifactId: string): Promise<void>
+  markRead(host: HostConfig, conversationId: string): Promise<void>
+  upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab>
+  closeTab(host: HostConfig, botId: string, tabId: string): Promise<void>
+  updatePaneState(host: HostConfig, botId: string, pane: BotPaneState): Promise<void>
+  sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message>
+  insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string }): Promise<Message>
+  updateAssistantMessage(host: HostConfig, messageId: string, patch: { text?: string; tools?: Message['tools']; approval?: Message['approval'] }): Promise<void>
+  updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void>
+  resolveApproval(host: HostConfig, messageId: string, decision: 'approved' | 'rejected'): Promise<Message | null>
+  checkpointAndCloseAll(): void
+  closeHost(hostId: string): void
+  setDataDir(nextDataDir: string): void
+}
+
+function hostMePerson(host: HostConfig): Person {
+  const name = host.profileName?.trim() || host.name
+  return {
+    id: 'me',
+    name,
+    role: host.kind === 'remote' ? (host.address ?? '远程主机') : '本地主机',
+    color: 'self',
+    initials: host.profileInitials || Array.from(name)[0] || '主',
+    online: true,
+    avatarSeed: host.profileAvatarSeed,
+    logo: host.profileLogo,
+  }
+}
+
+function nowTimeLabel(): string {
+  return new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date())
+}
+
+function safeJson<T>(raw: string | null | undefined): T | undefined {
+  if (!raw) return undefined
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return undefined
+  }
+}
+
+export class LocalSqliteHostStore implements HostStore {
+  private dataDir: string
+  private readonly fileStore: BotFileStore
+  private dbs = new Map<string, Database.Database>()
+
+  constructor(dataDir: string, fileStore: BotFileStore) {
+    this.dataDir = dataDir
+    this.fileStore = fileStore
+  }
+
+  setDataDir(nextDataDir: string): void {
+    this.checkpointAndCloseAll()
+    this.dataDir = nextDataDir
+  }
+
+  private getDbPath(hostId: string): string {
+    return path.join(this.fileStore.getHostDir(hostId), 'bot-chat.sqlite')
+  }
+
+  private openDb(host: HostConfig): Database.Database {
+    const cached = this.dbs.get(host.id)
+    if (cached) return cached
+
+    const hostDir = this.fileStore.getHostDir(host.id)
+    fs.mkdirSync(hostDir, { recursive: true })
+    const dbPath = this.getDbPath(host.id)
+    const db = new Database(dbPath)
+    db.pragma('journal_mode = WAL')
+    db.pragma('synchronous = NORMAL')
+    db.pragma('foreign_keys = ON')
+    db.pragma('busy_timeout = 5000')
+    db.exec(SCHEMA_SQL)
+
+    const migrated = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get()
+    if (!migrated) {
+      this.seedInitialData(db, host)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (1, ?)').run(new Date().toISOString())
+    }
+
+    const migratedV2 = db.prepare('SELECT version FROM schema_migrations WHERE version = 2').get()
+    if (!migratedV2) {
+      const cols = db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>
+      if (!cols.some((c) => c.name === 'tool_policy_json')) {
+        db.exec('ALTER TABLE bots ADD COLUMN tool_policy_json TEXT')
+      }
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?)').run(new Date().toISOString())
+    }
+
+    const migratedV3 = db.prepare('SELECT version FROM schema_migrations WHERE version = 3').get()
+    if (!migratedV3) {
+      const now = new Date().toISOString()
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('general', 'project')),
+          initials TEXT NOT NULL,
+          logo TEXT,
+          color TEXT NOT NULL DEFAULT 'indigo',
+          root_path TEXT,
+          is_active INTEGER NOT NULL DEFAULT 0,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_bots (
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (project_id, bot_id)
+        );
+        CREATE TABLE IF NOT EXISTS project_bot_panes (
+          pane_key TEXT PRIMARY KEY,
+          active_tab_id TEXT NOT NULL,
+          split_tab_id TEXT
+        );
+      `)
+      const botCols = db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>
+      if (!botCols.some((c) => c.name === 'scope')) {
+        db.exec("ALTER TABLE bots ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'")
+      }
+      if (!botCols.some((c) => c.name === 'owner_project_id')) {
+        db.exec('ALTER TABLE bots ADD COLUMN owner_project_id TEXT')
+      }
+      const convCols = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name: string }>
+      if (!convCols.some((c) => c.name === 'project_id')) {
+        db.exec('ALTER TABLE conversations ADD COLUMN project_id TEXT')
+      }
+      const tabCols = db.prepare('PRAGMA table_info(direct_tabs)').all() as Array<{ name: string }>
+      if (!tabCols.some((c) => c.name === 'project_id')) {
+        db.exec('ALTER TABLE direct_tabs ADD COLUMN project_id TEXT')
+      }
+
+      const defaultProjName = host.id === 'local' ? 'Guardian 平台' : `${host.name} 项目`
+      const defaultProjLogo = host.id === 'local' ? '/guardian-logo.png' : null
+      const defaultProjInitials = host.id === 'local' ? 'G' : (Array.from(host.name)[0] ?? 'P')
+
+      db.prepare(`
+        INSERT OR IGNORE INTO projects(id, name, kind, initials, logo, color, root_path, is_active, sort_order, created_at, updated_at)
+        VALUES (?, '通用空间', 'general', '通', NULL, 'zinc', NULL, 0, 0, ?, ?)
+      `).run(GENERAL_PROJECT_ID, now, now)
+
+      db.prepare(`
+        INSERT OR IGNORE INTO projects(id, name, kind, initials, logo, color, root_path, is_active, sort_order, created_at, updated_at)
+        VALUES (?, ?, 'project', ?, ?, 'indigo', NULL, 1, 1, ?, ?)
+      `).run(DEFAULT_PROJECT_ID, defaultProjName, defaultProjInitials, defaultProjLogo, now, now)
+
+      // Associate all existing bots & conversations & tabs with the default project without data loss
+      const existingBots = db.prepare('SELECT id FROM bots ORDER BY created_at ASC').all() as Array<{ id: string }>
+      const globalDefaults = new Set(['design', 'audit'])
+      existingBots.forEach((b, idx) => {
+        const scope: BotScope = globalDefaults.has(b.id) ? 'global' : 'project'
+        db.prepare('UPDATE bots SET scope = ?, owner_project_id = ? WHERE id = ?').run(
+          scope,
+          scope === 'project' ? DEFAULT_PROJECT_ID : null,
+          b.id,
+        )
+        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(
+          DEFAULT_PROJECT_ID,
+          b.id,
+          idx,
+        )
+      })
+      db.prepare('UPDATE conversations SET project_id = ? WHERE project_id IS NULL').run(DEFAULT_PROJECT_ID)
+      db.prepare('UPDATE direct_tabs SET project_id = ? WHERE project_id IS NULL').run(DEFAULT_PROJECT_ID)
+      db.exec(`
+        INSERT OR IGNORE INTO project_bot_panes(pane_key, active_tab_id, split_tab_id)
+        SELECT bot_id, active_tab_id, split_tab_id FROM bot_panes
+      `)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (3, ?)').run(now)
+    }
+
+    const migratedV4 = db.prepare('SELECT version FROM schema_migrations WHERE version = 4').get()
+    if (!migratedV4) {
+      const now = new Date().toISOString()
+      const assistantId = 'group-assistant'
+      const assistantSoul =
+        '# 群助手\n\n负责整理群聊讨论结论、提炼待办事项，并维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。'
+      db.prepare(`
+        INSERT OR IGNORE INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+        VALUES (?, '群助手', '整理讨论 · 维护项目记忆', 'green', '助', 1, NULL, 'beam:mint', 'sparkle', 'pi', '', NULL, 'global', NULL, ?, ?)
+      `).run(assistantId, now, now)
+
+      const projs = db.prepare("SELECT id FROM projects WHERE kind = 'project'").all() as Array<{ id: string }>
+      for (const p of projs) {
+        const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM project_bots WHERE project_id = ?').get(p.id) as { cnt: number }).cnt
+        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(p.id, assistantId, cnt)
+      }
+
+      const groups = db.prepare("SELECT id FROM conversations WHERE kind = 'group'").all() as Array<{ id: string }>
+      for (const g of groups) {
+        const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM conversation_members WHERE conversation_id = ?').get(g.id) as { cnt: number }).cnt
+        db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(g.id, assistantId, cnt)
+        const botCnt = (db.prepare("SELECT COUNT(*) AS cnt FROM conversation_members WHERE conversation_id = ? AND member_id != 'me'").get(g.id) as { cnt: number }).cnt
+        db.prepare('UPDATE conversations SET subtitle = ? WHERE id = ?').run(`${botCnt} 个 bot · 1 位成员`, g.id)
+      }
+
+      this.fileStore.ensureBotWorkspace(host.id, assistantId, assistantSoul, '')
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?)').run(now)
+    }
+
+    const migratedV5 = db.prepare('SELECT version FROM schema_migrations WHERE version = 5').get()
+    if (!migratedV5) {
+      const now = new Date().toISOString()
+      // Rebuild bots table without UNIQUE constraint on name so each group can own its dedicated "群助手"
+      db.pragma('foreign_keys = OFF')
+      const tx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE bots_v5 (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT 'blue',
+            initials TEXT NOT NULL,
+            online INTEGER NOT NULL DEFAULT 1,
+            logo TEXT,
+            avatar_seed TEXT,
+            accessory TEXT NOT NULL DEFAULT 'none',
+            engine TEXT NOT NULL DEFAULT 'pi',
+            model TEXT NOT NULL DEFAULT '',
+            cwd TEXT,
+            tool_policy_json TEXT,
+            scope TEXT NOT NULL DEFAULT 'global',
+            owner_project_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO bots_v5(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, tool_policy_json, scope, owner_project_id, created_at, updated_at)
+          SELECT id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, tool_policy_json, COALESCE(scope, 'global'), owner_project_id, created_at, updated_at FROM bots;
+          DROP TABLE bots;
+          ALTER TABLE bots_v5 RENAME TO bots;
+        `)
+
+        // Remove old global group-assistant created in v4
+        db.prepare("DELETE FROM conversation_members WHERE member_id = 'group-assistant'").run()
+        db.prepare("DELETE FROM project_bots WHERE bot_id = 'group-assistant'").run()
+        db.prepare("DELETE FROM bots WHERE id = 'group-assistant'").run()
+
+        // Create a dedicated per-group "群助手" placed directly below "me" (sort_order = 1)
+        const groups = db.prepare("SELECT id, name, project_id FROM conversations WHERE kind = 'group'").all() as Array<{
+          id: string
+          name: string
+          project_id: string | null
+        }>
+        for (const g of groups) {
+          const gaId = `ga-${g.id}`
+          const projId = g.project_id ?? DEFAULT_PROJECT_ID
+          db.prepare(`
+            INSERT OR IGNORE INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+            VALUES (?, '群助手', '整理讨论 · 维护项目记忆', 'green', '助', 1, NULL, 'beam:mint', 'sparkle', 'pi', '', NULL, 'project', ?, ?, ?)
+          `).run(gaId, projId, now, now)
+
+          const existingMembers = (
+            db
+              .prepare('SELECT member_id FROM conversation_members WHERE conversation_id = ? ORDER BY sort_order ASC')
+              .all(g.id) as Array<{ member_id: string }>
+          )
+            .map((m) => m.member_id)
+            .filter((m) => m !== 'me' && m !== gaId)
+
+          const ordered = ['me', gaId, ...existingMembers]
+          db.prepare('DELETE FROM conversation_members WHERE conversation_id = ?').run(g.id)
+          ordered.forEach((m, idx) => {
+            db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(g.id, m, idx)
+          })
+          db.prepare('UPDATE conversations SET subtitle = ? WHERE id = ?').run(`${ordered.length - 1} 个 bot · 1 位成员`, g.id)
+
+          const soul = `# 群助手\n\n负责「${g.name}」的讨论整理、每日汇报、待办追踪，以及维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。`
+          this.fileStore.ensureBotWorkspace(host.id, gaId, soul, '')
+        }
+        db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (5, ?)').run(now)
+      })
+      tx()
+      db.pragma('foreign_keys = ON')
+      this.fileStore.removeBotWorkspace(host.id, 'group-assistant')
+    }
+
+    const migratedV6 = db.prepare('SELECT version FROM schema_migrations WHERE version = 6').get()
+    if (!migratedV6) {
+      const botCols = db.prepare('PRAGMA table_info(bots)').all() as Array<{ name: string }>
+      if (!botCols.some((c) => c.name === 'thinking_level')) {
+        db.exec("ALTER TABLE bots ADD COLUMN thinking_level TEXT NOT NULL DEFAULT ''")
+      }
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (6, ?)').run(new Date().toISOString())
+    }
+
+    const migratedV7 = db.prepare('SELECT version FROM schema_migrations WHERE version = 7').get()
+    if (!migratedV7) {
+      const projCols = db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
+      if (!projCols.some((c) => c.name === 'host_id')) {
+        db.exec("ALTER TABLE projects ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local'")
+      }
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)').run(new Date().toISOString())
+    }
+
+    this.dbs.set(host.id, db)
+    return db
+  }
+
+  private seedInitialData(db: Database.Database, host: HostConfig): void {
+    const now = new Date().toISOString()
+    const insertBot = db.prepare(`
+      INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, created_at, updated_at)
+      VALUES (@id, @name, @role, @color, @initials, @online, @logo, @avatarSeed, @accessory, @engine, @model, @cwd, @now, @now)
+    `)
+    const insertConv = db.prepare(`
+      INSERT INTO conversations(id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+      VALUES (@id, @kind, @name, @subtitle, @logo, @pinned, @unread, @now, @now)
+    `)
+    const insertMember = db.prepare(`
+      INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)
+    `)
+    const insertTab = db.prepare(`
+      INSERT INTO direct_tabs(id, bot_id, title, kind, cwd, branch, sort_order, created_at)
+      VALUES (@id, @botId, @title, @kind, @cwd, @branch, @sortOrder, @now)
+    `)
+
+    const tx = db.transaction(() => {
+      const bots =
+        host.id === 'local'
+          ? [
+              { id: 'design', name: '设计', role: '产品与交互', color: 'coral', initials: '设', online: 1, logo: null, avatarSeed: 'beam:coral', accessory: 'palette', engine: 'pi', model: '', cwd: null, soul: '负责产品体验与交互设计，明确需求和验收标准。' },
+              { id: 'dev', name: '开发', role: '实现与测试', color: 'blue', initials: '开', online: 1, logo: null, avatarSeed: 'beam:sky', accessory: 'code', engine: 'pi', model: '', cwd: null, soul: '负责实现、测试与技术交接。' },
+              { id: 'audit', name: '安全审计', role: '审查与风险', color: 'green', initials: '审', online: 1, logo: null, avatarSeed: 'beam:mint', accessory: 'shield', engine: 'pi', model: '', cwd: null, soul: '负责安全审查和风险评估。' },
+            ]
+          : [
+              { id: 'dev', name: '开发', role: '实现与测试', color: 'blue', initials: '开', online: 1, logo: null, avatarSeed: 'beam:sky', accessory: 'code', engine: 'pi', model: '', cwd: null, soul: `运行在 ${host.name}（${host.address ?? '远程主机'}）上的开发助手。` },
+            ]
+
+      for (const b of bots) {
+        insertBot.run({ ...b, now })
+        insertTab.run({
+          id: defaultTabId(b.id),
+          botId: b.id,
+          title: '主会话',
+          kind: 'chat',
+          cwd: null,
+          branch: null,
+          sortOrder: 0,
+          now,
+        })
+        insertConv.run({
+          id: b.id,
+          kind: 'direct',
+          name: b.name,
+          subtitle: b.role,
+          logo: null,
+          pinned: 0,
+          unread: 0,
+          now,
+        })
+        insertMember.run(b.id, 'me', 0)
+        insertMember.run(b.id, b.id, 1)
+        this.fileStore.ensureBotWorkspace(host.id, b.id, b.soul, '')
+      }
+    })
+    tx()
+  }
+
+  async loadSnapshot(host: HostConfig): Promise<HostDbSnapshot> {
+    const db = this.openDb(host)
+    const botRows = db.prepare('SELECT * FROM bots ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
+    const people: Record<string, Person> = { me: hostMePerson(host) }
+    const botIds: string[] = []
+    for (const r of botRows) {
+      const id = String(r.id)
+      botIds.push(id)
+      let toolPolicy: ToolPermissionPolicy | undefined
+      if (r.tool_policy_json) {
+        try {
+          toolPolicy = JSON.parse(String(r.tool_policy_json)) as ToolPermissionPolicy
+        } catch {
+          toolPolicy = { ...DEFAULT_TOOL_POLICY }
+        }
+      }
+      people[id] = {
+        id,
+        name: String(r.name),
+        role: String(r.role ?? ''),
+        color: String(r.color ?? 'blue'),
+        initials: String(r.initials ?? '?'),
+        online: Boolean(r.online),
+        logo: r.logo ? String(r.logo) : undefined,
+        avatarSeed: r.avatar_seed ? String(r.avatar_seed) : undefined,
+        accessory: (r.accessory as Person['accessory']) ?? 'none',
+        engine: String(r.engine ?? 'pi'),
+        model: String(r.model ?? ''),
+        thinkingLevel: (String(r.thinking_level ?? '') as ThinkingLevel) || '',
+        cwd: r.cwd ? String(r.cwd) : undefined,
+        toolPolicy,
+        scope: (r.scope === 'project' ? 'project' : 'global') as BotScope,
+        ownerProjectId: r.owner_project_id ? String(r.owner_project_id) : undefined,
+      }
+    }
+
+    const projRows = db.prepare('SELECT * FROM projects ORDER BY sort_order ASC, created_at ASC').all() as Array<Record<string, unknown>>
+    const projBotStmt = db.prepare('SELECT bot_id FROM project_bots WHERE project_id = ? ORDER BY sort_order ASC')
+    let activeProjectId = DEFAULT_PROJECT_ID
+    const projects: Project[] = projRows.map((r) => {
+      const pid = String(r.id)
+      if (Number(r.is_active)) activeProjectId = pid
+      const kind = r.kind === 'general' ? 'general' : 'project'
+      const pBotIds =
+        kind === 'general'
+          ? botIds.filter((bid) => (people[bid]?.scope ?? 'global') === 'global')
+          : (projBotStmt.all(pid) as Array<{ bot_id: string }>).map((b) => b.bot_id).filter((bid) => Boolean(people[bid]))
+      return {
+        id: pid,
+        name: String(r.name),
+        kind,
+        initials: String(r.initials ?? 'P'),
+        logo: r.logo ? String(r.logo) : undefined,
+        color: String(r.color ?? 'indigo'),
+        hostId: r.host_id ? String(r.host_id) : 'local',
+        rootPath: r.root_path ? String(r.root_path) : undefined,
+        botIds: pBotIds,
+        memory: this.fileStore.readProjectMemory(host.id, pid),
+      }
+    })
+    if (!projects.some((p) => p.id === activeProjectId) && projects[0]) {
+      activeProjectId = projects[0].id
+    }
+
+    const convRows = db.prepare('SELECT * FROM conversations ORDER BY pinned DESC, created_at ASC').all() as Array<Record<string, unknown>>
+    const memberStmt = db.prepare('SELECT member_id FROM conversation_members WHERE conversation_id = ? ORDER BY sort_order ASC')
+    const conversations: Conversation[] = convRows.map((r) => ({
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
+      kind: r.kind as 'group' | 'direct',
+      name: String(r.name),
+      subtitle: String(r.subtitle ?? ''),
+      logo: r.logo ? String(r.logo) : undefined,
+      pinned: Boolean(r.pinned),
+      unread: Number(r.unread ?? 0),
+      members: (memberStmt.all(String(r.id)) as Array<{ member_id: string }>).map((m) => m.member_id),
+    }))
+
+    const tabRows = db.prepare('SELECT * FROM direct_tabs ORDER BY sort_order ASC, created_at ASC').all() as Array<Record<string, unknown>>
+    const directTabs: DirectTab[] = tabRows.map((r) => ({
+      id: String(r.id),
+      botId: String(r.bot_id),
+      projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
+      title: String(r.title),
+      kind: r.kind as 'chat' | 'terminal',
+      cwd: r.cwd ? String(r.cwd) : undefined,
+      branch: r.branch ? String(r.branch) : undefined,
+      externalSessionId: r.external_session_id ? String(r.external_session_id) : undefined,
+      handoff: safeJson(r.handoff_json as string | null),
+    }))
+
+    const paneRows = db.prepare('SELECT * FROM project_bot_panes').all() as Array<Record<string, unknown>>
+    const paneState: Record<string, BotPaneState> = {}
+    for (const r of paneRows) {
+      paneState[String(r.pane_key)] = {
+        activeTabId: String(r.active_tab_id),
+        splitTabId: r.split_tab_id ? String(r.split_tab_id) : null,
+      }
+    }
+
+    const artifactRows = db.prepare('SELECT * FROM artifacts ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
+    const artifactsByMsg = new Map<string, ArtifactRef[]>()
+    for (const r of artifactRows) {
+      const msgId = r.message_id ? String(r.message_id) : ''
+      if (!msgId) continue
+      const list = artifactsByMsg.get(msgId) ?? []
+      list.push({
+        id: String(r.id),
+        kind: r.kind as ArtifactRef['kind'],
+        title: String(r.title),
+        ref: String(r.ref),
+        summary: String(r.summary ?? ''),
+        access: r.access as 'read-only' | 'branch-from',
+        producerBotId: String(r.producer_bot_id),
+        preview: r.preview ? String(r.preview) : undefined,
+      })
+      artifactsByMsg.set(msgId, list)
+    }
+
+    const msgRows = db.prepare('SELECT * FROM messages ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
+    const messages: Message[] = msgRows.map((r) => {
+      const id = String(r.id)
+      const arts = artifactsByMsg.get(id)
+      return {
+        id,
+        conversationId: String(r.conversation_id),
+        tabId: r.tab_id ? String(r.tab_id) : undefined,
+        sender: String(r.sender),
+        text: String(r.text),
+        time: String(r.time_label),
+        label: r.label ? String(r.label) : undefined,
+        routes: safeJson(r.routes_json as string | null),
+        tools: safeJson(r.tools_json as string | null),
+        approval: safeJson(r.approval_json as string | null),
+        ...(arts?.length ? { artifacts: arts } : {}),
+      }
+    })
+
+    const { soul, memory } = this.fileStore.readAllDocs(host.id, botIds)
+    this.fileStore.watchHostBots(host.id, botIds)
+    this.fileStore.watchHostProjects(
+      host.id,
+      projects.map((p) => p.id),
+    )
+
+    return { projects, activeProjectId, people, conversations, messages, soul, memory, directTabs, paneState }
+  }
+
+  async createProject(
+    host: HostConfig,
+    input: CreateProjectInput,
+  ): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }> {
+    const db = this.openDb(host)
+    const id = `proj-${crypto.randomUUID().slice(0, 8)}`
+    const now = new Date().toISOString()
+    const name = input.name.trim()
+    const initials = Array.from(name.replace(/\s+/g, '')).slice(0, 2).join('').toUpperCase() || 'P'
+    const hostId = input.hostId?.trim() || 'local'
+    const rootPath = input.rootPath?.trim() || undefined
+    const botIds = Array.from(new Set(input.botIds))
+    const sortOrder = (db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt
+
+    const groupId = `${id}-group`
+    const groupName = `${name} 项目群`
+    const gaId = `ga-${groupId}`
+    const assistantBot: Person = {
+      id: gaId,
+      name: '群助手',
+      role: '整理讨论 · 维护项目记忆',
+      color: 'green',
+      initials: '助',
+      online: true,
+      avatarSeed: 'beam:mint',
+      accessory: 'sparkle',
+      engine: 'pi',
+      model: '',
+      scope: 'project',
+      ownerProjectId: id,
+    }
+    const groupMembers = ['me', gaId, ...botIds]
+    const group: Conversation = {
+      id: groupId,
+      projectId: id,
+      name: groupName,
+      kind: 'group',
+      subtitle: `${groupMembers.length - 1} 个 bot · 1 位成员`,
+      members: groupMembers,
+      pinned: true,
+      unread: 0,
+    }
+
+    const tx = db.transaction(() => {
+      db.prepare('UPDATE projects SET is_active = 0').run()
+      db.prepare(`
+        INSERT INTO projects(id, name, kind, initials, logo, color, host_id, root_path, is_active, sort_order, created_at, updated_at)
+        VALUES (?, ?, 'project', ?, ?, 'indigo', ?, ?, 1, ?, ?, ?)
+      `).run(id, name, initials, input.logo || null, hostId, rootPath ?? null, sortOrder, now, now)
+
+      db.prepare(`
+        INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?, 'pi', '', NULL, 'project', ?, ?, ?)
+      `).run(gaId, assistantBot.name, assistantBot.role, assistantBot.color, assistantBot.initials, assistantBot.avatarSeed, assistantBot.accessory, id, now, now)
+
+      botIds.forEach((bid, idx) => {
+        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(id, bid, idx)
+      })
+
+      db.prepare(`
+        INSERT INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+        VALUES (?, ?, 'group', ?, ?, NULL, 1, 0, ?, ?)
+      `).run(groupId, id, group.name, group.subtitle, now, now)
+
+      groupMembers.forEach((m, idx) => {
+        db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(groupId, m, idx)
+      })
+    })
+    tx()
+
+    const defaultMemory = `# ${name} 项目记忆\n\n${rootPath ? `- 仓库根目录：\`${rootPath}\`\n` : ''}- 在此记录本项目独有的架构、端口与开发约定。`
+    this.fileStore.writeProjectMemory(host.id, id, defaultMemory)
+    this.fileStore.ensureBotWorkspace(
+      host.id,
+      gaId,
+      `# 群助手\n\n负责「${groupName}」的讨论整理、每日汇报、待办追踪，以及维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。`,
+      '',
+    )
+
+    const project: Project = {
+      id,
+      name,
+      kind: 'project',
+      initials,
+      logo: input.logo || undefined,
+      color: 'indigo',
+      hostId,
+      rootPath,
+      botIds,
+      memory: defaultMemory,
+    }
+    return { project, group, assistantBot }
+  }
+
+  async updateProject(host: HostConfig, projectId: string, patch: UpdateProjectPatch): Promise<Project> {
+    const db = this.openDb(host)
+    const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as Record<string, unknown> | undefined
+    if (!row) throw new Error(`Project not found: ${projectId}`)
+    const nextName = patch.name !== undefined ? patch.name.trim() || String(row.name) : String(row.name)
+    const nextInitials = patch.name !== undefined ? (Array.from(nextName.replace(/\s+/g, '')).slice(0, 2).join('').toUpperCase() || 'P') : String(row.initials)
+    const nextHostId = patch.hostId !== undefined ? (patch.hostId.trim() || 'local') : String(row.host_id ?? 'local')
+    const nextRootPath = patch.rootPath !== undefined ? (patch.rootPath.trim() || null) : (row.root_path as string | null)
+    const nextLogo = patch.logo !== undefined ? (patch.logo || null) : (row.logo as string | null)
+    const now = new Date().toISOString()
+
+    db.prepare(`
+      UPDATE projects SET name = ?, initials = ?, host_id = ?, root_path = ?, logo = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextName, nextInitials, nextHostId, nextRootPath, nextLogo, now, projectId)
+
+    const botIds = (db.prepare('SELECT bot_id FROM project_bots WHERE project_id = ? ORDER BY sort_order ASC').all(projectId) as Array<{ bot_id: string }>).map((b) => b.bot_id)
+    return {
+      id: projectId,
+      name: nextName,
+      kind: row.kind === 'general' ? 'general' : 'project',
+      initials: nextInitials,
+      logo: nextLogo ?? undefined,
+      color: String(row.color ?? 'indigo'),
+      hostId: nextHostId,
+      rootPath: nextRootPath ?? undefined,
+      botIds,
+      memory: this.fileStore.readProjectMemory(host.id, projectId),
+    }
+  }
+
+  async resetProjectsHost(host: HostConfig, removedHostId: string): Promise<void> {
+    const db = this.openDb(host)
+    db.prepare("UPDATE projects SET host_id = 'local', updated_at = ? WHERE host_id = ?").run(
+      new Date().toISOString(),
+      removedHostId,
+    )
+  }
+
+  async deleteProject(host: HostConfig, projectId: string): Promise<void> {
+    if (projectId === GENERAL_PROJECT_ID || projectId === DEFAULT_PROJECT_ID) return
+    const db = this.openDb(host)
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM conversations WHERE project_id = ?').run(projectId)
+      db.prepare('DELETE FROM direct_tabs WHERE project_id = ?').run(projectId)
+      db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
+      db.prepare('UPDATE projects SET is_active = 1 WHERE id = ?').run(DEFAULT_PROJECT_ID)
+    })
+    tx()
+  }
+
+  async toggleProjectBot(host: HostConfig, projectId: string, botId: string): Promise<Project> {
+    const db = this.openDb(host)
+    const exists = db.prepare('SELECT 1 FROM project_bots WHERE project_id = ? AND bot_id = ?').get(projectId, botId)
+    if (exists) {
+      db.prepare('DELETE FROM project_bots WHERE project_id = ? AND bot_id = ?').run(projectId, botId)
+    } else {
+      const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM project_bots WHERE project_id = ?').get(projectId) as { cnt: number }).cnt
+      db.prepare('INSERT INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(projectId, botId, cnt)
+    }
+    return this.updateProject(host, projectId, {})
+  }
+
+  async setActiveProject(host: HostConfig, projectId: string): Promise<void> {
+    const db = this.openDb(host)
+    const tx = db.transaction(() => {
+      db.prepare('UPDATE projects SET is_active = 0').run()
+      db.prepare('UPDATE projects SET is_active = 1 WHERE id = ?').run(projectId)
+    })
+    tx()
+  }
+
+  async createBot(host: HostConfig, input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }> {
+    const db = this.openDb(host)
+    const id = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const name = input.name.trim()
+    const role = input.role.trim() || '自定义 Bot'
+    const initials = Array.from(name)[0] ?? '?'
+    const projId = input.projectId || DEFAULT_PROJECT_ID
+    const scope: BotScope = projId === GENERAL_PROJECT_ID ? 'global' : (input.scope ?? 'project')
+    const ownerProjectId = scope === 'project' ? projId : undefined
+    const convId = directConvId(projId, id)
+
+    const bot: Person = {
+      id,
+      name,
+      role,
+      color: 'blue',
+      initials,
+      online: true,
+      logo: input.logo || undefined,
+      avatarSeed: input.avatarSeed || 'beam:moss',
+      accessory: input.accessory ?? 'none',
+      engine: input.engine ?? 'pi',
+      model: input.model?.trim() ?? '',
+      cwd: input.cwd?.trim() || undefined,
+      scope,
+      ownerProjectId,
+    }
+    const conversation: Conversation = {
+      id: convId,
+      projectId: projId,
+      name,
+      kind: 'direct',
+      subtitle: role,
+      members: ['me', id],
+      pinned: false,
+      unread: 0,
+    }
+    const defaultTab: DirectTab = {
+      id: defaultTabId(id, projId),
+      botId: id,
+      projectId: projId,
+      title: '主会话',
+      kind: 'chat',
+    }
+
+    const tx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, name, role, bot.color, initials, 1, bot.logo ?? null, bot.avatarSeed ?? null, bot.accessory ?? 'none', bot.engine ?? 'pi', bot.model ?? '', bot.cwd ?? null, scope, ownerProjectId ?? null, now, now)
+
+      if (projId !== GENERAL_PROJECT_ID) {
+        const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM project_bots WHERE project_id = ?').get(projId) as { cnt: number }).cnt
+        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(projId, id, cnt)
+      }
+
+      db.prepare(`
+        INSERT OR IGNORE INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+        VALUES (?, ?, 'direct', ?, ?, NULL, 0, 0, ?, ?)
+      `).run(convId, projId, name, role, now, now)
+      db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(convId, 'me', 0)
+      db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(convId, id, 1)
+
+      db.prepare(`
+        INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, sort_order, created_at)
+        VALUES (?, ?, ?, '主会话', 'chat', 0, ?)
+      `).run(defaultTab.id, id, projId, now)
+    })
+    tx()
+
+    this.fileStore.ensureBotWorkspace(host.id, id, `# ${name}\n\n${role}`, '')
+    return { bot, conversation, defaultTab }
+  }
+
+  async updateBot(host: HostConfig, botId: string, patch: Partial<Person>): Promise<Person> {
+    const db = this.openDb(host)
+    const existing = db.prepare('SELECT * FROM bots WHERE id = ?').get(botId) as Record<string, unknown> | undefined
+    if (!existing) throw new Error(`Bot not found: ${botId}`)
+
+    const nextName = patch.name !== undefined ? patch.name : String(existing.name)
+    const nextRole = patch.role !== undefined ? patch.role : String(existing.role ?? '')
+    const nextInitials = patch.name !== undefined ? (Array.from(nextName)[0] ?? '?') : String(existing.initials)
+    const nextLogo = patch.logo !== undefined ? (patch.logo || null) : (existing.logo as string | null)
+    const nextAvatarSeed = patch.avatarSeed !== undefined ? (patch.avatarSeed || null) : (existing.avatar_seed as string | null)
+    const nextAccessory = patch.accessory !== undefined ? patch.accessory : String(existing.accessory ?? 'none')
+    const nextEngine = patch.engine !== undefined ? patch.engine : String(existing.engine ?? 'pi')
+    const nextModel = patch.model !== undefined ? patch.model : String(existing.model ?? '')
+    const nextThinkingLevel: ThinkingLevel =
+      patch.thinkingLevel !== undefined
+        ? patch.thinkingLevel
+        : ((String(existing.thinking_level ?? '') as ThinkingLevel) || '')
+    const nextCwd = patch.cwd !== undefined ? (patch.cwd.trim() || null) : (existing.cwd as string | null)
+    let existingToolPolicy: ToolPermissionPolicy | undefined
+    if (existing.tool_policy_json) {
+      try {
+        existingToolPolicy = JSON.parse(String(existing.tool_policy_json)) as ToolPermissionPolicy
+      } catch {
+        existingToolPolicy = undefined
+      }
+    }
+    const nextToolPolicy = patch.toolPolicy !== undefined ? patch.toolPolicy : existingToolPolicy
+    const nextToolPolicyJson = nextToolPolicy ? JSON.stringify(nextToolPolicy) : null
+    const now = new Date().toISOString()
+
+    const tx = db.transaction(() => {
+      db.prepare(`
+        UPDATE bots SET name = ?, role = ?, initials = ?, logo = ?, avatar_seed = ?, accessory = ?, engine = ?, model = ?, thinking_level = ?, cwd = ?, tool_policy_json = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nextName, nextRole, nextInitials, nextLogo, nextAvatarSeed, nextAccessory, nextEngine, nextModel, nextThinkingLevel, nextCwd, nextToolPolicyJson, now, botId)
+
+      db.prepare(`
+        UPDATE conversations SET name = ?, subtitle = ?, updated_at = ?
+        WHERE id = ? AND kind = 'direct'
+      `).run(nextName, nextRole, now, botId)
+    })
+    tx()
+
+    return {
+      id: botId,
+      name: nextName,
+      role: nextRole,
+      color: String(existing.color ?? 'blue'),
+      initials: nextInitials,
+      online: Boolean(existing.online),
+      logo: nextLogo ?? undefined,
+      avatarSeed: nextAvatarSeed ?? undefined,
+      accessory: nextAccessory as Person['accessory'],
+      engine: nextEngine,
+      model: nextModel,
+      thinkingLevel: nextThinkingLevel,
+      cwd: nextCwd ?? undefined,
+      toolPolicy: nextToolPolicy,
+    }
+  }
+
+  async deleteBot(host: HostConfig, botId: string): Promise<void> {
+    const db = this.openDb(host)
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM conversations WHERE id = ? AND kind = \'direct\'').run(botId)
+      db.prepare('DELETE FROM conversation_members WHERE member_id = ?').run(botId)
+      db.prepare('DELETE FROM messages WHERE sender = ? OR conversation_id = ?').run(botId, botId)
+      db.prepare('DELETE FROM bots WHERE id = ?').run(botId)
+
+      const groups = db.prepare("SELECT id FROM conversations WHERE kind = 'group'").all() as Array<{ id: string }>
+      const countStmt = db.prepare("SELECT COUNT(*) AS cnt FROM conversation_members WHERE conversation_id = ? AND member_id != 'me'")
+      const updateSub = db.prepare('UPDATE conversations SET subtitle = ? WHERE id = ?')
+      for (const g of groups) {
+        const row = countStmt.get(g.id) as { cnt: number }
+        updateSub.run(`${row.cnt} 个 bot · 1 位成员`, g.id)
+      }
+    })
+    tx()
+    this.fileStore.removeBotWorkspace(host.id, botId)
+  }
+
+  async createGroup(host: HostConfig, input: CreateGroupInput): Promise<{ group: Conversation; assistantBot: Person }> {
+    const db = this.openDb(host)
+    const id = crypto.randomUUID()
+    const now = new Date().toISOString()
+    const projId = input.projectId || DEFAULT_PROJECT_ID
+    const groupName = input.name.trim()
+    const gaId = `ga-${id}`
+    const assistantBot: Person = {
+      id: gaId,
+      name: '群助手',
+      role: '整理讨论 · 维护项目记忆',
+      color: 'green',
+      initials: '助',
+      online: true,
+      avatarSeed: 'beam:mint',
+      accessory: 'sparkle',
+      engine: 'pi',
+      model: '',
+      scope: 'project',
+      ownerProjectId: projId,
+    }
+    const rawBots = input.members.filter((m) => m !== 'me' && m !== gaId)
+    const members = ['me', gaId, ...Array.from(new Set(rawBots))]
+    const subtitle = `${members.length - 1} 个 bot · 1 位成员`
+    const tx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?, 'pi', '', NULL, 'project', ?, ?, ?)
+      `).run(gaId, assistantBot.name, assistantBot.role, assistantBot.color, assistantBot.initials, assistantBot.avatarSeed, assistantBot.accessory, projId, now, now)
+
+      db.prepare(`
+        INSERT INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+        VALUES (?, ?, 'group', ?, ?, ?, 0, 0, ?, ?)
+      `).run(id, projId, groupName, subtitle, input.logo || null, now, now)
+      members.forEach((m, idx) => {
+        db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(id, m, idx)
+      })
+    })
+    tx()
+    this.fileStore.getGroupArtifactsDir(host.id, id)
+    this.fileStore.ensureBotWorkspace(
+      host.id,
+      gaId,
+      `# 群助手\n\n负责「${groupName}」的讨论整理、每日汇报、待办追踪，以及维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。`,
+      '',
+    )
+    const group: Conversation = {
+      id,
+      projectId: projId,
+      kind: 'group',
+      name: groupName,
+      subtitle,
+      logo: input.logo || undefined,
+      members,
+      pinned: false,
+      unread: 0,
+    }
+    return { group, assistantBot }
+  }
+
+  async updateGroup(host: HostConfig, groupId: string, patch: GroupDraft): Promise<Conversation> {
+    const db = this.openDb(host)
+    const now = new Date().toISOString()
+    const gaId = `ga-${groupId}`
+    const others = patch.members.filter((m) => m !== 'me' && m !== gaId)
+    const hasGa = patch.members.includes(gaId)
+    const members = hasGa ? ['me', gaId, ...others] : ['me', ...others]
+    const subtitle = `${members.length - 1} 个 bot · 1 位成员`
+    const tx = db.transaction(() => {
+      db.prepare(`
+        UPDATE conversations SET name = ?, logo = ?, subtitle = ?, updated_at = ?
+        WHERE id = ? AND kind = 'group'
+      `).run(patch.name.trim(), patch.logo || null, subtitle, now, groupId)
+      db.prepare('DELETE FROM conversation_members WHERE conversation_id = ?').run(groupId)
+      members.forEach((m, idx) => {
+        db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(groupId, m, idx)
+      })
+    })
+    tx()
+    const row = db.prepare('SELECT pinned, unread FROM conversations WHERE id = ?').get(groupId) as { pinned: number; unread: number } | undefined
+    return {
+      id: groupId,
+      kind: 'group',
+      name: patch.name.trim(),
+      subtitle,
+      logo: patch.logo || undefined,
+      members,
+      pinned: Boolean(row?.pinned),
+      unread: Number(row?.unread ?? 0),
+    }
+  }
+
+  async deleteGroup(host: HostConfig, groupId: string): Promise<void> {
+    const db = this.openDb(host)
+    const gaId = `ga-${groupId}`
+    const tx = db.transaction(() => {
+      db.prepare("DELETE FROM conversations WHERE id = ? AND kind = 'group'").run(groupId)
+      db.prepare('DELETE FROM bots WHERE id = ?').run(gaId)
+    })
+    tx()
+    this.fileStore.removeBotWorkspace(host.id, gaId)
+  }
+
+  async deleteArtifact(host: HostConfig, artifactId: string): Promise<void> {
+    const db = this.openDb(host)
+    db.prepare('DELETE FROM artifacts WHERE id = ?').run(artifactId)
+  }
+
+  async markRead(host: HostConfig, conversationId: string): Promise<void> {
+    const db = this.openDb(host)
+    db.prepare('UPDATE conversations SET unread = 0 WHERE id = ?').run(conversationId)
+  }
+
+  async upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab> {
+    const db = this.openDb(host)
+    const exists = db.prepare('SELECT id FROM direct_tabs WHERE id = ?').get(tab.id)
+    if (exists) {
+      db.prepare(`
+        UPDATE direct_tabs SET title = ?, cwd = ?, branch = ?, external_session_id = ?, handoff_json = ?
+        WHERE id = ?
+      `).run(
+        tab.title,
+        tab.cwd?.trim() || null,
+        tab.branch?.trim() || null,
+        tab.externalSessionId ?? null,
+        tab.handoff ? JSON.stringify(tab.handoff) : null,
+        tab.id,
+      )
+    } else {
+      const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM direct_tabs WHERE bot_id = ?').get(tab.botId) as { cnt: number }).cnt
+      db.prepare(`
+        INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, cwd, branch, external_session_id, handoff_json, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        tab.id,
+        tab.botId,
+        tab.projectId ?? DEFAULT_PROJECT_ID,
+        tab.title,
+        tab.kind,
+        tab.cwd?.trim() || null,
+        tab.branch?.trim() || null,
+        tab.externalSessionId ?? null,
+        tab.handoff ? JSON.stringify(tab.handoff) : null,
+        cnt,
+        new Date().toISOString(),
+      )
+    }
+    return tab
+  }
+
+  async closeTab(host: HostConfig, botId: string, tabId: string): Promise<void> {
+    const db = this.openDb(host)
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM direct_tabs WHERE id = ? AND bot_id = ?').run(tabId, botId)
+      db.prepare('DELETE FROM messages WHERE tab_id = ?').run(tabId)
+    })
+    tx()
+  }
+
+  async updatePaneState(host: HostConfig, paneKey: string, pane: BotPaneState): Promise<void> {
+    const db = this.openDb(host)
+    db.prepare(`
+      INSERT INTO project_bot_panes(pane_key, active_tab_id, split_tab_id) VALUES (?, ?, ?)
+      ON CONFLICT(pane_key) DO UPDATE SET active_tab_id = excluded.active_tab_id, split_tab_id = excluded.split_tab_id
+    `).run(paneKey, pane.activeTabId, pane.splitTabId ?? null)
+  }
+
+  async sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message> {
+    const db = this.openDb(host)
+    let conv = db.prepare('SELECT id, kind FROM conversations WHERE id = ?').get(input.conversationId) as
+      | { id: string; kind: 'group' | 'direct' }
+      | undefined
+    if (!conv && input.tabId) {
+      // Auto-provision direct conversation row for cross-project direct chats (e.g. projId::botId)
+      const botId = input.conversationId.includes('::') ? input.conversationId.split('::')[1] : input.conversationId
+      const projId = input.projectId ?? (input.conversationId.includes('::') ? input.conversationId.split('::')[0] : DEFAULT_PROJECT_ID)
+      const botRow = db.prepare('SELECT name, role FROM bots WHERE id = ?').get(botId) as { name: string; role: string } | undefined
+      if (botRow) {
+        const now = new Date().toISOString()
+        db.prepare(`
+          INSERT OR IGNORE INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+          VALUES (?, ?, 'direct', ?, ?, NULL, 0, 0, ?, ?)
+        `).run(input.conversationId, projId, botRow.name, botRow.role ?? '', now, now)
+        db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(input.conversationId, 'me', 0)
+        db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(input.conversationId, botId, 1)
+        conv = { id: input.conversationId, kind: 'direct' }
+      }
+    }
+    if (!conv) throw new Error(`Conversation not found: ${input.conversationId}`)
+
+    let routes: RoutePreview[] | undefined
+    if (conv.kind === 'group') {
+      const mentionedNames = new Set(Array.from(input.text.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
+      if (mentionedNames.size > 0) {
+        const snapshot = await this.loadSnapshot(host)
+        const group = snapshot.conversations.find((c) => c.id === input.conversationId)
+        const groupMsgs = snapshot.messages.filter((m) => m.conversationId === input.conversationId)
+        const scope: ContextScope = input.scope ?? 'sinceLast'
+
+        routes = (group?.members ?? [])
+          .filter((id) => id !== 'me' && snapshot.people[id] && mentionedNames.has(snapshot.people[id].name))
+          .map((botId) => {
+            const bot = snapshot.people[botId]
+            let slice = groupMsgs
+            if (scope === 'recent6') {
+              slice = groupMsgs.slice(-6)
+            } else if (scope === 'sinceLast') {
+              let lastIdx = -1
+              for (let i = groupMsgs.length - 1; i >= 0; i--) {
+                if (groupMsgs[i].sender === botId || groupMsgs[i].routes?.some((r) => r.botId === botId)) {
+                  lastIdx = i
+                  break
+                }
+              }
+              slice = lastIdx >= 0 ? groupMsgs.slice(lastIdx + 1) : groupMsgs.slice(-6)
+              if (!slice.length) slice = groupMsgs.slice(-3)
+            }
+            const contextItems: ContextSnapshotItem[] = slice.map((m) => ({
+              senderName: snapshot.people[m.sender]?.name ?? '成员',
+              role: snapshot.people[m.sender]?.role,
+              time: m.time,
+              text: m.text,
+            }))
+            const artMap = new Map<string, ArtifactRef>()
+            for (const a of input.pinnedArtifacts ?? []) artMap.set(a.id, a)
+            for (const m of groupMsgs.filter((gm) => gm.sender !== botId && gm.artifacts?.length).slice(-2)) {
+              for (const a of m.artifacts ?? []) artMap.set(a.id, a)
+            }
+            return {
+              botId,
+              name: bot.name,
+              engine: bot.engine ?? 'pi',
+              model: bot.model?.trim() || '默认模型',
+              scope,
+              contextItems,
+              artifacts: Array.from(artMap.values()),
+            }
+          })
+        if (!routes.length) routes = undefined
+      }
+    }
+
+    const id = crypto.randomUUID()
+    const time = nowTimeLabel()
+    const now = new Date().toISOString()
+    db.prepare(`
+      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, created_at)
+      VALUES (?, ?, ?, 'me', ?, ?, NULL, ?, NULL, NULL, ?)
+    `).run(id, input.conversationId, input.tabId ?? null, input.text, time, routes ? JSON.stringify(routes) : null, now)
+
+    return {
+      id,
+      conversationId: input.conversationId,
+      tabId: input.tabId,
+      sender: 'me',
+      text: input.text,
+      time,
+      routes,
+    }
+  }
+
+  async insertAssistantMessage(
+    host: HostConfig,
+    input: { conversationId: string; tabId?: string; sender: string; text?: string },
+  ): Promise<Message> {
+    const db = this.openDb(host)
+    const id = crypto.randomUUID()
+    const time = nowTimeLabel()
+    const now = new Date().toISOString()
+    const text = input.text ?? ''
+    db.prepare(`
+      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
+    `).run(id, input.conversationId, input.tabId ?? null, input.sender, text, time, now)
+    return {
+      id,
+      conversationId: input.conversationId,
+      tabId: input.tabId,
+      sender: input.sender,
+      text,
+      time,
+      streaming: true,
+    }
+  }
+
+  async updateAssistantMessage(
+    host: HostConfig,
+    messageId: string,
+    patch: { text?: string; tools?: Message['tools']; approval?: Message['approval'] },
+  ): Promise<void> {
+    const db = this.openDb(host)
+    const row = db.prepare('SELECT text, tools_json, approval_json FROM messages WHERE id = ?').get(messageId) as
+      | { text: string; tools_json: string | null; approval_json: string | null }
+      | undefined
+    if (!row) return
+    const nextText = patch.text !== undefined ? patch.text : row.text
+    const nextTools = patch.tools !== undefined ? JSON.stringify(patch.tools) : row.tools_json
+    const nextApproval = patch.approval !== undefined ? JSON.stringify(patch.approval) : row.approval_json
+    db.prepare('UPDATE messages SET text = ?, tools_json = ?, approval_json = ? WHERE id = ?').run(
+      nextText,
+      nextTools,
+      nextApproval,
+      messageId,
+    )
+  }
+
+  async updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void> {
+    const db = this.openDb(host)
+    db.prepare('UPDATE direct_tabs SET external_session_id = ? WHERE id = ?').run(externalSessionId, tabId)
+  }
+
+  async resolveApproval(host: HostConfig, messageId: string, decision: 'approved' | 'rejected'): Promise<Message | null> {
+    const db = this.openDb(host)
+    const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as Record<string, unknown> | undefined
+    if (!row || !row.approval_json) return null
+    const approval = safeJson<Message['approval']>(String(row.approval_json))
+    if (!approval) return null
+    const nextApproval = { ...approval, status: decision }
+    db.prepare('UPDATE messages SET approval_json = ? WHERE id = ?').run(JSON.stringify(nextApproval), messageId)
+    return {
+      id: String(row.id),
+      conversationId: String(row.conversation_id),
+      tabId: row.tab_id ? String(row.tab_id) : undefined,
+      sender: String(row.sender),
+      text: String(row.text),
+      time: String(row.time_label),
+      routes: safeJson(row.routes_json as string | null),
+      tools: safeJson(row.tools_json as string | null),
+      approval: nextApproval,
+    }
+  }
+
+  closeHost(hostId: string): void {
+    const db = this.dbs.get(hostId)
+    if (!db) return
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)')
+    } catch {
+      // Ignore checkpoint errors on close
+    }
+    try {
+      db.close()
+    } catch {
+      // Ignore close errors
+    }
+    this.dbs.delete(hostId)
+  }
+
+  checkpointAndCloseAll(): void {
+    for (const hostId of Array.from(this.dbs.keys())) {
+      this.closeHost(hostId)
+    }
+  }
+}

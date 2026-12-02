@@ -1,0 +1,154 @@
+import path from 'path'
+import { app, BrowserWindow, safeStorage, shell } from 'electron'
+import { IPC_CHANNELS } from '../shared/ipc'
+import { AdapterRegistry } from './adapters/registry'
+import { ChatOrchestrator } from './router/chat-orchestrator'
+import { GitWorktreeService } from './runtime/git-worktree'
+import { PtyManager } from './runtime/pty-manager'
+import { SshPool } from './runtime/ssh-pool'
+import { BootstrapStorage } from './storage/bootstrap'
+import { BotFileStore } from './storage/file-store'
+import { LocalSqliteHostStore } from './storage/host-store'
+import { HostsRegistry, type SecretCipher } from './storage/hosts-registry'
+import { registerIpcHandlers } from './ipc/register'
+
+let mainWindow: BrowserWindow | null = null
+
+const electronSecretCipher: SecretCipher = {
+  encrypt(plain: string): string {
+    if (safeStorage.isEncryptionAvailable()) {
+      return `safe:${safeStorage.encryptString(plain).toString('base64')}`
+    }
+    return `b64:${Buffer.from(plain, 'utf-8').toString('base64')}`
+  },
+  decrypt(cipher: string): string {
+    if (cipher.startsWith('safe:') && safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(Buffer.from(cipher.slice(5), 'base64'))
+    }
+    if (cipher.startsWith('b64:')) {
+      return Buffer.from(cipher.slice(4), 'base64').toString('utf-8')
+    }
+    return cipher
+  },
+}
+
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 920,
+    minHeight: 560,
+    show: false,
+    autoHideMenuBar: true,
+    title: 'Bot Chat',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+
+  win.on('ready-to-show', () => {
+    win.show()
+  })
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    void win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+
+  return win
+}
+
+app.whenReady().then(() => {
+  const bootstrap = new BootstrapStorage(app.getPath('userData'))
+  bootstrap.ensureSubdirs()
+
+  const dataDir = bootstrap.getDataDir()
+  const hostsRegistry = new HostsRegistry(dataDir, electronSecretCipher)
+  const fileStore = new BotFileStore(
+    dataDir,
+    (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, ev)
+      }
+    },
+    (ev) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.WORKSPACE_PROJECT_MEMORY_CHANGED, ev)
+      }
+    },
+  )
+  const hostStore = new LocalSqliteHostStore(dataDir, fileStore)
+  const sendToRenderer = (channel: string, payload: unknown) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(channel, payload)
+    }
+  }
+  const sshPool = new SshPool(hostsRegistry, (hostId, status, reason) => {
+    sendToRenderer(IPC_CHANNELS.HOSTS_STATUS_CHANGED, { hostId, status, reason })
+  })
+  const gitWorktree = new GitWorktreeService(sshPool)
+  const ptyManager = new PtyManager({
+    sshPool,
+    onData: (ev) => sendToRenderer(IPC_CHANNELS.TERMINAL_DATA, ev),
+    onExit: (ev) => sendToRenderer(IPC_CHANNELS.TERMINAL_EXIT, ev),
+  })
+  const adapterRegistry = new AdapterRegistry(sshPool)
+  const orchestrator = new ChatOrchestrator({
+    hostStore,
+    fileStore,
+    registry: adapterRegistry,
+    emitScoped: (ev) => sendToRenderer(IPC_CHANNELS.CHAT_AGENT_EVENT, ev),
+    resolveHost: (hostId) => (hostId ? hostsRegistry.getHost(hostId) : undefined) ?? hostsRegistry.getLocalHost(),
+    ensureHostConnected: async (hostId) => {
+      if (!sshPool.isConnected(hostId)) {
+        await sshPool.connect(hostId)
+      }
+    },
+  })
+
+  registerIpcHandlers({
+    bootstrap,
+    hostsRegistry,
+    fileStore,
+    hostStore,
+    sshPool,
+    ptyManager,
+    gitWorktree,
+    adapterRegistry,
+    orchestrator,
+    getMainWindow: () => mainWindow,
+  })
+
+  mainWindow = createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createWindow()
+    }
+  })
+
+  app.on('before-quit', () => {
+    ptyManager.disposeAll()
+    void adapterRegistry.disposeAll()
+    sshPool.disconnectAll()
+    fileStore.closeAllWatchers()
+    hostStore.checkpointAndCloseAll()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})

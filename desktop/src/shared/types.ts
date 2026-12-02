@@ -1,0 +1,268 @@
+export type Accessory =
+  | 'none'
+  | 'code'
+  | 'shield'
+  | 'sparkle'
+  | 'rocket'
+  | 'palette'
+  | 'flower'
+  | 'music'
+  | 'coffee'
+  | 'heart'
+  | 'compass'
+
+export type EngineId = 'pi' | 'agy' | 'claude-code' | 'codex' | (string & {})
+export type HostKind = 'local' | 'remote'
+export type AuthMethod = 'password' | 'key'
+export type HostStatus = 'connected' | 'disconnected' | 'connecting'
+
+export interface HostConfig {
+  id: string
+  name: string
+  kind: HostKind
+  address?: string
+  host?: string
+  port?: string
+  username?: string
+  authMethod?: AuthMethod
+  keyPath?: string
+  hasPassphrase?: boolean
+  proxyJump?: string
+  keepAliveSec?: string
+  status: HostStatus
+  profileName?: string
+  profileInitials?: string
+  profileAvatarSeed?: string
+  profileLogo?: string
+}
+
+export type ContextScope = 'recent6' | 'sinceLast' | 'all'
+
+export interface ContextSnapshotItem {
+  senderName: string
+  role?: string
+  time: string
+  text: string
+}
+
+export type ArtifactKind = 'doc' | 'commit' | 'worktree' | 'file'
+
+export interface ArtifactRef {
+  id: string
+  kind: ArtifactKind
+  title: string
+  ref: string
+  summary: string
+  access: 'read-only' | 'branch-from'
+  producerBotId: string
+  preview?: string
+}
+
+export interface GroupHandoff {
+  sourceGroupId: string
+  sourceGroupName: string
+  scope: ContextScope
+  triggerText: string
+  triggerTime: string
+  items: ContextSnapshotItem[]
+  artifacts?: ArtifactRef[]
+}
+
+export type BotScope = 'global' | 'project'
+
+export interface Project {
+  id: string
+  name: string
+  kind: 'general' | 'project'
+  initials: string
+  logo?: string
+  color: string
+  /** Execution/directory provider host ID (defaults to 'local'; remote SSH hosts provide remote rootPath & execution) */
+  hostId?: string
+  rootPath?: string
+  botIds: string[]
+  memory: string
+}
+
+export type DirectTabKind = 'chat' | 'terminal'
+
+export interface DirectTab {
+  id: string
+  botId: string
+  projectId?: string
+  title: string
+  kind: DirectTabKind
+  cwd?: string
+  branch?: string
+  externalSessionId?: string
+  handoff?: GroupHandoff
+}
+
+export interface BotPaneState {
+  activeTabId: string
+  splitTabId?: string | null
+}
+
+export interface RoutePreview {
+  botId: string
+  name: string
+  engine: EngineId
+  model: string
+  scope?: ContextScope
+  contextItems?: ContextSnapshotItem[]
+  artifacts?: ArtifactRef[]
+}
+
+export interface ToolCallItem {
+  id: string
+  name: string
+  target: string
+  status: 'done' | 'running'
+  output: string
+}
+
+export interface ApprovalCard {
+  id: string
+  tool: string
+  command: string
+  cwd: string
+  risk: 'medium' | 'high'
+  status: 'pending' | 'approved' | 'rejected'
+}
+
+export type ToolPermissionMode = 'allow-read-ask-write' | 'ask' | 'allow-all'
+
+export interface ToolPermissionPolicy {
+  mode: ToolPermissionMode
+  allowTools: string[]
+  denyTools: string[]
+}
+
+export const BUILTIN_TOOL_NAMES = ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'] as const
+
+export const DEFAULT_TOOL_POLICY: ToolPermissionPolicy = {
+  mode: 'allow-read-ask-write',
+  allowTools: ['read', 'grep', 'find', 'ls'],
+  denyTools: [],
+}
+
+export type ThinkingLevel = '' | 'low' | 'medium' | 'high' | 'xhigh'
+
+export const thinkingLevelLabels: Record<ThinkingLevel, string> = {
+  '': '默认',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+}
+
+export interface Person {
+  id: string
+  name: string
+  role: string
+  color: string
+  initials: string
+  online?: boolean
+  logo?: string
+  avatarSeed?: string
+  accessory?: Accessory
+  engine?: EngineId
+  model?: string
+  thinkingLevel?: ThinkingLevel
+  cwd?: string
+  toolPolicy?: ToolPermissionPolicy
+  scope?: BotScope
+  ownerProjectId?: string
+}
+
+export interface Conversation {
+  id: string
+  projectId?: string
+  name: string
+  kind: 'group' | 'direct'
+  subtitle: string
+  members: string[]
+  unread?: number
+  pinned?: boolean
+  logo?: string
+}
+
+export interface GroupDraft {
+  name: string
+  logo: string
+  members: string[]
+}
+
+export interface Message {
+  id: string
+  conversationId: string
+  tabId?: string
+  sender: string
+  text: string
+  time: string
+  label?: string
+  routes?: RoutePreview[]
+  tools?: ToolCallItem[]
+  approval?: ApprovalCard
+  artifacts?: ArtifactRef[]
+  streaming?: boolean
+}
+
+export interface HostDbSnapshot {
+  projects: Project[]
+  activeProjectId: string
+  people: Record<string, Person>
+  conversations: Conversation[]
+  messages: Message[]
+  soul: Record<string, string>
+  memory: Record<string, string>
+  directTabs: DirectTab[]
+  paneState: Record<string, BotPaneState>
+}
+
+export const DEFAULT_PROJECT_ID = 'guardian'
+export const GENERAL_PROJECT_ID = 'general'
+
+export const directConvId = (projectId: string, botId: string): string =>
+  projectId === DEFAULT_PROJECT_ID ? botId : `${projectId}::${botId}`
+
+export const directPaneKey = (projectId: string, botId: string): string =>
+  projectId === DEFAULT_PROJECT_ID ? botId : `${projectId}:${botId}`
+
+export const defaultTabId = (botId: string, projectId = DEFAULT_PROJECT_ID): string =>
+  projectId === DEFAULT_PROJECT_ID ? `${botId}:main` : `${projectId}:${botId}:main`
+
+export const contextScopeLabels: Record<ContextScope, string> = {
+  recent6: '近 6 条群消息',
+  sinceLast: '自上次参与起',
+  all: '全部群消息',
+}
+
+export const engineNames: Record<string, string> = {
+  pi: 'Pi',
+  agy: 'Antigravity',
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+}
+
+export const sampleModels: Record<string, { id: string; label: string }[]> = {
+  pi: [
+    { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+    { id: 'openai/gpt-5', label: 'GPT-5' },
+  ],
+  agy: [
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+  ],
+  'claude-code': [
+    { id: 'sonnet', label: 'Sonnet' },
+    { id: 'opus', label: 'Opus' },
+    { id: 'haiku', label: 'Haiku' },
+  ],
+  codex: [
+    { id: 'gpt-5.1-codex', label: 'GPT-5.1 Codex' },
+    { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex' },
+  ],
+}

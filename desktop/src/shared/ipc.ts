@@ -1,0 +1,271 @@
+import type { AdapterHealth, ModelOption, ScopedAgentEvent } from './events'
+import type {
+  ArtifactRef,
+  AuthMethod,
+  BotPaneState,
+  BotScope,
+  ContextScope,
+  Conversation,
+  DirectTab,
+  EngineId,
+  GroupDraft,
+  HostConfig,
+  HostDbSnapshot,
+  HostStatus,
+  Message,
+  Person,
+  Project,
+} from './types'
+
+export interface StorageInfo {
+  dataDir: string
+  defaultDataDir: string
+}
+
+export interface UpsertHostInput {
+  id?: string
+  name: string
+  host: string
+  port: string
+  username: string
+  authMethod: AuthMethod
+  password?: string
+  keyPath?: string
+  passphrase?: string
+  proxyJump?: string
+  keepAliveSec?: string
+}
+
+export type HostProfilePatch = Partial<
+  Pick<HostConfig, 'profileName' | 'profileInitials' | 'profileAvatarSeed' | 'profileLogo'>
+>
+
+export interface CreateBotInput {
+  name: string
+  role: string
+  cwd?: string
+  logo?: string
+  avatarSeed?: string
+  accessory?: Person['accessory']
+  engine?: EngineId
+  model?: string
+  scope?: BotScope
+  projectId?: string
+}
+
+export interface CreateGroupInput {
+  name: string
+  logo?: string
+  members: string[]
+  projectId?: string
+}
+
+export interface CreateProjectInput {
+  name: string
+  hostId?: string
+  rootPath?: string
+  logo?: string
+  botIds: string[]
+}
+
+export interface UpdateProjectPatch {
+  name?: string
+  hostId?: string
+  rootPath?: string
+  logo?: string
+}
+
+export interface SendMessageInput {
+  conversationId: string
+  projectId?: string
+  tabId?: string
+  text: string
+  scope?: ContextScope
+  pinnedArtifacts?: ArtifactRef[]
+}
+
+export interface BotDocChangedEvent {
+  hostId: string
+  botId: string
+  kind: 'soul' | 'memory'
+  content: string
+}
+
+export interface ProjectMemoryChangedEvent {
+  hostId: string
+  projectId: string
+  content: string
+}
+
+export interface BotSkillInfo {
+  name: string
+  description: string
+  path: string
+}
+
+export interface BotSkillsResult {
+  skillsDir: string
+  skills: BotSkillInfo[]
+}
+
+export interface GitWorktreeEntry {
+  path: string
+  branch: string
+  head: string
+  isMain: boolean
+  isManaged: boolean
+}
+
+export interface GitRepoInfo {
+  isGitRepo: boolean
+  repoRoot?: string
+  currentBranch?: string
+  worktrees: GitWorktreeEntry[]
+  error?: string
+}
+
+export interface HostStatusChangedEvent {
+  hostId: string
+  status: HostStatus
+  reason?: string
+}
+
+export const IPC_CHANNELS = {
+  STORAGE_GET_INFO: 'storage:getInfo',
+  STORAGE_PICK_DIR: 'storage:pickDir',
+  STORAGE_CHANGE_DIR: 'storage:changeDir',
+
+  HOSTS_LIST: 'hosts:list',
+  HOSTS_SWITCH: 'hosts:switch',
+  HOSTS_UPSERT: 'hosts:upsert',
+  HOSTS_REMOVE: 'hosts:remove',
+  HOSTS_UPDATE_PROFILE: 'hosts:updateProfile',
+  HOSTS_CONNECT: 'hosts:connect',
+  HOSTS_DISCONNECT: 'hosts:disconnect',
+  HOSTS_STATUS_CHANGED: 'hosts:statusChanged',
+
+  WORKSPACE_LOAD: 'workspace:load',
+  WORKSPACE_CREATE_BOT: 'workspace:createBot',
+  WORKSPACE_UPDATE_BOT: 'workspace:updateBot',
+  WORKSPACE_DELETE_BOT: 'workspace:deleteBot',
+  WORKSPACE_CREATE_GROUP: 'workspace:createGroup',
+  WORKSPACE_UPDATE_GROUP: 'workspace:updateGroup',
+  WORKSPACE_DELETE_GROUP: 'workspace:deleteGroup',
+  WORKSPACE_MARK_READ: 'workspace:markRead',
+  WORKSPACE_UPSERT_TAB: 'workspace:upsertTab',
+  WORKSPACE_CLOSE_TAB: 'workspace:closeTab',
+  WORKSPACE_UPDATE_PANE: 'workspace:updatePane',
+  WORKSPACE_SEND_MESSAGE: 'workspace:sendMessage',
+  WORKSPACE_RESOLVE_APPROVAL: 'workspace:resolveApproval',
+  WORKSPACE_WRITE_DOC: 'workspace:writeDoc',
+  WORKSPACE_DOC_CHANGED: 'workspace:docChanged',
+  WORKSPACE_LIST_SKILLS: 'workspace:listSkills',
+  WORKSPACE_REMOVE_SKILL: 'workspace:removeSkill',
+  WORKSPACE_OPEN_SKILLS_DIR: 'workspace:openSkillsDir',
+  WORKSPACE_CREATE_PROJECT: 'workspace:createProject',
+  WORKSPACE_UPDATE_PROJECT: 'workspace:updateProject',
+  WORKSPACE_DELETE_PROJECT: 'workspace:deleteProject',
+  WORKSPACE_TOGGLE_PROJECT_BOT: 'workspace:toggleProjectBot',
+  WORKSPACE_SET_ACTIVE_PROJECT: 'workspace:setActiveProject',
+  WORKSPACE_WRITE_PROJECT_MEMORY: 'workspace:writeProjectMemory',
+  WORKSPACE_PROJECT_MEMORY_CHANGED: 'workspace:projectMemoryChanged',
+  WORKSPACE_DELETE_ARTIFACT: 'workspace:deleteArtifact',
+
+  GIT_INSPECT: 'git:inspect',
+  GIT_CREATE_WORKTREE: 'git:createWorktree',
+  GIT_REMOVE_WORKTREE: 'git:removeWorktree',
+
+  CHAT_CHECK_HEALTH: 'chat:checkHealth',
+  CHAT_LIST_MODELS: 'chat:listModels',
+  CHAT_ABORT: 'chat:abort',
+  CHAT_AGENT_EVENT: 'chat:agentEvent',
+
+  TERMINAL_ATTACH: 'terminal:attach',
+  TERMINAL_WRITE: 'terminal:write',
+  TERMINAL_RESIZE: 'terminal:resize',
+  TERMINAL_DETACH: 'terminal:detach',
+  TERMINAL_DATA: 'terminal:data',
+  TERMINAL_EXIT: 'terminal:exit',
+} as const
+
+export interface DesktopApi {
+  storage: {
+    getInfo(): Promise<StorageInfo>
+    pickDirectory(): Promise<string | null>
+    changeDataDir(input: {
+      nextDir: string
+      mode: 'move' | 'switch'
+    }): Promise<{ ok: boolean; dataDir: string; error?: string }>
+  }
+  hosts: {
+    list(): Promise<{ hosts: HostConfig[]; activeHostId: string }>
+    switch(hostId: string): Promise<{ hosts: HostConfig[]; activeHostId: string; snapshot: HostDbSnapshot }>
+    upsert(input: UpsertHostInput): Promise<{ host: HostConfig; hosts: HostConfig[]; activeHostId: string; snapshot?: HostDbSnapshot }>
+    remove(hostId: string): Promise<{ hosts: HostConfig[]; activeHostId: string; snapshot: HostDbSnapshot }>
+    updateProfile(hostId: string, patch: HostProfilePatch): Promise<{ host: HostConfig; hosts: HostConfig[] }>
+    connect(hostId: string): Promise<{ status: HostStatus; error?: string }>
+    disconnect(hostId: string): Promise<{ status: HostStatus }>
+    onStatusChange(cb: (ev: HostStatusChangedEvent) => void): () => void
+  }
+  workspace: {
+    load(hostId: string): Promise<HostDbSnapshot>
+    createBot(input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }>
+    updateBot(botId: string, patch: Partial<Person>): Promise<Person>
+    deleteBot(botId: string): Promise<void>
+    createGroup(input: CreateGroupInput): Promise<{ group: Conversation; assistantBot: Person }>
+    updateGroup(groupId: string, patch: GroupDraft): Promise<Conversation>
+    deleteGroup(groupId: string): Promise<void>
+    markRead(conversationId: string): Promise<void>
+    upsertTab(tab: DirectTab): Promise<DirectTab>
+    closeTab(botId: string, tabId: string): Promise<void>
+    updatePaneState(botId: string, pane: BotPaneState): Promise<void>
+    sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
+    resolveApproval(input: { messageId: string; decision: 'approved' | 'rejected' }): Promise<Message | null>
+    writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
+    onBotDocChanged(cb: (ev: BotDocChangedEvent) => void): () => void
+    listBotSkills(botId: string): Promise<BotSkillsResult>
+    removeBotSkill(botId: string, skillPath: string): Promise<BotSkillsResult>
+    openBotSkillsDir(botId: string): Promise<void>
+    createProject(input: CreateProjectInput): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }>
+    updateProject(projectId: string, patch: UpdateProjectPatch): Promise<Project>
+    deleteProject(projectId: string): Promise<void>
+    toggleProjectBot(projectId: string, botId: string): Promise<Project>
+    setActiveProject(projectId: string): Promise<void>
+    writeProjectMemory(projectId: string, content: string): Promise<void>
+    onProjectMemoryChanged(cb: (ev: ProjectMemoryChangedEvent) => void): () => void
+    deleteArtifact(artifactId: string): Promise<void>
+  }
+  git: {
+    inspect(cwd: string): Promise<GitRepoInfo>
+    createWorktree(input: {
+      repoCwd: string
+      branchName: string
+      baseRef?: string
+    }): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }>
+    removeWorktree(input: {
+      repoCwd: string
+      worktreePath: string
+      force?: boolean
+    }): Promise<{ ok: boolean; error?: string }>
+  }
+  chat: {
+    checkHealth(engine: EngineId): Promise<AdapterHealth>
+    listModels(engine: EngineId): Promise<ModelOption[]>
+    abort(sessionKey: string): Promise<void>
+    onAgentEvent(cb: (ev: ScopedAgentEvent) => void): () => void
+  }
+  terminal: {
+    attach(input: {
+      botId: string
+      tabId: string
+      cwd?: string
+      cols: number
+      rows: number
+    }): Promise<{ connected: boolean; cwd: string; error?: string }>
+    write(input: { tabId: string; data: string }): void
+    resize(input: { tabId: string; cols: number; rows: number }): void
+    detach(input: { tabId: string }): Promise<void>
+    onData(cb: (ev: { tabId: string; data: string }) => void): () => void
+    onExit(cb: (ev: { tabId: string; code: number | null }) => void): () => void
+  }
+}

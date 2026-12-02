@@ -1,0 +1,128 @@
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+
+export interface BootstrapConfig {
+  dataDir: string
+  version: number
+}
+
+export class BootstrapStorage {
+  private readonly bootstrapPath: string
+  private readonly defaultDataDir: string
+  private currentDataDir: string
+
+  constructor(userDataDir: string, defaultDataDir?: string) {
+    fs.mkdirSync(userDataDir, { recursive: true })
+    this.bootstrapPath = path.join(userDataDir, 'bootstrap.json')
+    this.defaultDataDir = defaultDataDir ?? path.join(os.homedir(), 'BotChatData')
+    this.currentDataDir = this.loadOrInit()
+  }
+
+  private loadOrInit(): string {
+    try {
+      if (fs.existsSync(this.bootstrapPath)) {
+        const raw = fs.readFileSync(this.bootstrapPath, 'utf-8')
+        const parsed = JSON.parse(raw) as Partial<BootstrapConfig>
+        if (parsed.dataDir && typeof parsed.dataDir === 'string') {
+          const resolved = path.resolve(parsed.dataDir)
+          fs.mkdirSync(resolved, { recursive: true })
+          return resolved
+        }
+      }
+    } catch {
+      // Fall back to default dataDir if bootstrap.json is corrupted
+    }
+    const fallback = path.resolve(this.defaultDataDir)
+    fs.mkdirSync(fallback, { recursive: true })
+    this.writeBootstrap(fallback)
+    return fallback
+  }
+
+  private writeBootstrap(dataDir: string): void {
+    const tmp = `${this.bootstrapPath}.tmp`
+    const payload: BootstrapConfig = { dataDir, version: 1 }
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8')
+    fs.renameSync(tmp, this.bootstrapPath)
+  }
+
+  getDataDir(): string {
+    return this.currentDataDir
+  }
+
+  getDefaultDataDir(): string {
+    return path.resolve(this.defaultDataDir)
+  }
+
+  ensureSubdirs(dataDir = this.currentDataDir): void {
+    fs.mkdirSync(path.join(dataDir, 'hosts'), { recursive: true })
+    fs.mkdirSync(path.join(dataDir, 'logs'), { recursive: true })
+  }
+
+  validateTargetDir(nextDirInput: string): { ok: true; resolved: string } | { ok: false; error: string } {
+    const trimmed = nextDirInput.trim()
+    if (!trimmed) return { ok: false, error: '目标目录不能为空' }
+    const expanded = trimmed.startsWith('~') ? path.join(os.homedir(), trimmed.slice(1)) : trimmed
+    const resolved = path.resolve(expanded)
+    const current = path.resolve(this.currentDataDir)
+
+    if (resolved === current) {
+      return { ok: false, error: '目标目录与当前数据目录相同' }
+    }
+    const rel = path.relative(current, resolved)
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return { ok: false, error: '目标目录不能是当前数据目录的子目录' }
+    }
+    try {
+      fs.mkdirSync(resolved, { recursive: true })
+      const probe = path.join(resolved, `.bot-chat-probe-${Date.now()}`)
+      fs.writeFileSync(probe, 'ok', 'utf-8')
+      fs.unlinkSync(probe)
+      return { ok: true, resolved }
+    } catch (err) {
+      return { ok: false, error: `目录不可写：${err instanceof Error ? err.message : String(err)}` }
+    }
+  }
+
+  applyDataDirChange(
+    nextDirInput: string,
+    mode: 'move' | 'switch',
+    beforeSwitch: () => void,
+    afterSwitch: () => void,
+  ): { ok: boolean; dataDir: string; error?: string } {
+    const check = this.validateTargetDir(nextDirInput)
+    if (!check.ok) {
+      return { ok: false, dataDir: this.currentDataDir, error: check.error }
+    }
+    const prevDir = this.currentDataDir
+    const nextDir = check.resolved
+
+    try {
+      beforeSwitch()
+      this.ensureSubdirs(nextDir)
+
+      if (mode === 'move') {
+        const prevHostsJson = path.join(prevDir, 'hosts.json')
+        if (fs.existsSync(prevHostsJson)) {
+          fs.copyFileSync(prevHostsJson, path.join(nextDir, 'hosts.json'))
+        }
+        const prevHostsDir = path.join(prevDir, 'hosts')
+        if (fs.existsSync(prevHostsDir)) {
+          fs.cpSync(prevHostsDir, path.join(nextDir, 'hosts'), { recursive: true, force: true })
+        }
+      }
+
+      this.writeBootstrap(nextDir)
+      this.currentDataDir = nextDir
+      afterSwitch()
+      return { ok: true, dataDir: this.currentDataDir }
+    } catch (err) {
+      afterSwitch()
+      return {
+        ok: false,
+        dataDir: this.currentDataDir,
+        error: `切换数据目录失败：${err instanceof Error ? err.message : String(err)}`,
+      }
+    }
+  }
+}
