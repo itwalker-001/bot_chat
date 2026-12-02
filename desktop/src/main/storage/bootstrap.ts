@@ -12,7 +12,7 @@ export interface BootstrapConfig {
 
 function resolveDefaultDataDir(): string {
   const home = process.platform === 'win32' ? (process.env.USERPROFILE || os.homedir()) : os.homedir()
-  return path.join(home, '.chat_bot')
+  return path.join(home, '.bot_chat')
 }
 
 export class BootstrapStorage {
