@@ -15,6 +15,7 @@ import type {
   Message,
   Person,
   Project,
+  ProxyConfig,
 } from './types'
 
 export interface StorageInfo {
@@ -135,6 +136,9 @@ export const IPC_CHANNELS = {
   STORAGE_PICK_DIR: 'storage:pickDir',
   STORAGE_CHANGE_DIR: 'storage:changeDir',
 
+  PROXY_GET: 'proxy:get',
+  PROXY_SET: 'proxy:set',
+
   HOSTS_LIST: 'hosts:list',
   HOSTS_SWITCH: 'hosts:switch',
   HOSTS_UPSERT: 'hosts:upsert',
@@ -196,6 +200,10 @@ export interface DesktopApi {
       nextDir: string
       mode: 'move' | 'switch'
     }): Promise<{ ok: boolean; dataDir: string; error?: string }>
+  }
+  proxy: {
+    get(): Promise<ProxyConfig>
+    set(config: ProxyConfig): Promise<ProxyConfig>
   }
   hosts: {
     list(): Promise<{ hosts: HostConfig[]; activeHostId: string }>

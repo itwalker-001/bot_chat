@@ -1,16 +1,19 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from '../../shared/types'
 
 export interface BootstrapConfig {
   dataDir: string
   version: number
+  proxy?: ProxyConfig
 }
 
 export class BootstrapStorage {
   private readonly bootstrapPath: string
   private readonly defaultDataDir: string
   private currentDataDir: string
+  private currentProxy: ProxyConfig = { ...DEFAULT_PROXY_CONFIG }
 
   constructor(userDataDir: string, defaultDataDir?: string) {
     fs.mkdirSync(userDataDir, { recursive: true })
@@ -24,6 +27,16 @@ export class BootstrapStorage {
       if (fs.existsSync(this.bootstrapPath)) {
         const raw = fs.readFileSync(this.bootstrapPath, 'utf-8')
         const parsed = JSON.parse(raw) as Partial<BootstrapConfig>
+        if (parsed.proxy && typeof parsed.proxy === 'object') {
+          this.currentProxy = {
+            enabled: Boolean(parsed.proxy.enabled),
+            url: typeof parsed.proxy.url === 'string' ? parsed.proxy.url : '',
+            noProxy:
+              typeof parsed.proxy.noProxy === 'string'
+                ? parsed.proxy.noProxy
+                : DEFAULT_PROXY_CONFIG.noProxy,
+          }
+        }
         if (parsed.dataDir && typeof parsed.dataDir === 'string') {
           const resolved = path.resolve(parsed.dataDir)
           fs.mkdirSync(resolved, { recursive: true })
@@ -39,11 +52,25 @@ export class BootstrapStorage {
     return fallback
   }
 
-  private writeBootstrap(dataDir: string): void {
+  private writeBootstrap(dataDir: string, proxy: ProxyConfig = this.currentProxy): void {
     const tmp = `${this.bootstrapPath}.tmp`
-    const payload: BootstrapConfig = { dataDir, version: 1 }
+    const payload: BootstrapConfig = { dataDir, version: 1, proxy }
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8')
     fs.renameSync(tmp, this.bootstrapPath)
+  }
+
+  getProxy(): ProxyConfig {
+    return { ...this.currentProxy }
+  }
+
+  setProxy(next: ProxyConfig): ProxyConfig {
+    this.currentProxy = {
+      enabled: Boolean(next.enabled),
+      url: next.url.trim(),
+      noProxy: next.noProxy.trim() || DEFAULT_PROXY_CONFIG.noProxy,
+    }
+    this.writeBootstrap(this.currentDataDir, this.currentProxy)
+    return this.getProxy()
   }
 
   getDataDir(): string {

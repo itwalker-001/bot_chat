@@ -4,6 +4,7 @@ import { IPC_CHANNELS } from '../shared/ipc'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
 import { GitWorktreeService } from './runtime/git-worktree'
+import { applyProxyConfig } from './runtime/proxy'
 import { PtyManager } from './runtime/pty-manager'
 import { SshPool } from './runtime/ssh-pool'
 import { BootstrapStorage } from './storage/bootstrap'
@@ -72,6 +73,7 @@ function createWindow(): BrowserWindow {
 app.whenReady().then(() => {
   const bootstrap = new BootstrapStorage(app.getPath('userData'))
   bootstrap.ensureSubdirs()
+  void applyProxyConfig(bootstrap.getProxy())
 
   const dataDir = bootstrap.getDataDir()
   const hostsRegistry = new HostsRegistry(dataDir, electronSecretCipher)

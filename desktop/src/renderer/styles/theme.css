@@ -914,6 +914,36 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   color: var(--text-muted);
   line-height: 1.5;
 }
+.proxy-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+}
+.proxy-toggle-row input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.proxy-toggle-row span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.proxy-toggle-row strong {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.proxy-toggle-row small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
 
 .host-switcher {
   display: flex;

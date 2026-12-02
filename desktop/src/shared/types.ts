@@ -16,6 +16,18 @@ export type HostKind = 'local' | 'remote'
 export type AuthMethod = 'password' | 'key'
 export type HostStatus = 'connected' | 'disconnected' | 'connecting'
 
+export interface ProxyConfig {
+  enabled: boolean
+  url: string
+  noProxy: string
+}
+
+export const DEFAULT_PROXY_CONFIG: ProxyConfig = {
+  enabled: false,
+  url: '',
+  noProxy: 'localhost,127.0.0.1,::1',
+}
+
 export interface HostConfig {
   id: string
   name: string

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import {
   DEFAULT_PROJECT_ID,
+  DEFAULT_PROXY_CONFIG,
   GENERAL_PROJECT_ID,
   defaultTabId,
   directConvId,
@@ -16,6 +17,7 @@ import {
   type Message,
   type Person,
   type Project,
+  type ProxyConfig,
 } from '@shared/types'
 import type { ModelOption } from '@shared/events'
 import type {
@@ -31,6 +33,7 @@ interface WorkspaceState {
   ready: boolean
   dataDir: string
   defaultDataDir: string
+  proxy: ProxyConfig
   hosts: HostConfig[]
   activeHostId: string
   projects: Project[]
@@ -58,6 +61,7 @@ interface WorkspaceState {
   toggleHostConnection(hostId: string): Promise<void>
   pickDataDir(): Promise<string | null>
   changeDataDir(nextDir: string, mode: 'move' | 'switch'): Promise<{ ok: boolean; dataDir: string; error?: string }>
+  saveProxy(config: ProxyConfig): Promise<ProxyConfig>
 
   switchProject(projectId: string): Promise<void>
   createProject(input: CreateProjectInput): Promise<void>
@@ -96,6 +100,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   ready: false,
   dataDir: '',
   defaultDataDir: '',
+  proxy: { ...DEFAULT_PROXY_CONFIG },
   hosts: [],
   activeHostId: 'local',
   projects: [],
@@ -145,8 +150,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async init() {
     const api = window.desktopApi
-    const [storageInfo, hostList, piModels] = await Promise.all([
+    const [storageInfo, proxyConfig, hostList, piModels] = await Promise.all([
       api.storage.getInfo(),
+      api.proxy.get(),
       api.hosts.list(),
       api.chat.listModels('pi'),
     ])
@@ -154,6 +160,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       dataDir: storageInfo.dataDir,
       defaultDataDir: storageInfo.defaultDataDir,
+      proxy: proxyConfig,
       hosts: hostList.hosts,
       activeHostId: 'local',
       modelsByEngine: { pi: piModels },
@@ -343,6 +350,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async pickDataDir() {
     return window.desktopApi.storage.pickDirectory()
+  },
+
+  async saveProxy(config) {
+    const saved = await window.desktopApi.proxy.set(config)
+    set({ proxy: saved })
+    void get().refreshModels('pi')
+    void get().refreshModels('agy')
+    return saved
   },
 
   async changeDataDir(nextDir, mode) {

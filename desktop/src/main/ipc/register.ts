@@ -9,7 +9,8 @@ import type {
   UpdateProjectPatch,
   UpsertHostInput,
 } from '../../shared/ipc'
-import type { BotPaneState, DirectTab, EngineId, GroupDraft, HostConfig, Person } from '../../shared/types'
+import type { BotPaneState, DirectTab, EngineId, GroupDraft, HostConfig, Person, ProxyConfig } from '../../shared/types'
+import { applyProxyConfig } from '../runtime/proxy'
 import type { AdapterRegistry } from '../adapters/registry'
 import type { ChatOrchestrator } from '../router/chat-orchestrator'
 import type { GitWorktreeService } from '../runtime/git-worktree'
@@ -91,6 +92,16 @@ export function registerIpcHandlers(services: MainServices): void {
       )
     },
   )
+
+  // 1b. Network Proxy (applies to Electron session + all local CLI child processes & terminals)
+  ipcMain.handle(IPC_CHANNELS.PROXY_GET, () => bootstrap.getProxy())
+
+  ipcMain.handle(IPC_CHANNELS.PROXY_SET, async (_ev, next: ProxyConfig) => {
+    const saved = bootstrap.setProxy(next)
+    await applyProxyConfig(saved)
+    await adapterRegistry.disposeHost('local')
+    return saved
+  })
 
   const resolveProjectExecHost = async (projectId?: string): Promise<HostConfig> => {
     const localHost = hostsRegistry.getLocalHost()
