@@ -2689,7 +2689,6 @@ export default function App() {
                         .filter((h) => h.kind === 'remote')
                         .map((h) => (
                           <div key={h.id} className="host-card">
-                            <HostAvatar host={h} size="small" />
                             <div className="host-card-body">
                               <div className="host-card-top">
                                 <strong>{h.name}</strong>
@@ -2804,56 +2803,63 @@ export default function App() {
                   />
                 </div>
               ) : profileTab === 'proxy' ? (
-                <div className="storage-panel">
+                <div className="proxy-panel">
                   <p className="host-panel-desc">
-                    启用后自动向本机 Electron 会话、<code>pi</code> / <code>agy</code> CLI 子进程与本地终端注入{' '}
-                    <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> / <code>ALL_PROXY</code>。
+                    启用后自动向本机 Electron 会话、<code>pi</code> / <code>agy</code> CLI 与本地终端注入代理环境变量。
                   </p>
-                  <label className="proxy-toggle-row">
-                    <input
-                      type="checkbox"
-                      checked={proxyEnabled}
-                      onChange={(e) => {
-                        setProxyEnabled(e.target.checked)
-                        setProxyNotice('')
-                      }}
-                    />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={proxyEnabled}
+                    className={`proxy-switch-card ${proxyEnabled ? 'is-on' : ''}`}
+                    onClick={() => {
+                      setProxyEnabled((v) => !v)
+                      setProxyNotice('')
+                    }}
+                  >
                     <span>
                       <strong>启用网络代理</strong>
                       <small>关闭时自动恢复系统默认网络环境</small>
                     </span>
-                  </label>
-                  <label className="field-label choose-label" htmlFor="proxy-url-input">
-                    代理地址（HTTP / HTTPS / SOCKS5）
-                  </label>
-                  <input
-                    id="proxy-url-input"
-                    className="field-input mono-input"
-                    placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
-                    value={proxyUrlDraft}
-                    onChange={(e) => {
-                      setProxyUrlDraft(e.target.value)
-                      setProxyNotice('')
-                    }}
-                  />
-                  <label className="field-label choose-label" htmlFor="proxy-noproxy-input">
-                    绕过代理（NO_PROXY，逗号分隔）
-                  </label>
-                  <input
-                    id="proxy-noproxy-input"
-                    className="field-input mono-input"
-                    placeholder="localhost,127.0.0.1,::1"
-                    value={proxyNoProxyDraft}
-                    onChange={(e) => {
-                      setProxyNoProxyDraft(e.target.value)
-                      setProxyNotice('')
-                    }}
-                  />
-                  {proxyNotice && <p className="storage-notice">{proxyNotice}</p>}
-                  <div className="dialog-actions">
+                    <span className="switch-track" aria-hidden="true">
+                      <span className="switch-thumb" />
+                    </span>
+                  </button>
+                  <div className="proxy-field-group">
+                    <label className="field-label" htmlFor="proxy-url-input">
+                      代理地址（HTTP / HTTPS / SOCKS5）
+                    </label>
+                    <input
+                      id="proxy-url-input"
+                      className="field-input mono-input"
+                      placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                      value={proxyUrlDraft}
+                      onChange={(e) => {
+                        setProxyUrlDraft(e.target.value)
+                        setProxyNotice('')
+                      }}
+                    />
+                  </div>
+                  <div className="proxy-field-group">
+                    <label className="field-label" htmlFor="proxy-noproxy-input">
+                      绕过代理（NO_PROXY，逗号分隔）
+                    </label>
+                    <input
+                      id="proxy-noproxy-input"
+                      className="field-input mono-input"
+                      placeholder="localhost,127.0.0.1,::1"
+                      value={proxyNoProxyDraft}
+                      onChange={(e) => {
+                        setProxyNoProxyDraft(e.target.value)
+                        setProxyNotice('')
+                      }}
+                    />
+                  </div>
+                  <div className="proxy-action-row">
+                    {proxyNotice ? <span className="proxy-inline-notice">{proxyNotice}</span> : <span />}
                     <button
                       type="button"
-                      className="button-primary"
+                      className="button-secondary"
                       disabled={proxySaving || (proxyEnabled && !proxyUrlDraft.trim())}
                       onClick={async () => {
                         setProxySaving(true)
@@ -2863,13 +2869,13 @@ export default function App() {
                             url: proxyUrlDraft.trim(),
                             noProxy: proxyNoProxyDraft.trim() || 'localhost,127.0.0.1,::1',
                           })
-                          setProxyNotice(proxyEnabled ? '已保存并应用代理配置' : '已关闭代理并恢复系统环境')
+                          setProxyNotice(proxyEnabled ? '已应用代理配置' : '已关闭并恢复系统环境')
                         } finally {
                           setProxySaving(false)
                         }
                       }}
                     >
-                      {proxySaving ? '应用中…' : '保存代理设置'}
+                      {proxySaving ? '应用中…' : '应用代理设置'}
                     </button>
                   </div>
                 </div>
