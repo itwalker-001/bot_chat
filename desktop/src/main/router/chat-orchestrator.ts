@@ -115,6 +115,7 @@ export class ChatOrchestrator {
   private readonly onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
   private readonly resolveHost: (hostId?: string) => HostConfig
   private readonly ensureHostConnected?: (hostId: string) => Promise<void>
+  private readonly pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
   private readonly activeRuns = new Map<string, ActiveRunTracker>()
   private readonly pendingApprovals = new Map<string, { sessionKey: string; engineId: string; requestId: string }>()
 
@@ -127,6 +128,7 @@ export class ChatOrchestrator {
     onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
     resolveHost: (hostId?: string) => HostConfig
     ensureHostConnected?: (hostId: string) => Promise<void>
+    pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
   }) {
     this.hostStore = deps.hostStore
     this.fileStore = deps.fileStore
@@ -136,6 +138,7 @@ export class ChatOrchestrator {
     this.onBotDocSynced = deps.onBotDocSynced
     this.resolveHost = deps.resolveHost
     this.ensureHostConnected = deps.ensureHostConnected
+    this.pullRemoteBotSkills = deps.pullRemoteBotSkills
   }
 
   async runDirectTurn(input: {
@@ -157,7 +160,9 @@ export class ChatOrchestrator {
     const project = snapshot.projects.find((p) => p.id === effectiveProjectId)
     const execHost = this.resolveHost(project?.hostId)
     const effectiveCwd = project?.rootPath?.trim() || '~'
-    const engineId = bot.engine ?? 'pi'
+    const engineId = tab?.engine ?? bot.engine ?? 'pi'
+    const effectiveModel = tab?.model !== undefined ? tab.model : bot.model
+    const effectiveThinkingLevel = tab?.thinkingLevel !== undefined ? tab.thinkingLevel : bot.thinkingLevel
     const sessionKey = `${execHost.id}:${effectiveProjectId}:${tabId}`
 
     const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
@@ -192,8 +197,8 @@ export class ChatOrchestrator {
       tabId,
       botId,
       engineId,
-      model: bot.model,
-      thinkingLevel: bot.thinkingLevel,
+      model: effectiveModel,
+      thinkingLevel: effectiveThinkingLevel,
       cwd: effectiveCwd,
       systemPrompt: buildBotRuntimeSystemPrompt({
         bot,
@@ -470,6 +475,15 @@ export class ChatOrchestrator {
         }
         case 'turn_end': {
           let finalText = tracker.text
+          const botSoulMatch = finalText.match(/<bot_chat_soul>([\s\S]*?)<\/bot_chat_soul>/i)
+          if (botSoulMatch) {
+            const soulContent = botSoulMatch[1].trim()
+            if (soulContent) {
+              this.fileStore.writeDoc(storageHost.id, botId, 'soul', soulContent)
+              this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'soul', content: soulContent })
+            }
+            finalText = finalText.replace(botSoulMatch[0], '\n\n> ✅ 已自动同步更新角色设定（SOUL.md）\n').trim()
+          }
           const projMemMatch = finalText.match(/<bot_chat_project_memory>([\s\S]*?)<\/bot_chat_project_memory>/i)
           if (projMemMatch && projectId) {
             const memContent = projMemMatch[1].trim()
@@ -495,6 +509,11 @@ export class ChatOrchestrator {
             tools: tracker.tools.length ? tracker.tools : undefined,
             approval: tracker.approval,
           })
+          if (execHost.kind === 'remote' && this.pullRemoteBotSkills) {
+            void this.pullRemoteBotSkills(execHost.id, storageHost.id, botId).catch(() => {
+              // Non-fatal: skills will still be pulled when opening/refreshing the Skills dialog
+            })
+          }
           this.activeRuns.delete(sessionKey)
           break
         }

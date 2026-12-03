@@ -504,6 +504,28 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?)').run(new Date().toISOString())
     }
 
+    const migratedV10 = db.prepare('SELECT version FROM schema_migrations WHERE version = 10').get()
+    if (!migratedV10) {
+      const tabCols = db.prepare('PRAGMA table_info(direct_tabs)').all() as Array<{ name: string }>
+      if (!tabCols.some((c) => c.name === 'engine')) {
+        db.exec('ALTER TABLE direct_tabs ADD COLUMN engine TEXT')
+      }
+      if (!tabCols.some((c) => c.name === 'model')) {
+        db.exec('ALTER TABLE direct_tabs ADD COLUMN model TEXT')
+      }
+      if (!tabCols.some((c) => c.name === 'thinking_level')) {
+        db.exec('ALTER TABLE direct_tabs ADD COLUMN thinking_level TEXT')
+      }
+      db.exec(`
+        UPDATE direct_tabs
+        SET engine = COALESCE(engine, (SELECT b.engine FROM bots b WHERE b.id = direct_tabs.bot_id)),
+            model = COALESCE(model, (SELECT b.model FROM bots b WHERE b.id = direct_tabs.bot_id)),
+            thinking_level = COALESCE(thinking_level, (SELECT b.thinking_level FROM bots b WHERE b.id = direct_tabs.bot_id))
+        WHERE kind = 'chat'
+      `)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?)').run(new Date().toISOString())
+    }
+
     this.dbs.set(host.id, db)
     return db
   }
@@ -621,6 +643,9 @@ export class LocalSqliteHostStore implements HostStore {
       projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
       title: String(r.title),
       kind: r.kind as 'chat' | 'terminal',
+      engine: r.engine ? String(r.engine) : undefined,
+      model: typeof r.model === 'string' ? r.model : undefined,
+      thinkingLevel: typeof r.thinking_level === 'string' ? (r.thinking_level as ThinkingLevel) : undefined,
       cwd: r.cwd ? String(r.cwd) : undefined,
       branch: r.branch ? String(r.branch) : undefined,
       externalSessionId: r.external_session_id ? String(r.external_session_id) : undefined,
@@ -907,6 +932,9 @@ export class LocalSqliteHostStore implements HostStore {
       projectId: projId,
       title: '主会话',
       kind: 'chat',
+      engine: bot.engine ?? 'pi',
+      model: bot.model ?? '',
+      thinkingLevel: bot.thinkingLevel ?? '',
     }
 
     const tx = db.transaction(() => {
@@ -928,9 +956,9 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(convId, id, 1)
 
       db.prepare(`
-        INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, sort_order, created_at)
-        VALUES (?, ?, ?, '主会话', 'chat', 0, ?)
-      `).run(defaultTab.id, id, projId, now)
+        INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at)
+        VALUES (?, ?, ?, '主会话', 'chat', ?, ?, ?, 0, ?)
+      `).run(defaultTab.id, id, projId, defaultTab.engine ?? 'pi', defaultTab.model ?? '', defaultTab.thinkingLevel ?? '', now)
     })
     tx()
 
@@ -981,6 +1009,9 @@ export class LocalSqliteHostStore implements HostStore {
     })
     tx()
 
+    const existingScope: BotScope = existing.scope === 'project' ? 'project' : 'global'
+    const existingOwnerProjectId = existing.owner_project_id ? String(existing.owner_project_id) : undefined
+
     return {
       id: botId,
       name: nextName,
@@ -996,6 +1027,8 @@ export class LocalSqliteHostStore implements HostStore {
       thinkingLevel: nextThinkingLevel,
       cwd: nextCwd ?? undefined,
       toolPolicy: nextToolPolicy,
+      scope: existingScope,
+      ownerProjectId: existingOwnerProjectId,
     }
   }
 
@@ -1137,10 +1170,13 @@ export class LocalSqliteHostStore implements HostStore {
     const exists = db.prepare('SELECT id FROM direct_tabs WHERE id = ?').get(tab.id)
     if (exists) {
       db.prepare(`
-        UPDATE direct_tabs SET title = ?, cwd = ?, branch = ?, external_session_id = ?, handoff_json = ?
+        UPDATE direct_tabs SET title = ?, engine = ?, model = ?, thinking_level = ?, cwd = ?, branch = ?, external_session_id = ?, handoff_json = ?
         WHERE id = ?
       `).run(
         tab.title,
+        tab.engine ?? null,
+        tab.model !== undefined ? tab.model : null,
+        tab.thinkingLevel !== undefined ? tab.thinkingLevel : null,
         tab.cwd?.trim() || null,
         tab.branch?.trim() || null,
         tab.externalSessionId ?? null,
@@ -1150,14 +1186,17 @@ export class LocalSqliteHostStore implements HostStore {
     } else {
       const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM direct_tabs WHERE bot_id = ?').get(tab.botId) as { cnt: number }).cnt
       db.prepare(`
-        INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, cwd, branch, external_session_id, handoff_json, sort_order, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, cwd, branch, external_session_id, handoff_json, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         tab.id,
         tab.botId,
         tab.projectId ?? DEFAULT_PROJECT_ID,
         tab.title,
         tab.kind,
+        tab.engine ?? null,
+        tab.model !== undefined ? tab.model : null,
+        tab.thinkingLevel !== undefined ? tab.thinkingLevel : null,
         tab.cwd?.trim() || null,
         tab.branch?.trim() || null,
         tab.externalSessionId ?? null,
@@ -1268,6 +1307,9 @@ export class LocalSqliteHostStore implements HostStore {
       projectId: row.project_id ? String(row.project_id) : DEFAULT_PROJECT_ID,
       title: String(row.title),
       kind: row.kind as 'chat' | 'terminal',
+      engine: row.engine ? String(row.engine) : undefined,
+      model: typeof row.model === 'string' ? row.model : undefined,
+      thinkingLevel: typeof row.thinking_level === 'string' ? (row.thinking_level as ThinkingLevel) : undefined,
       cwd: row.cwd ? String(row.cwd) : undefined,
       branch: row.branch ? String(row.branch) : undefined,
       externalSessionId: row.external_session_id ? String(row.external_session_id) : undefined,
@@ -1445,10 +1487,22 @@ export class LocalSqliteHostStore implements HostStore {
       const botId = input.conversationId.includes('::') ? input.conversationId.split('::')[1] : input.conversationId
       const projId =
         input.projectId ?? (input.conversationId.includes('::') ? input.conversationId.split('::')[0] : DEFAULT_PROJECT_ID)
+      const botRow = db.prepare('SELECT engine, model, thinking_level FROM bots WHERE id = ?').get(botId) as
+        | { engine?: string; model?: string; thinking_level?: string | null }
+        | undefined
       db.prepare(`
-        INSERT OR IGNORE INTO direct_tabs(id, bot_id, project_id, title, kind, sort_order, created_at, last_active_at)
-        VALUES (?, ?, ?, 'AI 聊天', 'chat', 0, ?, ?)
-      `).run(input.tabId, botId, projId, now, now)
+        INSERT OR IGNORE INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at, last_active_at)
+        VALUES (?, ?, ?, 'AI 聊天', 'chat', ?, ?, ?, 0, ?, ?)
+      `).run(
+        input.tabId,
+        botId,
+        projId,
+        botRow?.engine ?? 'pi',
+        botRow?.model ?? '',
+        botRow?.thinking_level ?? '',
+        now,
+        now,
+      )
       const preview = compactHistoryPreview(input.text, 160) || (input.attachments?.length ? `[附件 ×${input.attachments.length}]` : '')
       const firstPreview = compactHistoryPreview(input.text, 64)
       db.prepare(`

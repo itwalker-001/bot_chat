@@ -312,6 +312,37 @@ export class SshPool {
     })
   }
 
+  private readSftpBuffer(sftp: SFTPWrapper, remotePath: string): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const rs = sftp.createReadStream(remotePath)
+      const chunks: Buffer[] = []
+      let settled = false
+      const done = (err?: Error) => {
+        if (settled) return
+        settled = true
+        if (err) reject(err)
+        else resolve(Buffer.concat(chunks))
+      }
+      rs.on('data', (chunk: Buffer | string) => {
+        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+      })
+      rs.once('error', (err: Error) => done(err))
+      rs.once('end', () => done())
+    })
+  }
+
+  private readdirSftp(
+    sftp: SFTPWrapper,
+    remoteDir: string,
+  ): Promise<Array<{ filename: string; attrs: { mode?: number; size?: number; mtime?: number; isDirectory?: () => boolean; isFile?: () => boolean } }>> {
+    return new Promise((resolve, reject) => {
+      sftp.readdir(remoteDir, (err, list) => {
+        if (err) reject(err)
+        else resolve(list ?? [])
+      })
+    })
+  }
+
   /**
    * Uploads a single file to the remote host via SFTP (skipped if identical content was already synced).
    */
@@ -338,7 +369,8 @@ export class SshPool {
   }
 
   /**
-   * Mirrors a local directory to a remote directory via SFTP using a lightweight mtime/size fingerprint cache.
+   * Incrementally pushes local directory files to a remote directory via SFTP without wiping
+   * remote-only files (such as skills installed directly by a remote Bot).
    */
   async syncDirectory(hostId: string, localDir: string, remoteAbsDir: string): Promise<void> {
     const files = collectLocalFiles(localDir).sort((a, b) => a.relPosix.localeCompare(b.relPosix))
@@ -346,20 +378,27 @@ export class SshPool {
     const cacheKey = `${hostId}:dir:${remoteAbsDir}`
     if (this.syncFingerprints.get(cacheKey) === fingerprint) return
 
+    const toUpload = files.filter((f) => {
+      const remoteFile = path.posix.join(remoteAbsDir, f.relPosix)
+      const fileCacheKey = `${hostId}:dirfile:${remoteFile}`
+      return this.syncFingerprints.get(fileCacheKey) !== `${f.size}:${f.mtimeMs}`
+    })
+
     const dirs = new Set<string>([remoteAbsDir])
-    for (const f of files) {
+    for (const f of toUpload) {
       const subDir = path.posix.dirname(path.posix.join(remoteAbsDir, f.relPosix))
       if (subDir && subDir !== '.') dirs.add(subDir)
     }
-    const mkdirCmd = `rm -rf ${posixShellQuote(remoteAbsDir)} && mkdir -p ${Array.from(dirs).map(posixShellQuote).join(' ')}`
+    const mkdirCmd = `mkdir -p ${Array.from(dirs).map(posixShellQuote).join(' ')}`
     await this.execCommand(hostId, mkdirCmd, 8000)
 
-    if (files.length > 0) {
+    if (toUpload.length > 0) {
       const sftp = await this.openSftp(hostId)
       try {
-        for (const f of files) {
+        for (const f of toUpload) {
           const remoteFile = path.posix.join(remoteAbsDir, f.relPosix)
           await this.writeSftpBuffer(sftp, remoteFile, fs.readFileSync(f.absPath))
+          this.syncFingerprints.set(`${hostId}:dirfile:${remoteFile}`, `${f.size}:${f.mtimeMs}`)
         }
       } finally {
         try {
@@ -370,6 +409,142 @@ export class SshPool {
       }
     }
     this.syncFingerprints.set(cacheKey, fingerprint)
+  }
+
+  /**
+   * Incrementally pulls new or updated files from a remote directory back into a local directory
+   * via SFTP so remote Bot-installed skills are persisted locally as a durable desktop copy.
+   */
+  async pullDirectory(hostId: string, remoteAbsDir: string, localDir: string): Promise<{ pulledCount: number }> {
+    const MAX_FILE_BYTES = 5 * 1024 * 1024
+    const MAX_FILES = 600
+    const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.venv'])
+    const resolvedLocalRoot = path.resolve(localDir)
+    fs.mkdirSync(resolvedLocalRoot, { recursive: true })
+
+    const sftp = await this.openSftp(hostId)
+    let pulledCount = 0
+    let visitedFiles = 0
+
+    const walk = async (remoteCurrent: string, relPrefix: string): Promise<void> => {
+      if (visitedFiles >= MAX_FILES) return
+      let entries
+      try {
+        entries = await this.readdirSftp(sftp, remoteCurrent)
+      } catch {
+        // Remote directory does not exist yet or is unreadable
+        return
+      }
+      for (const entry of entries) {
+        if (visitedFiles >= MAX_FILES) break
+        const name = entry.filename
+        if (!name || name === '.' || name === '..' || name === '.DS_Store' || name === 'Thumbs.db') continue
+        if (name.includes('/') || name.includes('\\')) continue
+
+        const remoteChild = path.posix.join(remoteCurrent, name)
+        const relPosix = relPrefix ? `${relPrefix}/${name}` : name
+        const localChild = path.resolve(resolvedLocalRoot, ...relPosix.split('/'))
+        if (!localChild.startsWith(resolvedLocalRoot + path.sep)) continue
+
+        const mode = entry.attrs?.mode ?? 0
+        const isDir =
+          typeof entry.attrs?.isDirectory === 'function'
+            ? entry.attrs.isDirectory()
+            : (mode & 0o170000) === 0o040000
+        const isFile =
+          typeof entry.attrs?.isFile === 'function'
+            ? entry.attrs.isFile()
+            : (mode & 0o170000) === 0o100000
+
+        if (isDir) {
+          if (SKIP_DIRS.has(name)) continue
+          await walk(remoteChild, relPosix)
+          continue
+        }
+        if (!isFile) continue
+
+        visitedFiles += 1
+        const remoteSize = entry.attrs?.size ?? 0
+        if (remoteSize > MAX_FILE_BYTES) continue
+        const remoteMtimeSec = entry.attrs?.mtime ?? 0
+
+        let needsPull = true
+        if (fs.existsSync(localChild)) {
+          try {
+            const localStat = fs.statSync(localChild)
+            const localMtimeSec = Math.floor(localStat.mtimeMs / 1000)
+            if (localStat.size === remoteSize && localMtimeSec >= remoteMtimeSec) {
+              needsPull = false
+            }
+          } catch {
+            needsPull = true
+          }
+        }
+
+        if (needsPull) {
+          const buf = await this.readSftpBuffer(sftp, remoteChild)
+          fs.mkdirSync(path.dirname(localChild), { recursive: true })
+          fs.writeFileSync(localChild, buf)
+          if (remoteMtimeSec > 0) {
+            const ts = new Date(remoteMtimeSec * 1000)
+            try {
+              fs.utimesSync(localChild, ts, ts)
+            } catch {
+              // ignore utimes errors
+            }
+          }
+          try {
+            const st = fs.statSync(localChild)
+            this.syncFingerprints.set(`${hostId}:dirfile:${remoteChild}`, `${st.size}:${Math.trunc(st.mtimeMs)}`)
+          } catch {
+            // ignore
+          }
+          pulledCount += 1
+        }
+      }
+    }
+
+    try {
+      await walk(remoteAbsDir, '')
+    } finally {
+      try {
+        sftp.end()
+      } catch {
+        // ignore
+      }
+    }
+
+    if (pulledCount > 0) {
+      // Refresh directory fingerprint so subsequent syncDirectory does not re-upload pulled files
+      const files = collectLocalFiles(resolvedLocalRoot).sort((a, b) => a.relPosix.localeCompare(b.relPosix))
+      const fingerprint = files.map((f) => `${f.relPosix}:${f.size}:${f.mtimeMs}`).join('\n')
+      this.syncFingerprints.set(`${hostId}:dir:${remoteAbsDir}`, fingerprint)
+    }
+
+    return { pulledCount }
+  }
+
+  /**
+   * Safely removes a single subpath inside a remote directory (e.g., when explicitly uninstalling a skill).
+   */
+  async removeRemoteSubpath(hostId: string, remoteRootDir: string, relSubpath: string): Promise<void> {
+    const normalizedRel = relSubpath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!normalizedRel || normalizedRel === '.' || normalizedRel.split('/').includes('..')) {
+      throw new Error(`非法的远端技能相对路径: ${relSubpath}`)
+    }
+    const target = path.posix.join(remoteRootDir, normalizedRel)
+    if (!target.startsWith(remoteRootDir.replace(/\/+$/, '') + '/')) {
+      throw new Error(`拒绝删除根目录之外的路径: ${target}`)
+    }
+    await this.execCommand(hostId, `rm -rf ${posixShellQuote(target)}`, 8000)
+
+    const dirPrefix = `${hostId}:dirfile:${target}`
+    for (const key of Array.from(this.syncFingerprints.keys())) {
+      if (key === dirPrefix || key.startsWith(`${dirPrefix}/`)) {
+        this.syncFingerprints.delete(key)
+      }
+    }
+    this.syncFingerprints.delete(`${hostId}:dir:${remoteRootDir}`)
   }
 
   async execCommand(hostId: string, command: string, timeoutMs = 10_000): Promise<{ stdout: string; stderr: string; code: number }> {

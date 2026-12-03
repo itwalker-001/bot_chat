@@ -74,21 +74,73 @@ function parseAgyModelsOutput(stdout: string): ModelOption[] {
   return order.map((id) => grouped.get(id)!).filter(Boolean)
 }
 
+const TARGET_PARAM_KEYS = [
+  'CommandLine',
+  'command',
+  'cmd',
+  'AbsolutePath',
+  'TargetFile',
+  'file_path',
+  'path',
+  'DirectoryPath',
+  'SearchDirectory',
+  'SearchPath',
+  'Query',
+  'query',
+  'Pattern',
+  'pattern',
+  'Url',
+  'url',
+  'File',
+  'file',
+  'Title',
+  'title',
+  'Description',
+  'description',
+]
+
+function pickParamTarget(obj: unknown): string {
+  if (!obj || typeof obj !== 'object') return ''
+  const rec = obj as Record<string, unknown>
+  for (const key of TARGET_PARAM_KEYS) {
+    if (typeof rec[key] === 'string' && (rec[key] as string).trim()) {
+      return (rec[key] as string).trim().slice(0, 140)
+    }
+  }
+  const compact = Object.entries(rec)
+    .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+    .slice(0, 3)
+    .map(([k, v]) => `${k}=${String(v)}`)
+    .join(' ')
+  return compact ? compact.slice(0, 140) : ''
+}
+
 function summarizeStepTarget(step: Record<string, unknown>): string {
-  for (const key of ['command', 'path', 'file_path', 'query', 'url', 'title', 'tool_name']) {
+  const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : undefined
+  const fromParams = pickParamTarget(toolInfo?.parameters)
+  if (fromParams) return fromParams
+  const fromArgs = pickParamTarget(step.args)
+  if (fromArgs) return fromArgs
+  for (const key of TARGET_PARAM_KEYS) {
     if (typeof step[key] === 'string' && (step[key] as string).trim()) {
       return (step[key] as string).trim().slice(0, 140)
     }
   }
-  if (step.args && typeof step.args === 'object') {
-    const args = step.args as Record<string, unknown>
-    for (const key of ['CommandLine', 'command', 'Path', 'path', 'query', 'Query']) {
-      if (typeof args[key] === 'string' && (args[key] as string).trim()) {
-        return (args[key] as string).trim().slice(0, 140)
-      }
+  return ''
+}
+
+function extractStepOutput(step: Record<string, unknown>): string {
+  const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : undefined
+  const raw = toolInfo?.output ?? toolInfo?.error ?? step.output ?? step.error ?? step.text_delta
+  if (typeof raw === 'string') return raw
+  if (raw != null) {
+    try {
+      return JSON.stringify(raw, null, 2)
+    } catch {
+      return String(raw)
     }
   }
-  return String(step.step_type ?? 'tool')
+  return ''
 }
 
 export class AgyAdapter extends BaseAgentAdapter {
@@ -342,34 +394,37 @@ export class AgyAdapter extends BaseAgentAdapter {
 
       // Tool execution steps
       if (stepIdx >= 0) {
+        const toolInfo =
+          step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : undefined
+        const toolName =
+          (typeof step.tool_name === 'string' && step.tool_name.trim()) ||
+          (typeof toolInfo?.name === 'string' && toolInfo.name.trim()) ||
+          stepType ||
+          'tool'
+        const isTerminal = state === 'DONE' || state === 'ERROR' || state === 'CANCELLED'
         const toolId = `agy-step-${runId}-${stepIdx}`
         let seen = this.startedSteps.get(session.sessionKey)
         if (!seen) {
           seen = new Set()
           this.startedSteps.set(session.sessionKey, seen)
         }
-        if (!seen.has(stepIdx)) {
+        if (!seen.has(stepIdx) && (toolName !== 'tool' || Boolean(toolInfo) || isTerminal)) {
           seen.add(stepIdx)
           session.emit({
             type: 'tool_start',
             runId,
             toolId,
-            name: stepType || 'tool',
+            name: toolName,
             target: summarizeStepTarget(step),
           })
         }
-        if (state === 'DONE' || state === 'ERROR' || state === 'CANCELLED') {
-          const output =
-            typeof step.output === 'string'
-              ? step.output
-              : typeof step.text_delta === 'string'
-                ? step.text_delta
-                : ''
+        if (isTerminal) {
+          const output = extractStepOutput(step)
           session.emit({
             type: 'tool_end',
             runId,
             toolId,
-            output: output.slice(0, 800),
+            output: output.slice(0, 1200),
             ok: state === 'DONE',
           })
         }

@@ -129,6 +129,13 @@ app.whenReady().then(() => {
         await sshPool.connect(hostId)
       }
     },
+    pullRemoteBotSkills: async (execHostId, storageHostId, botId) => {
+      if (!sshPool.isConnected(execHostId)) return
+      const remoteHome = await sshPool.resolveRemoteHome(execHostId)
+      const remoteSkillsDir = path.posix.join(remoteHome, '.bot_chat_remote', 'bots', botId, 'skills')
+      const localSkillsDir = fileStore.getBotSkillsDir(storageHostId, botId)
+      await sshPool.pullDirectory(execHostId, remoteSkillsDir, localSkillsDir)
+    },
   })
 
   registerIpcHandlers({

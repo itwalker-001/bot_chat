@@ -76,9 +76,10 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     )
   }
 
-  // Unified desktop-managed memory protocol (identical for both local and remote projects)
+  // Unified desktop-managed memory & SOUL protocol (identical for both local and remote projects)
   runtimeLines.push(
-    `- **托管记忆同步协议（本地与远程统一）**：你的个人长期记忆与项目共享记忆均由桌面端统一托管，**严禁在项目代码目录内新建 \`MEMORY.md\` 污染仓库**，也不要直接修改桌面端私有存储目录。`,
+    `- **托管记忆与角色设定同步协议（本地与远程统一）**：你的角色设定（\`SOUL.md\`）、个人长期记忆与项目共享记忆均由桌面端统一托管，**严禁在项目代码目录内新建 \`SOUL.md\` 或 \`MEMORY.md\` 污染仓库**，也不要直接修改桌面端私有存储目录。`,
+    `- 当用户明确要求「更新 / 修改 / 存入角色设定（SOUL / SOUL.md）」时：结合下方已有角色设定，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_soul>...</bot_chat_soul>\` 标签内输出，桌面端会自动持久化并实时刷新 \`SOUL.md\`，标签外用一句话告知用户即可（仅在用户明确要求修改角色设定时使用）。`,
     `- 当用户要求你「记住（个人习惯/通用规范）」时：结合下方已有个人记忆，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_memory>...</bot_chat_memory>\` 标签内输出，桌面端会自动持久化并实时刷新，标签外用一句话告知用户即可。`,
   )
 

@@ -338,6 +338,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               nextMessages = s.messages.map((m) => {
                 if (m.id !== messageId) return m
                 const cleaned = m.text
+                  .replace(/<bot_chat_soul>[\s\S]*?<\/bot_chat_soul>/gi, '\n\n> ✅ 已自动同步更新角色设定（SOUL.md）\n')
                   .replace(/<bot_chat_project_memory>[\s\S]*?<\/bot_chat_project_memory>/gi, '\n\n> ✅ 已自动同步更新「项目共享记忆」\n')
                   .replace(/<bot_chat_memory>[\s\S]*?<\/bot_chat_memory>/gi, '\n\n> ✅ 已自动同步更新个人长期记忆\n')
                   .trim()
@@ -656,16 +657,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async upsertTab(tab) {
     await window.desktopApi.workspace.upsertTab(tab)
     const projId = tab.projectId ?? get().activeProjectId
+    const defId = defaultTabId(tab.botId, projId)
     set((s) => {
       const exists = s.directTabs.some((t) => t.id === tab.id)
-      const hasDefault = s.directTabs.some(
-        (t) => t.botId === tab.botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId,
-      )
+      const hasDefault =
+        tab.id === defId ||
+        s.directTabs.some((t) => t.botId === tab.botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId)
+      const bot = s.people[tab.botId]
       const base = hasDefault
         ? s.directTabs
         : [
             ...s.directTabs,
-            { id: defaultTabId(tab.botId, projId), botId: tab.botId, projectId: projId, title: '主会话', kind: 'chat' as const },
+            {
+              id: defId,
+              botId: tab.botId,
+              projectId: projId,
+              title: '主聊天',
+              kind: 'chat' as const,
+              engine: bot?.engine ?? 'pi',
+              model: bot?.model ?? '',
+              thinkingLevel: bot?.thinkingLevel ?? '',
+            },
           ]
       return {
         directTabs: exists ? base.map((t) => (t.id === tab.id ? tab : t)) : [...base, tab],

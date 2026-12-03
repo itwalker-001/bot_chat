@@ -136,6 +136,7 @@ export interface BotSkillInfo {
 
 export interface BotSkillsResult {
   skillsDir: string
+  remoteSkillsDir?: string
   skills: BotSkillInfo[]
 }
 

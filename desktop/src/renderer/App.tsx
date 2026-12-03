@@ -240,7 +240,7 @@ export default function App() {
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
   const [projectMemoryOpen, setProjectMemoryOpen] = useState(false)
   const [newBotScope, setNewBotScope] = useState<BotScope>('project')
-  const [botSkills, setBotSkills] = useState<{ skillsDir: string; skills: BotSkillInfo[] }>({
+  const [botSkills, setBotSkills] = useState<{ skillsDir: string; remoteSkillsDir?: string; skills: BotSkillInfo[] }>({
     skillsDir: '',
     skills: [],
   })
@@ -600,12 +600,23 @@ export default function App() {
     const inheritedCwd =
       overrides?.cwd ?? (sourceTab?.cwd?.trim() || activeProject?.rootPath?.trim() || people[botId]?.cwd?.trim() || undefined)
     const inheritedBranch = overrides?.branch ?? (sourceTab?.branch?.trim() || undefined)
+    const inheritedEngine = sourceTab?.engine ?? people[botId]?.engine ?? 'pi'
+    const inheritedModel = sourceTab?.model !== undefined ? sourceTab.model : (people[botId]?.model ?? '')
+    const inheritedThinkingLevel =
+      sourceTab?.thinkingLevel !== undefined ? sourceTab.thinkingLevel : (people[botId]?.thinkingLevel ?? '')
     const newTab: DirectTab = {
       id: crypto.randomUUID(),
       botId,
       projectId: effectiveProjectId,
       title: overrides?.title ?? (kind === 'chat' ? 'AI 聊天' : 'CLI'),
       kind,
+      ...(kind === 'chat'
+        ? {
+            engine: inheritedEngine,
+            model: inheritedModel,
+            thinkingLevel: inheritedThinkingLevel,
+          }
+        : {}),
       ...(inheritedCwd ? { cwd: inheritedCwd } : {}),
       ...(inheritedBranch ? { branch: inheritedBranch } : {}),
     }
@@ -836,7 +847,9 @@ export default function App() {
 
     if (conversation.kind === 'direct' && directBotId) {
       const targetBot = people[directBotId]
-      if (!targetBot?.model?.trim()) {
+      const targetTab = tabId ? getBotTabs(directBotId).find((t) => t.id === tabId) : undefined
+      const effectiveModel = targetTab?.model !== undefined ? targetTab.model : targetBot?.model
+      if (!effectiveModel?.trim()) {
         setSendWarning(`请先点击右下角「未选模型」为「${targetBot?.name ?? '当前 Bot'}」选择运行模型后再发送。`)
         return
       }
@@ -947,6 +960,7 @@ export default function App() {
     setNewBotAccessory('none')
     setNewBotEngine('pi')
     setNewBotModel('')
+    setNewBotScope(activeProject?.kind === 'general' ? 'global' : 'project')
   }
 
   function handleDeleteBot() {
@@ -994,6 +1008,9 @@ export default function App() {
     const activeTabStream = Object.entries(activeStreams).find(([, s]) => s.tabId === tab.id)
     const tabSessionKey = activeTabStream?.[0] ?? `${activeHost.id}:${effectiveProjectId}:${tab.id}`
     const isTabStreaming = Boolean(activeTabStream) || tabMessages.some((m) => m.streaming)
+    const tabEngine = tab.engine ?? bot.engine ?? 'pi'
+    const tabModel = tab.model !== undefined ? tab.model : (bot.model ?? '')
+    const tabThinkingLevel = tab.thinkingLevel !== undefined ? tab.thinkingLevel : (bot.thinkingLevel ?? '')
 
     return (
       <div
@@ -1251,13 +1268,13 @@ export default function App() {
                       <Popover.Trigger asChild>
                         <button
                           type="button"
-                          className={`composer-model ${!bot.model?.trim() ? 'is-unset' : ''}`}
-                          title={`${engineNames[bot.engine ?? 'pi'] ?? (bot.engine ?? 'pi')} · 切换适配器与模型`}
+                          className={`composer-model ${!tabModel.trim() ? 'is-unset' : ''}`}
+                          title={`${engineNames[tabEngine] ?? tabEngine} · 切换当前聊天的适配器与模型`}
                           aria-label="选择适配器和模型"
                         >
-                          <EngineIcon engine={bot.engine ?? 'pi'} />
+                          <EngineIcon engine={tabEngine} />
                           <span>
-                            {displayModel(bot.engine ?? 'pi', bot.model, modelsByEngine[bot.engine ?? 'pi'])}
+                            {displayModel(tabEngine, tabModel, modelsByEngine[tabEngine])}
                           </span>
                           <ChevronDown size={14} />
                         </button>
@@ -1266,20 +1283,26 @@ export default function App() {
                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
                           <ModelFields
                             prefix={`composer-${tab.id}`}
-                            engine={bot.engine ?? 'pi'}
-                            model={bot.model ?? ''}
-                            thinkingLevel={bot.thinkingLevel ?? ''}
+                            engine={tabEngine}
+                            model={tabModel}
+                            thinkingLevel={tabThinkingLevel}
                             availableEngines={availableEngines}
-                            dynamicModels={modelsByEngine[bot.engine ?? 'pi']}
+                            dynamicModels={modelsByEngine[tabEngine]}
                             onEngine={(engine) => {
-                              void store.updateBot(botId, { engine, model: '' })
+                              void store.upsertTab({ ...tab, engine, model: '', thinkingLevel: '' })
                               void store.refreshModels(engine)
                             }}
                             onModel={(model) => {
                               setSendWarning('')
-                              void store.updateBot(botId, { model })
+                              void store.upsertTab({ ...tab, engine: tabEngine, model }).then(() => {
+                                if (!bot.model?.trim() && getBotTabs(botId).length <= 1 && model.trim()) {
+                                  void store.updateBot(botId, { engine: tabEngine, model })
+                                }
+                              })
                             }}
-                            onThinkingLevel={(thinkingLevel) => void store.updateBot(botId, { thinkingLevel })}
+                            onThinkingLevel={(thinkingLevel) =>
+                              void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
+                            }
                             onRefreshModels={async (eng) => {
                               await store.refreshAvailableEngines()
                               await store.refreshModels(eng)
@@ -1289,11 +1312,13 @@ export default function App() {
                       </Popover.Portal>
                     </Popover.Root>
                     <ThinkingLevelPicker
-                      engine={bot.engine ?? 'pi'}
-                      model={bot.model}
-                      thinkingLevel={bot.thinkingLevel ?? ''}
-                      dynamicModels={modelsByEngine[bot.engine ?? 'pi']}
-                      onChange={(thinkingLevel) => void store.updateBot(botId, { thinkingLevel })}
+                      engine={tabEngine}
+                      model={tabModel}
+                      thinkingLevel={tabThinkingLevel}
+                      dynamicModels={modelsByEngine[tabEngine]}
+                      onChange={(thinkingLevel) =>
+                        void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
+                      }
                     />
                     {isTabStreaming ? (
                       <button
@@ -1562,15 +1587,18 @@ export default function App() {
                     {conversation.kind === 'group' ? (
                       conversation.subtitle
                     ) : (
-                      <>
-                        {displayModel(
-                          people[conversation.members[1]]?.engine ?? 'pi',
-                          people[conversation.members[1]]?.model,
-                          modelsByEngine[people[conversation.members[1]]?.engine ?? 'pi'],
-                        )}{' '}
-                        · {currentBotTabs.length} 个聊天
-                        {activeHost.status !== 'connected' ? ' · 主机未连接' : ''}
-                      </>
+                      (() => {
+                        const headerTab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
+                        const headerBot = people[conversation.members[1]]
+                        const headerEngine = headerTab?.engine ?? headerBot?.engine ?? 'pi'
+                        const headerModel = headerTab?.model !== undefined ? headerTab.model : headerBot?.model
+                        return (
+                          <>
+                            {displayModel(headerEngine, headerModel, modelsByEngine[headerEngine])} · {currentBotTabs.length} 个聊天
+                            {activeHost.status !== 'connected' ? ' · 主机未连接' : ''}
+                          </>
+                        )
+                      })()
                     )}
                   </span>
                 </div>
@@ -2567,16 +2595,14 @@ export default function App() {
 
                 <div className="skills-path-bar">
                   <code title={botSkills.skillsDir}>{botSkills.skillsDir || '正在读取路径…'}</code>
-                  {activeHost.kind === 'local' && (
-                    <button
-                      type="button"
-                      className="button-secondary skills-refresh-btn"
-                      onClick={() => void window.desktopApi.workspace.openBotSkillsDir(activeBotId)}
-                    >
-                      <FolderOpen size={13} />
-                      打开目录
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="button-secondary skills-refresh-btn"
+                    onClick={() => void window.desktopApi.workspace.openBotSkillsDir(activeBotId)}
+                  >
+                    <FolderOpen size={13} />
+                    打开目录
+                  </button>
                   <button
                     type="button"
                     className="button-secondary skills-refresh-btn"
@@ -2587,6 +2613,11 @@ export default function App() {
                     刷新
                   </button>
                 </div>
+                {botSkills.remoteSkillsDir && (
+                  <div className="skills-path-bar">
+                    <code title={botSkills.remoteSkillsDir}>远端同步：{botSkills.remoteSkillsDir}</code>
+                  </div>
+                )}
 
                 <div className="skills-list">
                   {botSkills.skills.length > 0 ? (
@@ -3689,6 +3720,7 @@ export default function App() {
                   className="button-secondary"
                   onClick={() => {
                     setDirectOpen(false)
+                    setNewBotScope(activeProject?.kind === 'general' ? 'global' : 'project')
                     setBotOpen(true)
                   }}
                 >

@@ -1,3 +1,4 @@
+import path from 'path'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc'
 import type {
@@ -339,20 +340,84 @@ export function registerIpcHandlers(services: MainServices): void {
     },
   )
 
+  const resolveBotRemoteHosts = async (storageHost: HostConfig, botId: string): Promise<HostConfig[]> => {
+    const found = new Map<string, HostConfig>()
+    if (storageHost.kind === 'remote') {
+      found.set(storageHost.id, storageHost)
+    }
+    try {
+      const snapshot = await hostStore.loadSnapshot(storageHost)
+      const activeProject = snapshot.projects.find((p) => p.id === snapshot.activeProjectId)
+      const candidateProjects = snapshot.projects.filter(
+        (p) => p.botIds.includes(botId) || (activeProject && p.id === activeProject.id),
+      )
+      for (const proj of candidateProjects) {
+        if (!proj.hostId) continue
+        const h = hostsRegistry.getHost(proj.hostId)
+        if (h && h.kind === 'remote') {
+          found.set(h.id, h)
+        }
+      }
+    } catch {
+      // Non-fatal: fall back to storageHost only
+    }
+    return Array.from(found.values())
+  }
+
+  const pullRemoteBotSkills = async (remoteHosts: HostConfig[], botId: string, localSkillsDir: string): Promise<string | undefined> => {
+    let remoteSkillsDirLabel: string | undefined
+    for (const remoteHost of remoteHosts) {
+      if (!remoteSkillsDirLabel) {
+        remoteSkillsDirLabel = `~/.bot_chat_remote/bots/${botId}/skills`
+      }
+      try {
+        if (!sshPool.isConnected(remoteHost.id)) {
+          await sshPool.connect(remoteHost.id)
+        }
+        const remoteHome = await sshPool.resolveRemoteHome(remoteHost.id)
+        const remoteSkillsDir = path.posix.join(remoteHome, '.bot_chat_remote', 'bots', botId, 'skills')
+        remoteSkillsDirLabel = remoteSkillsDir
+        await sshPool.pullDirectory(remoteHost.id, remoteSkillsDir, localSkillsDir)
+      } catch {
+        // Non-fatal: keep showing local durable copy when SSH host is offline
+      }
+    }
+    return remoteSkillsDirLabel
+  }
+
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, async (_ev, botId: string) => {
     const host = hostsRegistry.getActiveHost()
     const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
+    const remoteHosts = await resolveBotRemoteHosts(host, botId)
+    const remoteSkillsDir = await pullRemoteBotSkills(remoteHosts, botId, skillsDir)
     const skills = fileStore.listBotSkills(host.id, botId)
-    return { skillsDir, skills }
+    return { skillsDir, remoteSkillsDir, skills }
   })
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_REMOVE_SKILL, async (_ev, botId: string, skillPath: string) => {
     const host = hostsRegistry.getActiveHost()
-    fileStore.removeBotSkill(host.id, botId, skillPath)
+    const relTarget = fileStore.removeBotSkill(host.id, botId, skillPath)
+    const remoteHosts = await resolveBotRemoteHosts(host, botId)
+    let remoteSkillsDirLabel: string | undefined
+    for (const remoteHost of remoteHosts) {
+      remoteSkillsDirLabel = remoteSkillsDirLabel ?? `~/.bot_chat_remote/bots/${botId}/skills`
+      try {
+        if (!sshPool.isConnected(remoteHost.id)) {
+          await sshPool.connect(remoteHost.id)
+        }
+        const remoteHome = await sshPool.resolveRemoteHome(remoteHost.id)
+        const remoteSkillsDir = path.posix.join(remoteHome, '.bot_chat_remote', 'bots', botId, 'skills')
+        remoteSkillsDirLabel = remoteSkillsDir
+        await sshPool.removeRemoteSubpath(remoteHost.id, remoteSkillsDir, relTarget)
+      } catch {
+        // Non-fatal if remote host is unreachable
+      }
+      await adapterRegistry.disposeBot(remoteHost.id, botId)
+    }
     await adapterRegistry.disposeBot(host.id, botId)
     const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
     const skills = fileStore.listBotSkills(host.id, botId)
-    return { skillsDir, skills }
+    return { skillsDir, remoteSkillsDir: remoteSkillsDirLabel, skills }
   })
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_SKILLS_DIR, async (_ev, botId: string) => {

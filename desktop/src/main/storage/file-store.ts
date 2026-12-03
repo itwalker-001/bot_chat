@@ -193,6 +193,23 @@ function targetsMemoryFile(toolName, input) {
   return false;
 }
 
+function targetsSoulFile(toolName, input) {
+  if (!input || typeof input !== 'object') return false;
+  if (toolName === 'write' || toolName === 'edit') {
+    const p = String(input.path || input.file_path || '').trim().replaceAll('\\', '/').toLowerCase();
+    return p === 'soul.md' || p.endsWith('/soul.md');
+  }
+  if (toolName === 'bash') {
+    const cmd = String(input.command || '').replaceAll('\\', '/');
+    const re = new RegExp(
+      '(?:>|>>|\\btee\\b|\\bcp\\b|\\bmv\\b|\\btouch\\b|writeFile)[^\\n]*?(?:^|[\\s"\'/])SOUL\\.md(?:$|[\\s"\';&|])',
+      'i',
+    );
+    return re.test(cmd);
+  }
+  return false;
+}
+
 export default function (pi) {
   const policy = parsePolicy();
   const allowSet = new Set(policy.allowTools);
@@ -205,6 +222,12 @@ export default function (pi) {
       return {
         block: true,
         reason: '禁止在项目目录直接写入 MEMORY.md。请将合并整理后的完整 Markdown 内容包裹在 <bot_chat_project_memory>...</bot_chat_project_memory>（项目共享记忆）或 <bot_chat_memory>...</bot_chat_memory>（个人长期记忆）标签内输出，由桌面端自动托管保存。',
+      };
+    }
+    if (targetsSoulFile(toolName, event.input)) {
+      return {
+        block: true,
+        reason: '禁止在项目目录直接写入 SOUL.md。请将合并整理后的完整 Markdown 内容包裹在 <bot_chat_soul>...</bot_chat_soul> 标签内输出，由桌面端自动托管保存。',
       };
     }
     if (botSkillsDir && targetsGlobalSkills(toolName, event.input)) {
@@ -247,7 +270,7 @@ export default function (pi) {
     return extPath
   }
 
-  removeBotSkill(hostId: string, botId: string, skillPath: string): void {
+  removeBotSkill(hostId: string, botId: string, skillPath: string): string {
     const skillsDir = path.resolve(this.getBotSkillsDir(hostId, botId))
     const resolved = path.resolve(skillPath)
     if (!resolved.startsWith(skillsDir + path.sep)) {
@@ -261,9 +284,11 @@ export default function (pi) {
     if (target === skillsDir) {
       throw new Error('不能删除 skills 根目录')
     }
+    const relTarget = path.relative(skillsDir, target).split(path.sep).join('/')
     if (fs.existsSync(target)) {
       fs.rmSync(target, { recursive: true, force: true })
     }
+    return relTarget
   }
 
   listBotSkills(hostId: string, botId: string): Array<{ name: string; description: string; path: string }> {

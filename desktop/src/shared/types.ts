@@ -104,6 +104,9 @@ export interface DirectTab {
   projectId?: string
   title: string
   kind: DirectTabKind
+  engine?: EngineId
+  model?: string
+  thinkingLevel?: ThinkingLevel
   cwd?: string
   branch?: string
   externalSessionId?: string
