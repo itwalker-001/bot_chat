@@ -100,6 +100,20 @@ function targetsGlobalSkills(toolName, input) {
   return /(?:~|\/home\/[^/\s]+|\/Users\/[^/\s]+|%USERPROFILE%|\$HOME)?[\\/]\.(?:pi[\\/]agent|claude|codex)[\\/]skills(?:[\\/]|$|\s|['"])/i.test(text);
 }
 
+function targetsMemoryFile(toolName, input) {
+  if (!input || typeof input !== 'object') return false;
+  if (toolName === 'write' || toolName === 'edit') {
+    const p = String(input.path || input.file_path || '').trim();
+    return /(?:^|[\\/])MEMORY\.md$/i.test(p);
+  }
+  if (toolName === 'bash') {
+    const cmd = String(input.command || '');
+    // Block shell redirection / tee / cp / mv / write commands targeting MEMORY.md
+    return /(?:>|>>|\btee\b|\bcp\b|\bmv\b|\btouch\b|writeFile)[^\n]*?(?:^|[\s"'/\\])MEMORY\.md(?:$|[\s"';&|])/i.test(cmd);
+  }
+  return false;
+}
+
 export default function (pi) {
   const policy = parsePolicy();
   const allowSet = new Set(policy.allowTools);
@@ -108,6 +122,12 @@ export default function (pi) {
 
   pi.on('tool_call', async (event, ctx) => {
     const toolName = String(event.toolName || '');
+    if (targetsMemoryFile(toolName, event.input)) {
+      return {
+        block: true,
+        reason: '禁止在项目目录直接写入 MEMORY.md。请将合并整理后的完整 Markdown 内容包裹在 <bot_chat_project_memory>...</bot_chat_project_memory>（项目共享记忆）或 <bot_chat_memory>...</bot_chat_memory>（个人长期记忆）标签内输出，由桌面端自动托管保存。',
+      };
+    }
     if (botSkillsDir && targetsGlobalSkills(toolName, event.input)) {
       return {
         block: true,

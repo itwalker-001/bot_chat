@@ -4,7 +4,7 @@ import os from 'os'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
-import { BaseAgentAdapter, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 const EFFORT_ORDER: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh']
@@ -114,11 +114,13 @@ export class AgyAdapter extends BaseAgentAdapter {
         return { available: false, reason: '远程主机未连接' }
       }
       try {
-        const res = await this.sshPool.execCommand(host.id, 'agy --help | head -n 1', 8000)
-        if (res.code === 0) {
-          return { available: true, version: 'agy (remote)' }
+        const pathPrefix = await this.buildRemotePathPrefix(host.id)
+        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}command -v agy`)}`, 8000)
+        const binPath = res.stdout.trim().split('\n').pop()?.trim() || ''
+        if (res.code !== 0 || !binPath) {
+          return { available: false, reason: res.stderr.trim() || '远端未找到 agy CLI' }
         }
-        return { available: false, reason: res.stderr.trim() || '远端未找到 agy CLI' }
+        return { available: true, binaryPath: binPath, version: 'agy (remote)' }
       } catch (err) {
         return { available: false, reason: err instanceof Error ? err.message : String(err) }
       }
@@ -140,7 +142,8 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (host.kind === 'remote') {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
       try {
-        const res = await this.sshPool.execCommand(host.id, 'agy models', 12_000)
+        const pathPrefix = await this.buildRemotePathPrefix(host.id)
+        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}agy models`)}`, 12_000)
         if (res.code !== 0) return []
         const models = parseAgyModelsOutput(res.stdout)
         if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })

@@ -22,6 +22,7 @@ import type {
 export interface StorageInfo {
   dataDir: string
   defaultDataDir: string
+  appVersion: string
 }
 
 export interface UpsertHostInput {

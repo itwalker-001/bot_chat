@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { IPC_CHANNELS } from '../../shared/ipc'
 import type {
   CreateBotInput,
@@ -61,6 +61,7 @@ export function registerIpcHandlers(services: MainServices): void {
   ipcMain.handle(IPC_CHANNELS.STORAGE_GET_INFO, () => ({
     dataDir: bootstrap.getDataDir(),
     defaultDataDir: bootstrap.getDefaultDataDir(),
+    appVersion: app.getVersion(),
   }))
 
   ipcMain.handle(IPC_CHANNELS.STORAGE_PICK_DIR, async () => {
@@ -346,7 +347,14 @@ export function registerIpcHandlers(services: MainServices): void {
 
   // Projects & Cross-Project Bot Pool
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, async (_ev, input: CreateProjectInput) => {
-    return hostStore.createProject(hostsRegistry.getActiveHost(), input)
+    const host = hostsRegistry.getActiveHost()
+    const result = await hostStore.createProject(host, input)
+    const snapshot = await hostStore.loadSnapshot(host)
+    fileStore.watchHostProjects(
+      host.id,
+      snapshot.projects.map((p) => p.id),
+    )
+    return result
   })
 
   ipcMain.handle(
@@ -429,27 +437,21 @@ export function registerIpcHandlers(services: MainServices): void {
     },
   )
 
-  // 4. Adapter health, models.json discovery & abort
+  // 4. Adapter health, models.json discovery & abort (strictly scoped to active project's bound host)
   ipcMain.handle(IPC_CHANNELS.CHAT_CHECK_HEALTH, async (_ev, engine: EngineId) => {
     const adapter = adapterRegistry.get(engine)
     if (!adapter) {
       return { available: false, reason: `适配器「${engine}」尚未启用` }
     }
     const execHost = await resolveProjectExecHost()
-    const targetHost =
-      execHost.kind === 'remote' && sshPool.isConnected(execHost.id) ? execHost : hostsRegistry.getLocalHost()
-    return adapter.checkHealth(targetHost)
+    return adapter.checkHealth(execHost)
   })
 
   ipcMain.handle(IPC_CHANNELS.CHAT_LIST_MODELS, async (_ev, engine: EngineId) => {
     const adapter = adapterRegistry.get(engine)
     if (!adapter) return []
     const execHost = await resolveProjectExecHost()
-    if (execHost.kind === 'remote' && sshPool.isConnected(execHost.id)) {
-      const remoteModels = await adapter.listModels(execHost)
-      if (remoteModels.length > 0) return remoteModels
-    }
-    return adapter.listModels(hostsRegistry.getLocalHost())
+    return adapter.listModels(execHost)
   })
 
   ipcMain.handle(IPC_CHANNELS.CHAT_ABORT, async (_ev, sessionKey: string) => {

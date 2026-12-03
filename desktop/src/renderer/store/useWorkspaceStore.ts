@@ -36,6 +36,7 @@ interface WorkspaceState {
   ready: boolean
   dataDir: string
   defaultDataDir: string
+  appVersion: string
   proxy: ProxyConfig
   hosts: HostConfig[]
   activeHostId: string
@@ -108,6 +109,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   ready: false,
   dataDir: '',
   defaultDataDir: '',
+  appVersion: '',
   proxy: { ...DEFAULT_PROXY_CONFIG },
   hosts: [],
   activeHostId: 'local',
@@ -185,6 +187,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       dataDir: storageInfo.dataDir,
       defaultDataDir: storageInfo.defaultDataDir,
+      appVersion: storageInfo.appVersion,
       proxy: proxyConfig,
       hosts: hostList.hosts,
       activeHostId: 'local',
@@ -326,17 +329,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               break
             case 'turn_end':
               delete nextStreams[sessionKey]
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId
-                  ? {
-                      ...m,
-                      streaming: false,
-                      text:
-                        m.text.trim() ||
-                        '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
-                    }
-                  : m,
-              )
+              nextMessages = s.messages.map((m) => {
+                if (m.id !== messageId) return m
+                const cleaned = m.text
+                  .replace(/<bot_chat_project_memory>[\s\S]*?<\/bot_chat_project_memory>/gi, '\n\n> ✅ 已自动同步更新「项目共享记忆」\n')
+                  .replace(/<bot_chat_memory>[\s\S]*?<\/bot_chat_memory>/gi, '\n\n> ✅ 已自动同步更新个人长期记忆\n')
+                  .trim()
+                return {
+                  ...m,
+                  streaming: false,
+                  text: cleaned || '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
+                }
+              })
               break
             default:
               break
@@ -418,8 +422,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async switchProject(projectId) {
     const s = get()
+    const prev = s.projects.find((p) => p.id === s.activeProjectId)
     const target = s.projects.find((p) => p.id === projectId)
     if (!target) return
+    const hostChanged = (prev?.hostId ?? 'local') !== (target.hostId ?? 'local')
     const firstGroup = s.conversations.find(
       (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === projectId,
     )
@@ -432,6 +438,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeProjectId: projectId,
       selectedConversationId: nextSelected,
       activeBotId: firstBotId || s.activeBotId,
+      ...(hostChanged ? { availableEngines: [], modelsByEngine: {} } : {}),
     })
     await window.desktopApi.workspace.setActiveProject(projectId)
     void get()
@@ -452,14 +459,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       conversations: group ? [group, ...s.conversations] : s.conversations,
       selectedConversationId: group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : ''),
       activeBotId: project.botIds[0] ?? assistantBot?.id ?? s.activeBotId,
+      availableEngines: [],
+      modelsByEngine: {},
     }))
+    void get()
+      .refreshAvailableEngines()
+      .then((available) => {
+        for (const eng of available) {
+          void get().refreshModels(eng)
+        }
+      })
   },
 
   async updateProject(projectId, patch) {
+    const prevHostId = get().projects.find((p) => p.id === projectId)?.hostId ?? 'local'
     const updated = await window.desktopApi.workspace.updateProject(projectId, patch)
+    const hostChanged = prevHostId !== (updated.hostId ?? 'local')
     set((s) => ({
       projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+      ...(hostChanged && s.activeProjectId === projectId ? { availableEngines: [], modelsByEngine: {} } : {}),
     }))
+    if (hostChanged && get().activeProjectId === projectId) {
+      void get()
+        .refreshAvailableEngines()
+        .then((available) => {
+          for (const eng of available) {
+            void get().refreshModels(eng)
+          }
+        })
+    }
   },
 
   async deleteProject(projectId) {

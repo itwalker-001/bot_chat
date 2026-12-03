@@ -6,7 +6,7 @@ import { promisify } from 'util'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
-import { BaseAgentAdapter, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 const execFileAsync = promisify(execFile)
@@ -111,12 +111,13 @@ export class PiAdapter extends BaseAgentAdapter {
         return { available: false, reason: '远程 SSH 主机未连接' }
       }
       try {
-        const res = await this.sshPool.execCommand(host.id, `bash -lc 'which pi && pi --version'`, 6000)
-        if (res.code !== 0) {
+        const pathPrefix = await this.buildRemotePathPrefix(host.id)
+        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}command -v pi`)}`, 8000)
+        const binPath = res.stdout.trim().split('\n').pop()?.trim() || ''
+        if (res.code !== 0 || !binPath) {
           return { available: false, reason: res.stderr.trim() || '远端主机未安装 pi' }
         }
-        const lines = res.stdout.trim().split('\n')
-        return { available: true, binaryPath: lines[0], version: lines[1] ?? lines[0] }
+        return { available: true, binaryPath: binPath, version: 'pi (remote)' }
       } catch (err) {
         return { available: false, reason: err instanceof Error ? err.message : String(err) }
       }
@@ -182,6 +183,32 @@ export class PiAdapter extends BaseAgentAdapter {
     }
 
     if (input.host.kind === 'remote') {
+      if (this.sshPool) {
+        try {
+          const remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
+          const remoteRoot = path.posix.join(remoteHome, '.bot_chat_remote')
+
+          if (input.skillsDir) {
+            fs.mkdirSync(input.skillsDir, { recursive: true })
+            const remoteSkillsDir = path.posix.join(remoteRoot, 'bots', input.botId, 'skills')
+            await this.sshPool.syncDirectory(input.host.id, input.skillsDir, remoteSkillsDir)
+            args.push('--no-skills', '--skill', remoteSkillsDir)
+            env.BOT_CHAT_SKILLS_DIR = remoteSkillsDir
+          }
+
+          if (input.guardExtensionPath && fs.existsSync(input.guardExtensionPath)) {
+            const remoteGuardPath = path.posix.join(remoteRoot, 'runtime', 'bot-chat-guard.mjs')
+            await this.sshPool.uploadFile(
+              input.host.id,
+              remoteGuardPath,
+              fs.readFileSync(input.guardExtensionPath),
+            )
+            args.push('--extension', remoteGuardPath)
+          }
+        } catch {
+          // Non-fatal: continue starting remote Pi even if SFTP sync fails
+        }
+      }
       if (input.externalSessionId) {
         args.push('--session', input.externalSessionId)
       }
@@ -257,6 +284,15 @@ export class PiAdapter extends BaseAgentAdapter {
   }
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, _runId: string): Promise<void> {
+    if (input.host.kind === 'remote' && this.sshPool && input.skillsDir) {
+      try {
+        const remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
+        const remoteSkillsDir = path.posix.join(remoteHome, '.bot_chat_remote', 'bots', input.botId, 'skills')
+        await this.sshPool.syncDirectory(input.host.id, input.skillsDir, remoteSkillsDir)
+      } catch {
+        // Non-fatal: continue sending prompt
+      }
+    }
     const payload: Record<string, unknown> = {
       type: 'prompt',
       message: input.promptText || '请查看附件内容。',

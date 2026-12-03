@@ -11,6 +11,8 @@ export class SshProcessTransport implements ProcessTransport {
   private readonly stderrHandlers = new Set<(chunk: string) => void>()
   private readonly exitHandlers = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>()
   private stdoutBuffer = ''
+  private stderrTail = ''
+  private exitCode: number | null = null
   private alive = true
 
   constructor(stream: ClientChannel) {
@@ -34,6 +36,7 @@ export class SshProcessTransport implements ProcessTransport {
     })
 
     this.stream.stderr.on('data', (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-600)
       for (const handler of this.stderrHandlers) {
         handler(chunk)
       }
@@ -41,6 +44,7 @@ export class SshProcessTransport implements ProcessTransport {
 
     this.stream.on('close', (code: number | null) => {
       this.alive = false
+      this.exitCode = code ?? 0
       if (this.stdoutBuffer.trim().length > 0) {
         const trailing = this.stdoutBuffer.trim()
         this.stdoutBuffer = ''
@@ -66,7 +70,12 @@ export class SshProcessTransport implements ProcessTransport {
 
   writeLine(line: string): void {
     if (!this.alive || this.stream.destroyed) {
-      throw new Error('SSH transport is not writable')
+      const detail = this.stderrTail.trim()
+      throw new Error(
+        detail
+          ? `远端 SSH 进程已提前退出 (code=${this.exitCode ?? '?'}): ${detail}`
+          : `远端 SSH 进程不可写或已提前退出 (code=${this.exitCode ?? '?'})`,
+      )
     }
     this.stream.write(`${line}\n`, 'utf-8')
   }

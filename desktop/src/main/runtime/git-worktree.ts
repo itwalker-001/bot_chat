@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import type { HostConfig } from '../../shared/types'
-import { expandTilde } from './path-resolver'
+import { expandTilde, resolveLoginShellPath } from './path-resolver'
 import type { SshPool } from './ssh-pool'
 
 export interface GitWorktreeEntry {
@@ -36,7 +36,17 @@ function sanitizeBranchDir(branch: string): string {
 
 function execLocalGit(args: string[], cwd: string, timeoutMs = 15_000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        env: { ...process.env, PATH: resolveLoginShellPath() },
+      },
+      (err, stdout, stderr) => {
       if (err) {
         const code = typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1
         resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? err.message) })

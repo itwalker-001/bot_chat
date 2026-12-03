@@ -33,12 +33,13 @@ export function resolveLoginShellPath(): string {
   if (process.platform !== 'win32') {
     const shell = process.env.SHELL || '/bin/bash'
     try {
-      const out = execFileSync(shell, ['-lc', 'printf %s "$PATH"'], {
+      const out = execFileSync(shell, ['-lic', 'printf "__BOTCHAT_PATH__%s__END__" "$PATH"'], {
         encoding: 'utf-8',
         timeout: 3000,
         stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim()
-      if (out) shellPath = out
+      })
+      const match = out.match(/__BOTCHAT_PATH__(.+?)__END__/)
+      if (match?.[1]?.trim()) shellPath = match[1].trim()
     } catch {
       // Keep fallback PATH
     }
@@ -54,7 +55,7 @@ export function resolveLoginShellPath(): string {
 
 export function resolveExecutable(binaryName: string): string | null {
   const fullPath = resolveLoginShellPath()
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']
   for (const dir of fullPath.split(path.delimiter)) {
     for (const ext of exts) {
       const candidate = path.join(dir, `${binaryName}${ext}`)
@@ -98,12 +99,19 @@ export function unwrapWindowsCmdShim(
   }
   try {
     const content = fs.readFileSync(command, 'utf-8')
-    const match = content.match(/"%(?:dp0|~dp0)%(?:\\|\/)([^"]+\.(?:m?js|cjs))"/i)
-    if (match?.[1]) {
-      const scriptPath = path.resolve(path.dirname(command), match[1])
+    const jsMatch = content.match(/"%(?:dp0|~dp0)%(?:\\|\/)([^"]+\.(?:m?js|cjs))"/i)
+    if (jsMatch?.[1]) {
+      const scriptPath = path.resolve(path.dirname(command), jsMatch[1])
       if (fs.existsSync(scriptPath)) {
         const nodeBin = resolveExecutable('node') || 'node'
         return { command: nodeBin, args: [scriptPath, ...args], shell: false }
+      }
+    }
+    const exeMatch = content.match(/"%(?:dp0|~dp0)%(?:\\|\/)([^"]+\.exe)"/i)
+    if (exeMatch?.[1]) {
+      const exePath = path.resolve(path.dirname(command), exeMatch[1])
+      if (fs.existsSync(exePath)) {
+        return { command: exePath, args, shell: false }
       }
     }
   } catch {

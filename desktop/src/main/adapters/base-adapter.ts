@@ -5,7 +5,7 @@ import type { SshPool } from '../runtime/ssh-pool'
 import { SshProcessTransport } from './ssh-transport'
 import { LocalProcessTransport, type ProcessTransport, type SpawnSpec } from './transport'
 
-function shellQuote(arg: string): string {
+export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
@@ -81,14 +81,27 @@ export abstract class BaseAgentAdapter {
     this.sweepTimer.unref()
   }
 
+  protected async buildRemotePathPrefix(hostId: string): Promise<string> {
+    if (!this.sshPool) return ''
+    const remotePath = await this.sshPool.resolveRemotePath(hostId)
+    return remotePath ? `export PATH=${shellQuote(remotePath)}; ` : ''
+  }
+
   protected async createTransport(spec: SpawnSpec, host: HostConfig): Promise<ProcessTransport> {
     if (host.kind === 'remote') {
       if (!this.sshPool) {
         throw new Error('SSH 连接池未初始化')
       }
+      const pathPrefix = await this.buildRemotePathPrefix(host.id)
+      const envPrefix = spec.env
+        ? Object.entries(spec.env)
+            .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && v !== undefined)
+            .map(([k, v]) => `export ${k}=${shellQuote(v)}; `)
+            .join('')
+        : ''
       const cwdExpr = spec.cwd && spec.cwd !== '~' ? `cd ${shellQuote(spec.cwd)} 2>/dev/null || cd ~` : 'cd ~'
       const cmdLine = [spec.command, ...spec.args].map(shellQuote).join(' ')
-      const remoteCmd = `bash -lc ${shellQuote(`${cwdExpr} && exec ${cmdLine}`)}`
+      const remoteCmd = `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cwdExpr} && exec ${cmdLine}`)}`
       const stream = await this.sshPool.execStream(host.id, remoteCmd)
       return new SshProcessTransport(stream)
     }

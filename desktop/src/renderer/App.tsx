@@ -132,6 +132,7 @@ export default function App() {
     ready,
     dataDir,
     defaultDataDir,
+    appVersion,
     proxy,
     hosts,
     activeHostId,
@@ -1222,7 +1223,10 @@ export default function App() {
                               void store.updateBot(botId, { model })
                             }}
                             onThinkingLevel={(thinkingLevel) => void store.updateBot(botId, { thinkingLevel })}
-                            onRefreshModels={(eng) => store.refreshModels(eng)}
+                            onRefreshModels={async (eng) => {
+                              await store.refreshAvailableEngines()
+                              await store.refreshModels(eng)
+                            }}
                           />
                         </Popover.Content>
                       </Popover.Portal>
@@ -1320,8 +1324,8 @@ export default function App() {
           </button>
           <button
             className="rail-button"
-            title="主机、身份与存储设置"
-            aria-label="主机、身份与存储设置"
+            title={appVersion ? `应用设置 · v${appVersion}` : '应用设置'}
+            aria-label="应用设置"
             onClick={() => {
               setProfileTab('identity')
               setDataDirDraft(dataDir)
@@ -2848,7 +2852,10 @@ export default function App() {
             <Dialog.Content className="dialog host-dialog">
               <div className="dialog-head">
                 <div>
-                  <Dialog.Title className="dialog-title-inline">应用设置</Dialog.Title>
+                  <Dialog.Title className="dialog-title-inline">
+                    应用设置
+                    {appVersion && <span className="app-version-pill">v{appVersion}</span>}
+                  </Dialog.Title>
                   <Dialog.Description>
                     管理个人资料、本地数据存储、网络代理，以及用于挂载远程开发环境与源码的 SSH 主机。
                   </Dialog.Description>

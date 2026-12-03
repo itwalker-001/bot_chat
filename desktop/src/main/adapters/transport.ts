@@ -28,6 +28,8 @@ export class LocalProcessTransport implements ProcessTransport {
   private readonly stderrHandlers = new Set<(chunk: string) => void>()
   private readonly exitHandlers = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>()
   private stdoutBuffer = ''
+  private stderrTail = ''
+  private exitCode: number | null = null
   private alive = true
 
   constructor(spec: SpawnSpec) {
@@ -63,6 +65,7 @@ export class LocalProcessTransport implements ProcessTransport {
     })
 
     this.child.stderr.on('data', (chunk: string) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-600)
       for (const handler of this.stderrHandlers) {
         handler(chunk)
       }
@@ -70,6 +73,7 @@ export class LocalProcessTransport implements ProcessTransport {
 
     this.child.on('exit', (code, signal) => {
       this.alive = false
+      this.exitCode = code
       if (this.stdoutBuffer.trim().length > 0) {
         const trailing = this.stdoutBuffer.trim()
         this.stdoutBuffer = ''
@@ -95,7 +99,12 @@ export class LocalProcessTransport implements ProcessTransport {
 
   writeLine(line: string): void {
     if (!this.alive || this.child.stdin.destroyed) {
-      throw new Error('Process transport is not writable')
+      const detail = this.stderrTail.trim()
+      throw new Error(
+        detail
+          ? `本地进程已提前退出 (code=${this.exitCode ?? '?'}): ${detail}`
+          : `本地进程不可写或已提前退出 (code=${this.exitCode ?? '?'})`,
+      )
     }
     this.child.stdin.write(`${line}\n`, 'utf-8')
   }

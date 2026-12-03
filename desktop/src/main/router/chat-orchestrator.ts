@@ -83,6 +83,8 @@ export class ChatOrchestrator {
   private readonly fileStore: BotFileStore
   private readonly registry: AdapterRegistry
   private readonly emitScoped: (ev: ScopedAgentEvent) => void
+  private readonly onProjectMemorySynced?: (ev: { hostId: string; projectId: string; content: string }) => void
+  private readonly onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
   private readonly resolveHost: (hostId?: string) => HostConfig
   private readonly ensureHostConnected?: (hostId: string) => Promise<void>
   private readonly activeRuns = new Map<string, ActiveRunTracker>()
@@ -93,6 +95,8 @@ export class ChatOrchestrator {
     fileStore: BotFileStore
     registry: AdapterRegistry
     emitScoped: (ev: ScopedAgentEvent) => void
+    onProjectMemorySynced?: (ev: { hostId: string; projectId: string; content: string }) => void
+    onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
     resolveHost: (hostId?: string) => HostConfig
     ensureHostConnected?: (hostId: string) => Promise<void>
   }) {
@@ -100,6 +104,8 @@ export class ChatOrchestrator {
     this.fileStore = deps.fileStore
     this.registry = deps.registry
     this.emitScoped = deps.emitScoped
+    this.onProjectMemorySynced = deps.onProjectMemorySynced
+    this.onBotDocSynced = deps.onBotDocSynced
     this.resolveHost = deps.resolveHost
     this.ensureHostConnected = deps.ensureHostConnected
   }
@@ -138,9 +144,10 @@ export class ChatOrchestrator {
     const botDir = this.fileStore.getBotDir(storageHost.id, botId)
     const sessionDir = path.join(botDir, 'sessions')
     const isLocalExec = execHost.kind === 'local'
-    const skillsDir = isLocalExec ? this.fileStore.getBotSkillsDir(storageHost.id, botId) : undefined
-    const installedSkills = isLocalExec ? this.fileStore.listBotSkills(storageHost.id, botId) : undefined
-    const guardExtensionPath = isLocalExec ? this.fileStore.ensurePiGuardExtension() : undefined
+    const skillsDir = this.fileStore.getBotSkillsDir(storageHost.id, botId)
+    const promptSkillsDir = isLocalExec ? skillsDir : `~/.bot_chat_remote/bots/${botId}/skills`
+    const installedSkills = this.fileStore.listBotSkills(storageHost.id, botId)
+    const guardExtensionPath = this.fileStore.ensurePiGuardExtension()
     const memoryFilePath = isLocalExec ? path.join(botDir, 'MEMORY.md') : undefined
     const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
     const projectMemory = project?.kind === 'project' ? this.fileStore.readProjectMemory(storageHost.id, project.id) : undefined
@@ -152,6 +159,7 @@ export class ChatOrchestrator {
     this.launchTurn({
       storageHost,
       execHost,
+      projectId: project?.kind === 'project' ? project.id : undefined,
       conversationId,
       tabId,
       botId,
@@ -173,7 +181,7 @@ export class ChatOrchestrator {
         memory,
         memoryFilePath,
         soulFilePath,
-        skillsDir,
+        skillsDir: promptSkillsDir,
         installedSkills,
       }),
       promptText: appendAttachmentHint(userText, attachments, engineId),
@@ -229,9 +237,10 @@ export class ChatOrchestrator {
       const memory = this.fileStore.readDoc(storageHost.id, route.botId, 'memory')
       const botDir = this.fileStore.getBotDir(storageHost.id, route.botId)
       const sessionDir = path.join(botDir, 'sessions')
-      const skillsDir = isLocalExec ? this.fileStore.getBotSkillsDir(storageHost.id, route.botId) : undefined
-      const installedSkills = isLocalExec ? this.fileStore.listBotSkills(storageHost.id, route.botId) : undefined
-      const guardExtensionPath = isLocalExec ? this.fileStore.ensurePiGuardExtension() : undefined
+      const skillsDir = this.fileStore.getBotSkillsDir(storageHost.id, route.botId)
+      const promptSkillsDir = isLocalExec ? skillsDir : `~/.bot_chat_remote/bots/${route.botId}/skills`
+      const installedSkills = this.fileStore.listBotSkills(storageHost.id, route.botId)
+      const guardExtensionPath = this.fileStore.ensurePiGuardExtension()
       const memoryFilePath = isLocalExec ? path.join(botDir, 'MEMORY.md') : undefined
       const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
       const groupArtifactsDir = isLocalExec ? this.fileStore.getGroupArtifactsDir(storageHost.id, groupId) : undefined
@@ -265,6 +274,7 @@ export class ChatOrchestrator {
       this.launchTurn({
         storageHost,
         execHost,
+        projectId: project?.kind === 'project' ? project.id : undefined,
         conversationId: groupId,
         botId: route.botId,
         engineId,
@@ -287,7 +297,7 @@ export class ChatOrchestrator {
           memory,
           memoryFilePath,
           soulFilePath,
-          skillsDir,
+          skillsDir: promptSkillsDir,
           installedSkills,
         }),
         promptText: appendAttachmentHint(
@@ -311,6 +321,7 @@ export class ChatOrchestrator {
   private launchTurn(params: {
     storageHost: HostConfig
     execHost: HostConfig
+    projectId?: string
     conversationId: string
     tabId?: string
     botId: string
@@ -332,6 +343,7 @@ export class ChatOrchestrator {
     const {
       storageHost,
       execHost,
+      projectId,
       conversationId,
       tabId,
       botId,
@@ -424,16 +436,36 @@ export class ChatOrchestrator {
           }
           break
         }
-        case 'turn_end':
+        case 'turn_end': {
+          let finalText = tracker.text
+          const projMemMatch = finalText.match(/<bot_chat_project_memory>([\s\S]*?)<\/bot_chat_project_memory>/i)
+          if (projMemMatch && projectId) {
+            const memContent = projMemMatch[1].trim()
+            if (memContent) {
+              this.fileStore.writeProjectMemory(storageHost.id, projectId, memContent)
+              this.onProjectMemorySynced?.({ hostId: storageHost.id, projectId, content: memContent })
+            }
+            finalText = finalText.replace(projMemMatch[0], '\n\n> ✅ 已自动同步更新「项目共享记忆」\n').trim()
+          }
+          const botMemMatch = finalText.match(/<bot_chat_memory>([\s\S]*?)<\/bot_chat_memory>/i)
+          if (botMemMatch) {
+            const memContent = botMemMatch[1].trim()
+            if (memContent) {
+              this.fileStore.writeDoc(storageHost.id, botId, 'memory', memContent)
+              this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'memory', content: memContent })
+            }
+            finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
+          }
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
             text:
-              tracker.text.trim() ||
+              finalText.trim() ||
               '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
             tools: tracker.tools.length ? tracker.tools : undefined,
             approval: tracker.approval,
           })
           this.activeRuns.delete(sessionKey)
           break
+        }
         default:
           break
       }

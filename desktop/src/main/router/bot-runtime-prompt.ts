@@ -76,22 +76,16 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     )
   }
 
-  if (ctx.memoryFilePath) {
-    runtimeLines.push(
-      `- 你的个人长期记忆文件固定位于：\`${ctx.memoryFilePath}\`（由桌面端实时监听并同步到你的资料面板）。`,
-      `- 当用户要求你「记住（个人习惯/通用规范）」时：直接先读再合并写入 \`${ctx.memoryFilePath}\`（保留已有有效条目，使用简洁 Markdown 列表），不要调用外部 MCP 记忆工具，完成后用一句话告知用户。`,
-    )
-  }
+  // Unified desktop-managed memory protocol (identical for both local and remote projects)
+  runtimeLines.push(
+    `- **托管记忆同步协议（本地与远程统一）**：你的个人长期记忆与项目共享记忆均由桌面端统一托管，**严禁在项目代码目录内新建 \`MEMORY.md\` 污染仓库**，也不要直接修改桌面端私有存储目录。`,
+    `- 当用户要求你「记住（个人习惯/通用规范）」时：结合下方已有个人记忆，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_memory>...</bot_chat_memory>\` 标签内输出，桌面端会自动持久化并实时刷新，标签外用一句话告知用户即可。`,
+  )
 
-  if (ctx.projectMemoryFilePath) {
+  if (ctx.projectName) {
     runtimeLines.push(
-      `- 当前项目「${ctx.projectName ?? '项目'}」的共享记忆文件固定位于：\`${ctx.projectMemoryFilePath}\`（由桌面端实时监听并同步到项目共享记忆面板，项目内所有 Bot 共享）。`,
-      `- 当用户要求「写入项目记忆」「更新项目共享记忆」「把讨论沉淀到项目记忆」时：直接先读再合并写入 \`${ctx.projectMemoryFilePath}\`（保留已有有效条目，按主题使用简洁 Markdown 列表），完成后用一句话汇报更新要点。`,
+      `- 当用户要求「存入项目记忆 / 更新项目共享记忆 / 整理写入项目记忆」时：结合下方「${ctx.projectName}」已有项目共享记忆，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_project_memory>...</bot_chat_project_memory>\` 标签内输出，桌面端会自动持久化并实时刷新到「项目共享记忆」面板，标签外用简洁的一两句话汇报更新要点即可。`,
     )
-  }
-
-  if (ctx.soulFilePath) {
-    runtimeLines.push(`- 你的角色设定文件位于 \`${ctx.soulFilePath}\`，仅在用户明确要求修改你的长期人设/职责时才更新它。`)
   }
 
   // 2. Per-Bot isolated Skills

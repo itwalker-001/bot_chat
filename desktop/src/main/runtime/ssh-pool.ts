@@ -1,8 +1,47 @@
+import crypto from 'crypto'
 import fs from 'fs'
-import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
+import path from 'path'
+import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { HostConfig, HostStatus } from '../../shared/types'
 import { expandTilde } from './path-resolver'
 import type { HostsRegistry } from '../storage/hosts-registry'
+
+function posixShellQuote(arg: string): string {
+  return `'${arg.replace(/'/g, `'\\''`)}'`
+}
+
+interface LocalSyncFile {
+  relPosix: string
+  absPath: string
+  size: number
+  mtimeMs: number
+}
+
+function collectLocalFiles(rootDir: string, currentDir = rootDir, out: LocalSyncFile[] = []): LocalSyncFile[] {
+  if (!fs.existsSync(currentDir)) return out
+  let entries: fs.Dirent[]
+  try {
+    entries = fs.readdirSync(currentDir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (entry.name === '.DS_Store' || entry.name === 'Thumbs.db' || entry.name === '.git') continue
+    const absPath = path.join(currentDir, entry.name)
+    if (entry.isDirectory()) {
+      collectLocalFiles(rootDir, absPath, out)
+    } else if (entry.isFile()) {
+      try {
+        const stat = fs.statSync(absPath)
+        const relPosix = path.relative(rootDir, absPath).split(path.sep).join('/')
+        out.push({ relPosix, absPath, size: stat.size, mtimeMs: Math.trunc(stat.mtimeMs) })
+      } catch {
+        // skip unreadable file
+      }
+    }
+  }
+  return out
+}
 
 interface ActiveSshEntry {
   client: Client
@@ -44,6 +83,18 @@ export class SshPool {
   private readonly onStatus: (hostId: string, status: HostStatus, reason?: string) => void
   private readonly connections = new Map<string, ActiveSshEntry>()
   private readonly connecting = new Map<string, Promise<Client>>()
+  private readonly remotePaths = new Map<string, string>()
+  private readonly remoteHomes = new Map<string, string>()
+  private readonly syncFingerprints = new Map<string, string>()
+
+  private clearHostCaches(hostId: string): void {
+    this.remotePaths.delete(hostId)
+    this.remoteHomes.delete(hostId)
+    const prefix = `${hostId}:`
+    for (const key of Array.from(this.syncFingerprints.keys())) {
+      if (key.startsWith(prefix)) this.syncFingerprints.delete(key)
+    }
+  }
 
   constructor(
     hostsRegistry: HostsRegistry,
@@ -141,6 +192,7 @@ export class SshPool {
       client.on('close', () => {
         if (this.connections.get(host.id)?.client === client) {
           this.connections.delete(host.id)
+          this.clearHostCaches(host.id)
           jumpClient?.end()
           this.hostsRegistry.setStatus(host.id, 'disconnected')
           this.onStatus(host.id, 'disconnected')
@@ -150,6 +202,7 @@ export class SshPool {
       client.on('error', (err) => {
         if (this.connections.get(host.id)?.client === client) {
           this.connections.delete(host.id)
+          this.clearHostCaches(host.id)
           jumpClient?.end()
           this.hostsRegistry.setStatus(host.id, 'disconnected')
           this.onStatus(host.id, 'disconnected', err.message)
@@ -172,6 +225,7 @@ export class SshPool {
   disconnect(hostId: string): void {
     const entry = this.connections.get(hostId)
     this.connections.delete(hostId)
+    this.clearHostCaches(hostId)
     if (entry) {
       try {
         entry.client.end()
@@ -192,6 +246,130 @@ export class SshPool {
     for (const hostId of Array.from(this.connections.keys())) {
       this.disconnect(hostId)
     }
+  }
+
+  /**
+   * Dynamically resolves the remote user's actual interactive login shell PATH
+   * (honoring nvm default version, fnm, mise, conda, custom ~/.bashrc exports) without hardcoding paths.
+   */
+  async resolveRemotePath(hostId: string): Promise<string> {
+    const cached = this.remotePaths.get(hostId)
+    if (cached) return cached
+    const probeCmd = `bash -lic 'printf "__BOTCHAT_PATH__%s__END__" "$PATH"' 2>/dev/null`
+    try {
+      const res = await this.execCommand(hostId, probeCmd, 4000)
+      const match = res.stdout.match(/__BOTCHAT_PATH__(.+?)__END__/)
+      if (match?.[1]) {
+        const resolved = match[1].trim()
+        this.remotePaths.set(hostId, resolved)
+        return resolved
+      }
+    } catch {
+      // Fall back to default login PATH
+    }
+    return ''
+  }
+
+  /**
+   * Dynamically resolves the remote user's `$HOME` directory and caches it for the session.
+   */
+  async resolveRemoteHome(hostId: string): Promise<string> {
+    const cached = this.remoteHomes.get(hostId)
+    if (cached) return cached
+    const res = await this.execCommand(hostId, `printf '__BOTCHAT_HOME__%s__END__' "$HOME"`, 4000)
+    const match = res.stdout.match(/__BOTCHAT_HOME__(.+?)__END__/)
+    const home = match?.[1]?.trim()
+    if (!home) {
+      throw new Error('无法解析远端用户主目录 ($HOME)')
+    }
+    this.remoteHomes.set(hostId, home)
+    return home
+  }
+
+  private async openSftp(hostId: string): Promise<SFTPWrapper> {
+    const client = await this.connect(hostId)
+    return new Promise((resolve, reject) => {
+      client.sftp((err, sftp) => {
+        if (err) reject(err)
+        else resolve(sftp)
+      })
+    })
+  }
+
+  private writeSftpBuffer(sftp: SFTPWrapper, remotePath: string, data: Buffer): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const ws = sftp.createWriteStream(remotePath)
+      let settled = false
+      const done = (err?: Error) => {
+        if (settled) return
+        settled = true
+        if (err) reject(err)
+        else resolve()
+      }
+      ws.once('error', (err: Error) => done(err))
+      ws.once('close', () => done())
+      ws.end(data)
+    })
+  }
+
+  /**
+   * Uploads a single file to the remote host via SFTP (skipped if identical content was already synced).
+   */
+  async uploadFile(hostId: string, remoteAbsPath: string, content: Buffer | string): Promise<void> {
+    const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content
+    const hash = crypto.createHash('sha256').update(buf).digest('hex')
+    const cacheKey = `${hostId}:file:${remoteAbsPath}`
+    if (this.syncFingerprints.get(cacheKey) === hash) return
+
+    const parentDir = path.posix.dirname(remoteAbsPath)
+    await this.execCommand(hostId, `mkdir -p ${posixShellQuote(parentDir)}`, 6000)
+
+    const sftp = await this.openSftp(hostId)
+    try {
+      await this.writeSftpBuffer(sftp, remoteAbsPath, buf)
+      this.syncFingerprints.set(cacheKey, hash)
+    } finally {
+      try {
+        sftp.end()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Mirrors a local directory to a remote directory via SFTP using a lightweight mtime/size fingerprint cache.
+   */
+  async syncDirectory(hostId: string, localDir: string, remoteAbsDir: string): Promise<void> {
+    const files = collectLocalFiles(localDir).sort((a, b) => a.relPosix.localeCompare(b.relPosix))
+    const fingerprint = files.map((f) => `${f.relPosix}:${f.size}:${f.mtimeMs}`).join('\n')
+    const cacheKey = `${hostId}:dir:${remoteAbsDir}`
+    if (this.syncFingerprints.get(cacheKey) === fingerprint) return
+
+    const dirs = new Set<string>([remoteAbsDir])
+    for (const f of files) {
+      const subDir = path.posix.dirname(path.posix.join(remoteAbsDir, f.relPosix))
+      if (subDir && subDir !== '.') dirs.add(subDir)
+    }
+    const mkdirCmd = `rm -rf ${posixShellQuote(remoteAbsDir)} && mkdir -p ${Array.from(dirs).map(posixShellQuote).join(' ')}`
+    await this.execCommand(hostId, mkdirCmd, 8000)
+
+    if (files.length > 0) {
+      const sftp = await this.openSftp(hostId)
+      try {
+        for (const f of files) {
+          const remoteFile = path.posix.join(remoteAbsDir, f.relPosix)
+          await this.writeSftpBuffer(sftp, remoteFile, fs.readFileSync(f.absPath))
+        }
+      } finally {
+        try {
+          sftp.end()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.syncFingerprints.set(cacheKey, fingerprint)
   }
 
   async execCommand(hostId: string, command: string, timeoutMs = 10_000): Promise<{ stdout: string; stderr: string; code: number }> {
