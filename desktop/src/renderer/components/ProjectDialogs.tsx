@@ -1,8 +1,25 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ArrowRight, Check, Code2, Eye, FolderOpen, Globe, Pencil, Plug, Plus, Server, Trash2, X } from 'lucide-react'
+import {
+  ArrowRight,
+  Camera,
+  Check,
+  ChevronDown,
+  Code2,
+  Eye,
+  FolderOpen,
+  Globe,
+  Laptop,
+  Pencil,
+  Plug,
+  Plus,
+  RotateCcw,
+  Server,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { DEFAULT_PROJECT_ID, GENERAL_PROJECT_ID, type HostConfig, type Person, type Project } from '@shared/types'
 import { Avatar } from './Avatars'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
@@ -14,9 +31,111 @@ function pathBasename(input: string): string {
   return parts[parts.length - 1] ?? ''
 }
 
+function computeInitials(name: string): string {
+  const cleaned = name.trim().replace(/\s+/g, '')
+  return Array.from(cleaned).slice(0, 2).join('').toUpperCase() || 'P'
+}
+
+function readLogoAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onload = () => {
+      const rawUrl = String(reader.result ?? '')
+      if (!rawUrl || file.type === 'image/svg+xml') {
+        resolve(rawUrl)
+        return
+      }
+      const img = new Image()
+      img.onload = () => {
+        const maxDim = 160
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1))
+        const w = Math.max(1, Math.round(img.width * scale))
+        const h = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve(rawUrl)
+          return
+        }
+        ctx.drawImage(img, 0, 0, w, h)
+        resolve(canvas.toDataURL('image/png'))
+      }
+      img.onerror = () => resolve(rawUrl)
+      img.src = rawUrl
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+function ProjectAvatarInput({
+  name,
+  logo,
+  onChangeLogo,
+}: {
+  name: string
+  logo: string
+  onChangeLogo: (next: string) => void
+}) {
+  const fileRef = useRef<HTMLInputElement>(null)
+  const initials = computeInitials(name)
+
+  const handleFile = async (file?: File) => {
+    if (!file) return
+    try {
+      const dataUrl = await readLogoAsDataUrl(file)
+      if (dataUrl) onChangeLogo(dataUrl)
+    } catch {
+      // ignore invalid image
+    }
+  }
+
+  return (
+    <div className="project-avatar-field">
+      <button
+        type="button"
+        className={`project-avatar-trigger ${logo ? 'has-logo' : ''}`}
+        title="点击上传项目头像"
+        aria-label="上传项目头像"
+        onClick={() => fileRef.current?.click()}
+      >
+        {logo ? <img src={logo} alt="" /> : <span>{initials}</span>}
+        <span className="project-avatar-overlay">
+          <Camera size={14} />
+        </span>
+      </button>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          void handleFile(file)
+        }}
+      />
+      {logo && (
+        <button
+          type="button"
+          className="project-avatar-reset"
+          title="恢复文字头像"
+          onClick={() => onChangeLogo('')}
+        >
+          <RotateCcw size={10} /> 恢复默认
+        </button>
+      )}
+    </div>
+  )
+}
+
 function ProjectHostPicker({
   hosts,
   hostId,
+  initialHostId,
+  locked = false,
   onHostId,
   onAddRemoteHost,
   onEditRemoteHost,
@@ -25,44 +144,57 @@ function ProjectHostPicker({
 }: {
   hosts: HostConfig[]
   hostId: string
+  initialHostId?: string
+  locked?: boolean
   onHostId: (next: string) => void
   onAddRemoteHost: () => void
   onEditRemoteHost: (host: HostConfig) => void
   onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
 }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
   const selected = hosts.find((h) => h.id === hostId) ?? hosts.find((h) => h.id === 'local') ?? hosts[0]
+  const hostChanged = locked && initialHostId !== undefined && hostId !== initialHostId
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [menuOpen])
+
   return (
-    <div className="project-host-picker">
-      <div className="project-host-pills" role="radiogroup" aria-label="目录来源主机">
-        {hosts.map((h) => {
-          const active = (selected?.id ?? 'local') === h.id
-          return (
-            <button
-              key={h.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              className={`project-host-pill ${active ? 'active' : ''}`}
-              onClick={() => onHostId(h.id)}
-            >
-              <span className={`host-live-dot ${h.status}`} />
-              <span>{h.kind === 'local' ? '本机' : h.name}</span>
-            </button>
-          )
-        })}
-        <button type="button" className="project-host-pill is-add" onClick={onAddRemoteHost}>
-          <Plus size={12} /> 远程主机
-        </button>
-      </div>
-      {selected?.kind === 'remote' && (
-        <div className="project-host-status-row">
-          <span className="project-host-addr">
-            <Server size={12} />
-            {selected.address} ·{' '}
-            {selected.status === 'connected' ? '已连接' : selected.status === 'connecting' ? '连接中…' : '未连接'}
-          </span>
-          <div className="project-host-row-actions">
+    <div className="project-host-picker" ref={wrapRef}>
+      <div className="project-host-card">
+        <div className="project-host-card-main">
+          <span className={`host-live-dot ${selected?.status ?? 'connected'}`} />
+          <div className="project-host-card-info">
+            <span className="project-host-card-name">
+              {selected?.kind === 'remote' ? <Server size={12} /> : <Laptop size={12} />}
+              <strong>{selected?.kind === 'local' ? '本机' : selected?.name}</strong>
+              <span className="project-host-card-state">
+                {selected?.kind === 'local'
+                  ? '本地文件系统'
+                  : selected?.status === 'connected'
+                    ? '已连接'
+                    : selected?.status === 'connecting'
+                      ? '连接中…'
+                      : '未连接'}
+              </span>
+            </span>
+            {selected?.kind === 'remote' && selected.address && (
+              <span className="project-host-addr">{selected.address}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="project-host-row-actions">
+          {selected?.kind === 'remote' && (
             <button
               type="button"
               className={`host-conn-btn ${selected.status === 'connected' ? 'connected' : ''}`}
@@ -72,27 +204,92 @@ function ProjectHostPicker({
               <Plug size={11} />
               {selected.status === 'connected' ? '断开' : selected.status === 'connecting' ? '连接中' : '连接'}
             </button>
-            <button
-              type="button"
-              className="host-mini-btn"
-              title="编辑远程主机"
-              onClick={() => onEditRemoteHost(selected)}
-            >
-              <Pencil size={11} /> 编辑
-            </button>
-            <button
-              type="button"
-              className="host-mini-btn is-danger"
-              title="删除远程主机"
-              onClick={() => {
-                onRemoveRemoteHost(selected)
-                onHostId('local')
-              }}
-            >
-              <Trash2 size={11} /> 删除
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            className={`host-mini-btn host-switch-trigger ${menuOpen ? 'open' : ''}`}
+            aria-expanded={menuOpen}
+            aria-haspopup="listbox"
+            title={locked ? '切换目录来源主机' : '选择目录来源主机'}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <span>{locked ? '更改' : '选择主机'}</span>
+            <ChevronDown size={12} />
+          </button>
         </div>
+      </div>
+
+      {menuOpen && (
+        <div className="project-host-dropdown" role="listbox" aria-label="选择目录来源主机">
+          {hosts.map((h) => {
+            const active = (selected?.id ?? 'local') === h.id
+            return (
+              <div
+                key={h.id}
+                role="option"
+                aria-selected={active}
+                className={`project-host-option ${active ? 'active' : ''}`}
+                onClick={() => {
+                  onHostId(h.id)
+                  setMenuOpen(false)
+                }}
+              >
+                <span className={`host-live-dot ${h.status}`} />
+                <div className="project-host-option-text">
+                  <strong>{h.kind === 'local' ? '本机' : h.name}</strong>
+                  <small>
+                    {h.kind === 'local'
+                      ? '本地目录'
+                      : `${h.address ?? ''} · ${h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中' : '未连接'}`}
+                  </small>
+                </div>
+                {h.kind === 'remote' && (
+                  <div className="project-host-option-ops" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="icon-btn-xs"
+                      title="编辑远程主机"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        onEditRemoteHost(h)
+                      }}
+                    >
+                      <Pencil size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn-xs is-danger"
+                      title="删除远程主机"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        onRemoveRemoteHost(h)
+                        if (h.id === hostId) onHostId('local')
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                )}
+                {active && <Check size={13} className="project-host-option-check" />}
+              </div>
+            )
+          })}
+          <button
+            type="button"
+            className="project-host-option is-add"
+            onClick={() => {
+              setMenuOpen(false)
+              onAddRemoteHost()
+            }}
+          >
+            <Plus size={12} />
+            <span>新增远程 SSH 主机…</span>
+          </button>
+        </div>
+      )}
+
+      {hostChanged && (
+        <span className="project-host-change-hint">已更改目录来源主机，保存后生效，请确认下方项目目录有效。</span>
       )}
     </div>
   )
@@ -119,9 +316,10 @@ export function CreateProjectDialog({
   onEditRemoteHost: (host: HostConfig) => void
   onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
-  onCreate: (input: { name: string; hostId?: string; rootPath?: string; botIds: string[] }) => Promise<void>
+  onCreate: (input: { name: string; hostId?: string; rootPath?: string; logo?: string; botIds: string[] }) => Promise<void>
 }) {
   const [name, setName] = useState('')
+  const [logo, setLogo] = useState('')
   const [hostId, setHostId] = useState('local')
   const [rootPath, setRootPath] = useState('')
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>([])
@@ -131,6 +329,7 @@ export function CreateProjectDialog({
   useEffect(() => {
     if (open) {
       setName('')
+      setLogo('')
       setHostId('local')
       setRootPath('')
       setSelectedBotIds(globalBots.map((b) => b.id))
@@ -148,6 +347,7 @@ export function CreateProjectDialog({
         name: name.trim(),
         hostId,
         rootPath: rootPath.trim() || undefined,
+        logo: logo || undefined,
         botIds: selectedBotIds,
       })
       onOpenChange(false)
@@ -173,19 +373,24 @@ export function CreateProjectDialog({
             </Dialog.Close>
           </div>
 
-          <label className="field-label" htmlFor="new-proj-name">
-            项目名称
-          </label>
-          <input
-            id="new-proj-name"
-            className="field-input"
-            placeholder="例如：支付网关服务"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && name.trim()) void handleSubmit()
-            }}
-          />
+          <div className="project-identity-row">
+            <ProjectAvatarInput name={name} logo={logo} onChangeLogo={setLogo} />
+            <div className="project-identity-name">
+              <label className="field-label" htmlFor="new-proj-name">
+                项目名称
+              </label>
+              <input
+                id="new-proj-name"
+                className="field-input"
+                placeholder="例如：支付网关服务"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && name.trim()) void handleSubmit()
+                }}
+              />
+            </div>
+          </div>
 
           <div className="field-label choose-label">目录来源主机</div>
           <ProjectHostPicker
@@ -425,11 +630,12 @@ export function ProjectSettingsDialog({
   onEditRemoteHost: (host: HostConfig) => void
   onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
-  onUpdateProject: (patch: { name?: string; hostId?: string; rootPath?: string }) => Promise<void>
+  onUpdateProject: (patch: { name?: string; hostId?: string; rootPath?: string; logo?: string }) => Promise<void>
   onToggleBot: (botId: string) => Promise<void>
   onDeleteProject: () => void
 }) {
   const [name, setName] = useState('')
+  const [logo, setLogo] = useState('')
   const [hostId, setHostId] = useState('local')
   const [rootPath, setRootPath] = useState('')
   const [saving, setSaving] = useState(false)
@@ -438,6 +644,7 @@ export function ProjectSettingsDialog({
   useEffect(() => {
     if (open && project) {
       setName(project.name)
+      setLogo(project.logo ?? '')
       setHostId(project.hostId ?? 'local')
       setRootPath(project.rootPath ?? '')
       setRemoteBrowserOpen(false)
@@ -449,6 +656,7 @@ export function ProjectSettingsDialog({
   const selectedHost = hosts.find((h) => h.id === hostId) ?? hosts[0]
   const dirty =
     name.trim() !== project.name ||
+    logo !== (project.logo ?? '') ||
     hostId !== (project.hostId ?? 'local') ||
     rootPath.trim() !== (project.rootPath ?? '')
   const canDelete = project.id !== DEFAULT_PROJECT_ID && project.id !== GENERAL_PROJECT_ID
@@ -456,7 +664,12 @@ export function ProjectSettingsDialog({
   const handleSave = async () => {
     setSaving(true)
     try {
-      await onUpdateProject({ name: name.trim() || project.name, hostId, rootPath: rootPath.trim() })
+      await onUpdateProject({
+        name: name.trim() || project.name,
+        logo,
+        hostId,
+        rootPath: rootPath.trim(),
+      })
       onOpenChange(false)
     } finally {
       setSaving(false)
@@ -472,7 +685,7 @@ export function ProjectSettingsDialog({
             <div>
               <Dialog.Title>{project.name} · 项目设置</Dialog.Title>
               <Dialog.Description>
-                管理项目根目录与引入的跨项目全局 Bot。
+                管理项目头像、根目录与引入的跨项目全局 Bot。
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -480,21 +693,29 @@ export function ProjectSettingsDialog({
             </Dialog.Close>
           </div>
 
-          <div className="bot-fields">
-            <label className="field-label" htmlFor="edit-proj-name">
-              项目名称
-              <input
-                id="edit-proj-name"
-                className="field-input"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-            <div className="field-label">
-              目录来源主机
+          <div className="project-settings-form">
+            <div className="project-identity-row">
+              <ProjectAvatarInput name={name || project.name} logo={logo} onChangeLogo={setLogo} />
+              <div className="project-identity-name">
+                <label className="field-label" htmlFor="edit-proj-name">
+                  项目名称
+                </label>
+                <input
+                  id="edit-proj-name"
+                  className="field-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="project-settings-field">
+              <div className="field-label">目录来源主机</div>
               <ProjectHostPicker
                 hosts={hosts}
                 hostId={hostId}
+                initialHostId={project.hostId ?? 'local'}
+                locked
                 onHostId={setHostId}
                 onAddRemoteHost={onAddRemoteHost}
                 onEditRemoteHost={onEditRemoteHost}
@@ -502,8 +723,11 @@ export function ProjectSettingsDialog({
                 onConnectHost={onConnectHost}
               />
             </div>
-            <div className="field-label">
-              {selectedHost?.kind === 'remote' ? '远程项目目录' : '代码根目录'}
+
+            <div className="project-settings-field">
+              <label className="field-label" htmlFor="edit-proj-path">
+                {selectedHost?.kind === 'remote' ? '远程项目目录' : '代码根目录'}
+              </label>
               <div className="storage-dir-row">
                 <input
                   id="edit-proj-path"
