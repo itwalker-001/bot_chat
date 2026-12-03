@@ -1447,7 +1447,7 @@ export class LocalSqliteHostStore implements HostStore {
         input.projectId ?? (input.conversationId.includes('::') ? input.conversationId.split('::')[0] : DEFAULT_PROJECT_ID)
       db.prepare(`
         INSERT OR IGNORE INTO direct_tabs(id, bot_id, project_id, title, kind, sort_order, created_at, last_active_at)
-        VALUES (?, ?, ?, 'AI 对话', 'chat', 0, ?, ?)
+        VALUES (?, ?, ?, 'AI 聊天', 'chat', 0, ?, ?)
       `).run(input.tabId, botId, projId, now, now)
       const preview = compactHistoryPreview(input.text, 160) || (input.attachments?.length ? `[附件 ×${input.attachments.length}]` : '')
       const firstPreview = compactHistoryPreview(input.text, 64)

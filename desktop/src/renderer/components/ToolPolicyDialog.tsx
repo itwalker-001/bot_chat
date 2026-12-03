@@ -86,7 +86,7 @@ export function ToolPolicyDialog({
                 {botName} · Tools 权限模式
               </Dialog.Title>
               <Dialog.Description>
-                按 Bot 粒度控制工具执行审批级别，保存后立即对下一次对话生效。
+                按 Bot 粒度控制工具执行审批级别，保存后立即对下一次聊天生效。
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">

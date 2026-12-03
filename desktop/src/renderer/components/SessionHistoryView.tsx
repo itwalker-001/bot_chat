@@ -18,7 +18,7 @@ interface SessionHistoryViewProps {
 
 function isGenericTabTitle(title: string): boolean {
   const t = title.trim()
-  return !t || t === 'AI 对话' || t === '新对话' || t === '主会话' || t === '主聊天' || /^对话\s*\d+$/.test(t)
+  return !t || t === 'AI 对话' || t === 'AI 聊天' || t === '新对话' || t === '新聊天' || t === '主会话' || t === '主聊天' || /^(?:对话|聊天)\s*\d+$/.test(t)
 }
 
 function formatRelativeTime(iso: string, fallbackTime?: string): string {
@@ -132,7 +132,7 @@ export function SessionHistoryView({
                 isGenericTabTitle(it.title) && it.firstUserPreview ? it.firstUserPreview : it.title
               const preview =
                 it.lastMessagePreview ||
-                (it.kind === 'terminal' ? `CLI 终端 · ${it.cwd || '~'}` : '暂无消息，点击进入对话')
+                (it.kind === 'terminal' ? `CLI 终端 · ${it.cwd || '~'}` : '暂无消息，点击进入聊天')
               const timeLabel = formatRelativeTime(it.lastActiveAt, it.lastMessageTime)
               return (
                 <div

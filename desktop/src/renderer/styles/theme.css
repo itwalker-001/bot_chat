@@ -1803,6 +1803,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 
 .bubble {
   display: inline-block;
+  max-width: 100%;
   background: var(--bubble-bot);
   border: 1px solid var(--bubble-bot-border);
   border-radius: 4px 12px 12px 12px;
@@ -1933,6 +1934,24 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   overflow-x: auto;
 }
 .bubble-md pre code { background: transparent; color: inherit; padding: 0; }
+.mine .bubble-md h1,
+.mine .bubble-md h2,
+.mine .bubble-md h3,
+.mine .bubble-md h4 {
+  color: var(--bubble-mine-text);
+}
+.mine .bubble-md blockquote {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--bubble-mine-text);
+}
+.mine .bubble-md code {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--bubble-mine-text);
+}
+.mine .bubble-md pre code {
+  background: transparent;
+  color: inherit;
+}
 
 .stream-cursor {
   display: inline-block;

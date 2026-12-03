@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { Fragment, cloneElement, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   AlertCircle,
@@ -73,13 +73,71 @@ export function renderMentionText(text: string, people: Record<string, Person>) 
   )
 }
 
+function remarkSoftBreaks() {
+  return (tree: unknown) => {
+    const walk = (node: { type?: string; value?: string; children?: unknown[] }) => {
+      if (!node || !Array.isArray(node.children)) return
+      const nextChildren: unknown[] = []
+      for (const child of node.children as Array<{ type?: string; value?: string; children?: unknown[] }>) {
+        if (child?.type === 'text' && typeof child.value === 'string' && child.value.includes('\n')) {
+          const parts = child.value.split(/\r?\n/)
+          parts.forEach((part, idx) => {
+            if (part) nextChildren.push({ type: 'text', value: part })
+            if (idx < parts.length - 1) nextChildren.push({ type: 'break' })
+          })
+        } else {
+          walk(child)
+          nextChildren.push(child)
+        }
+      }
+      node.children = nextChildren
+    }
+    walk(tree as { children?: unknown[] })
+  }
+}
+
+function highlightMentionsInNode(node: ReactNode, people: Record<string, Person>): ReactNode {
+  if (typeof node === 'string') {
+    return renderMentionText(node, people)
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, idx) => <Fragment key={idx}>{highlightMentionsInNode(child, people)}</Fragment>)
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    if (node.type === 'code' || node.type === 'pre' || node.type === 'a') {
+      return node
+    }
+    if (node.props.children !== undefined) {
+      return cloneElement(node, undefined, highlightMentionsInNode(node.props.children, people))
+    }
+  }
+  return node
+}
+
 export function MessageBubble({ message, people }: { message: Message; people: Record<string, Person> }) {
   if (message.sender === 'me') {
     const hasText = Boolean(message.text.trim())
+    const mineComponents: Components = {
+      p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
+      li: ({ node: _node, children, ...props }) => <li {...props}>{highlightMentionsInNode(children, people)}</li>,
+      blockquote: ({ node: _node, children, ...props }) => (
+        <blockquote {...props}>{highlightMentionsInNode(children, people)}</blockquote>
+      ),
+      h1: ({ node: _node, children, ...props }) => <h1 {...props}>{highlightMentionsInNode(children, people)}</h1>,
+      h2: ({ node: _node, children, ...props }) => <h2 {...props}>{highlightMentionsInNode(children, people)}</h2>,
+      h3: ({ node: _node, children, ...props }) => <h3 {...props}>{highlightMentionsInNode(children, people)}</h3>,
+      h4: ({ node: _node, children, ...props }) => <h4 {...props}>{highlightMentionsInNode(children, people)}</h4>,
+      td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
+      th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
+    }
     return (
-      <div className="bubble">
+      <div className="bubble bubble-md">
         <MessageAttachmentsView attachments={message.attachments} />
-        {hasText ? <div>{renderMentionText(message.text, people)}</div> : null}
+        {hasText ? (
+          <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml components={mineComponents}>
+            {message.text}
+          </ReactMarkdown>
+        ) : null}
       </div>
     )
   }

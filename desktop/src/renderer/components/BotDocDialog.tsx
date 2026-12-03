@@ -104,7 +104,7 @@ export function BotDocDialog({
                 {value.trim() ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{value}</ReactMarkdown>
                 ) : (
-                  <span className="markdown-empty">暂无内容，点击右上角 &lt;/&gt; 编辑，或在对话中让 Bot 写入记忆。</span>
+                  <span className="markdown-empty">暂无内容，点击右上角 &lt;/&gt; 编辑，或在聊天中让 Bot 写入记忆。</span>
                 )}
               </div>
             ) : (

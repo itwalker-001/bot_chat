@@ -604,7 +604,7 @@ export default function App() {
       id: crypto.randomUUID(),
       botId,
       projectId: effectiveProjectId,
-      title: overrides?.title ?? (kind === 'chat' ? 'AI 对话' : 'CLI'),
+      title: overrides?.title ?? (kind === 'chat' ? 'AI 聊天' : 'CLI'),
       kind,
       ...(inheritedCwd ? { cwd: inheritedCwd } : {}),
       ...(inheritedBranch ? { branch: inheritedBranch } : {}),
@@ -970,7 +970,7 @@ export default function App() {
     await store.sendMessage({
       conversationId: targetGroupId,
       projectId: effectiveProjectId,
-      text: `【同步自与 ${botName} 的私聊结论】\n${cleanBody}`,
+      text: `【同步自与 ${botName} 的私聊结论】\n\n${cleanBody}`,
     })
     setSyncedMsgIds((prev) => ({ ...prev, [message.id]: true }))
     window.setTimeout(() => {
@@ -1190,7 +1190,7 @@ export default function App() {
                 {!tabMessages.length && !tab.handoff && (
                   <div className="empty-chat">
                     <MessageCircle size={24} />
-                    <p>在「{tab.title}」中开始新对话</p>
+                    <p>在「{tab.title}」中开始新聊天</p>
                   </div>
                 )}
               </div>
@@ -1729,7 +1729,7 @@ export default function App() {
                           >
                             <MessageCircle size={15} />
                             <span>
-                              <strong>AI 对话</strong>
+                              <strong>AI 聊天</strong>
                               <small>结构化聊天 · 独立上下文</small>
                             </span>
                           </DropdownMenu.Item>
@@ -1937,7 +1937,7 @@ export default function App() {
                             {!visible.length && (
                               <div className="empty-chat">
                                 <MessageCircle size={24} />
-                                <p>开始这段对话</p>
+                                <p>开始这段聊天</p>
                               </div>
                             )}
                             <div ref={bottomRef} />
@@ -2624,7 +2624,7 @@ export default function App() {
                     <div className="skills-empty">
                       <p>暂未安装专属 Skill。</p>
                       <small>
-                        你可以直接在对话中让 {people[activeBotId].name} 安装技能（例如：“帮我安装 UI 审核和原型制作相关 skill”），它会自动安装到上述专属目录。
+                        你可以直接在聊天中让 {people[activeBotId].name} 安装技能（例如：“帮我安装 UI 审核和原型制作相关 skill”），它会自动安装到上述专属目录。
                       </small>
                     </div>
                   )}
@@ -3663,7 +3663,7 @@ export default function App() {
               <div className="dialog-head">
                 <div>
                   <Dialog.Title>发起私聊</Dialog.Title>
-                  <Dialog.Description>选择一个 Bot 开始对话。</Dialog.Description>
+                  <Dialog.Description>选择一个 Bot 开始聊天。</Dialog.Description>
                 </div>
                 <Dialog.Close className="icon-btn">
                   <X size={18} />
