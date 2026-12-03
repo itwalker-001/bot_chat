@@ -196,10 +196,13 @@ export class CodexAdapter extends BaseAgentAdapter {
       }
     }
 
-    if (input.host.kind === 'local' && input.attachments?.length) {
+    if (input.attachments?.length) {
       for (const att of input.attachments) {
-        if (att.kind === 'image' && att.path && fs.existsSync(att.path)) {
+        if (att.kind !== 'image') continue
+        if (input.host.kind === 'local' && att.path && fs.existsSync(att.path)) {
           args.push('-i', att.path)
+        } else if (input.host.kind === 'remote' && att.remotePath) {
+          args.push('-i', att.remotePath)
         }
       }
     }

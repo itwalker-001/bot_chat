@@ -95,20 +95,23 @@ const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
 function ConversationItem({
   c,
   active,
+  streaming,
   last,
   botScope,
   onClick,
 }: {
   c: Conversation
   active: boolean
+  streaming?: boolean
   last?: Message
   botScope?: BotScope
   onClick: () => void
 }) {
   return (
-    <button className={`conversation-item ${active ? 'selected' : ''}`} onClick={onClick}>
+    <button className={`conversation-item ${active ? 'selected' : ''} ${streaming ? 'is-streaming' : ''}`} onClick={onClick}>
       <span className="item-avatar">
         {c.kind === 'group' ? <GroupAvatar group={c} /> : <Avatar id={c.members[1]} />}
+        {streaming && <span className="item-stream-dot" aria-hidden="true" />}
       </span>
       <span className="item-content">
         <span className="item-top">
@@ -363,6 +366,34 @@ export default function App() {
     })
     return [...groups, ...directs]
   }, [conversations, effectiveProjectId, projectBotIds, people])
+
+  const { streamingConvIds, streamingTabIds, streamingProjectIds } = useMemo(() => {
+    const convIds = new Set<string>()
+    const tabIds = new Set<string>()
+    const projIds = new Set<string>()
+    const convProjectMap = new Map(conversations.map((c) => [c.id, c.projectId ?? DEFAULT_PROJECT_ID]))
+    const tabProjectMap = new Map(directTabs.map((t) => [t.id, t.projectId ?? DEFAULT_PROJECT_ID]))
+
+    const record = (convId?: string, tabId?: string) => {
+      if (convId) convIds.add(convId)
+      if (tabId) tabIds.add(tabId)
+      const pid =
+        (tabId ? tabProjectMap.get(tabId) : undefined) ??
+        (convId ? convProjectMap.get(convId) : undefined) ??
+        (convId?.includes('::') ? convId.split('::')[0] : DEFAULT_PROJECT_ID)
+      if (pid) projIds.add(pid)
+    }
+
+    for (const s of Object.values(activeStreams)) {
+      record(s.conversationId, s.tabId)
+    }
+    for (const m of messages) {
+      if (m.streaming) {
+        record(m.conversationId, m.tabId)
+      }
+    }
+    return { streamingConvIds: convIds, streamingTabIds: tabIds, streamingProjectIds: projIds }
+  }, [activeStreams, messages, conversations, directTabs])
 
   const conversation = useMemo(() => {
     const found = projectConversations.find((c) => c.id === selectedConversationId)
@@ -1446,22 +1477,27 @@ export default function App() {
         <aside className="rail">
           {projects
             .filter((p) => p.kind === 'general')
-            .map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={`rail-project-btn is-general ${activeProject?.id === p.id ? 'active' : ''}`}
-                title={`${p.name}（跨项目全局 Bot）`}
-                aria-label={p.name}
-                onClick={() => void store.switchProject(p.id)}
-              >
-                <Layers size={18} strokeWidth={1.9} />
-              </button>
-            ))}
+            .map((p) => {
+              const isStreaming = streamingProjectIds.has(p.id)
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`rail-project-btn is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
+                  title={`${p.name}（跨项目全局 Bot）`}
+                  aria-label={p.name}
+                  onClick={() => void store.switchProject(p.id)}
+                >
+                  <Layers size={18} strokeWidth={1.9} />
+                  {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
+                </button>
+              )
+            })}
           <div className="rail-divider" />
           <ProjectRailList
             projects={projects.filter((p) => p.kind === 'project')}
             activeProjectId={activeProject?.id}
+            streamingProjectIds={streamingProjectIds}
             onSelectProject={(projectId) => void store.switchProject(projectId)}
             onReorderProjects={(projectIds) => void store.reorderProjects(projectIds)}
             onCreateProject={() => setCreateProjectOpen(true)}
@@ -1615,6 +1651,7 @@ export default function App() {
                       key={c.id}
                       c={c}
                       active={conversation?.id === c.id}
+                      streaming={streamingConvIds.has(c.id)}
                       onClick={() => handleSelectConversation(c.id)}
                       last={messages.filter((m) => m.conversationId === c.id).at(-1)}
                     />
@@ -1633,6 +1670,7 @@ export default function App() {
                   c={c}
                   botScope={people[c.members[1]]?.scope ?? 'global'}
                   active={conversation?.id === c.id}
+                  streaming={streamingConvIds.has(c.id)}
                   onClick={() => handleSelectConversation(c.id)}
                   last={messages.filter((m) => m.conversationId === c.id).at(-1)}
                 />
@@ -1734,12 +1772,13 @@ export default function App() {
                       const isCurrentFocused =
                         (isPrimary && (!isSplit || focusedPane === 'primary')) ||
                         (isSecondary && focusedPane === 'secondary')
+                      const isTabBusy = streamingTabIds.has(tab.id)
                       return (
                         <div
                           key={tab.id}
                           role="tab"
                           aria-selected={isPrimary || isSecondary}
-                          className={`direct-tab ${isCurrentFocused ? 'tab-active' : isPrimary || isSecondary ? 'tab-visible' : ''}`}
+                          className={`direct-tab ${isCurrentFocused ? 'tab-active' : isPrimary || isSecondary ? 'tab-visible' : ''} ${isTabBusy ? 'is-streaming' : ''}`}
                           onClick={() => {
                             setSessionHistoryOpen(false)
                             void selectTab(directBotId, tab.id)
@@ -1750,6 +1789,7 @@ export default function App() {
                           }}
                           title="双击重命名聊天"
                         >
+                          {isTabBusy && <span className="tab-stream-dot" aria-hidden="true" />}
                           {tab.kind === 'terminal' ? <TerminalSquare size={13} /> : <MessageCircle size={13} />}
                           {editingTabId === tab.id ? (
                             <input
@@ -2269,7 +2309,10 @@ export default function App() {
                           )
                         const content = (
                           <>
-                            <Avatar id={id} size="small" />
+                            <span className="group-member-avatar">
+                              <Avatar id={id} size="small" />
+                              {isStreaming && <span className="item-stream-dot" aria-hidden="true" />}
+                            </span>
                             <div className="group-member-info">
                               <strong>{p?.name ?? (isMe ? '我' : '已移除')}</strong>
                               <small>
@@ -2282,11 +2325,6 @@ export default function App() {
                             </div>
                             {isMe ? (
                               <span className="member-tag-host">主机</span>
-                            ) : isStreaming ? (
-                              <span className="member-state-pill streaming">
-                                <span className="status-indicator streaming" />
-                                生成中
-                              </span>
                             ) : (
                               <span
                                 className={`member-tag-scope ${(p?.scope ?? 'global') === 'global' ? 'is-global' : 'is-project'}`}
@@ -2303,7 +2341,7 @@ export default function App() {
                         ) : (
                           <button
                             type="button"
-                            className="group-member-card"
+                            className={`group-member-card ${isStreaming ? 'is-streaming' : ''}`}
                             key={id}
                             title={`进入 ${p?.name ?? 'Bot'} 私聊`}
                             onClick={() => startDirect(id)}

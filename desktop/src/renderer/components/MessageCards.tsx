@@ -233,6 +233,33 @@ function MessageCopyButton({ text }: { text: string }) {
   )
 }
 
+function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }) {
+  const [elapsedSec, setElapsedSec] = useState(0)
+
+  useEffect(() => {
+    const startAt = Date.now()
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  return (
+    <div className="stream-thinking" role="status" aria-label={hasRunningTool ? '处理中' : '思考中'}>
+      <span className="stream-spark" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+          <path
+            d="M8 1.25L9.55 6.45L14.75 8L9.55 9.55L8 14.75L6.45 9.55L1.25 8L6.45 6.45L8 1.25Z"
+            fill="currentColor"
+          />
+        </svg>
+      </span>
+      <span className="stream-shimmer-text">{hasRunningTool ? '处理中' : '思考中'}</span>
+      {elapsedSec > 0 && <span className="stream-elapsed">{elapsedSec}s</span>}
+    </div>
+  )
+}
+
 const BOT_MARKDOWN_COMPONENTS: Components = {
   pre: ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />,
 }
@@ -273,24 +300,22 @@ export function MessageBubble({ message, people }: { message: Message; people: R
     )
   }
   const hasText = Boolean(message.text.trim())
+  const isThinkingOnly = Boolean(message.streaming && !hasText)
+  const isStreamingWithText = Boolean(message.streaming && hasText)
+  const hasRunningTool = Boolean(message.tools?.some((t) => t.status === 'running'))
+
   return (
     <div className="bubble-wrap">
-      <div className="bubble bubble-md">
+      <div
+        className={`bubble bubble-md ${isThinkingOnly ? 'is-thinking-only' : ''} ${isStreamingWithText ? 'is-streaming-active' : ''}`}
+      >
         {hasText ? (
           <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={BOT_MARKDOWN_COMPONENTS}>
             {message.text}
           </ReactMarkdown>
         ) : null}
-        {message.streaming && (
-          <div className={`stream-indicator ${hasText ? 'after-text' : ''}`} aria-label="思考与生成中">
-            <span className="stream-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-            <span className="stream-label">{hasText ? '继续处理中' : '思考中'}</span>
-          </div>
-        )}
+        {isThinkingOnly && <StreamThinkingIndicator hasRunningTool={hasRunningTool} />}
+        {isStreamingWithText && <div className="stream-progress-bar" aria-label="生成中" />}
       </div>
       {hasText && !message.streaming && (
         <div className="bubble-actions">

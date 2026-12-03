@@ -93,15 +93,23 @@ function formatGroupHandoffPrompt(
   return lines.join('\n')
 }
 
-function appendAttachmentHint(text: string, attachments: MessageAttachment[] | undefined, engineId: string): string {
+function appendAttachmentHint(
+  text: string,
+  attachments: MessageAttachment[] | undefined,
+  engineId: string,
+  isRemoteExec: boolean,
+): string {
   if (!attachments?.length) return text
-  const needsAllPaths = engineId === 'agy'
+  const needsAllPaths = engineId === 'agy' || isRemoteExec
   const listed = needsAllPaths ? attachments : attachments.filter((a) => a.kind !== 'image')
   if (!listed.length) return text
   const lines = [
     text.trim() ? `${text.trim()}\n` : '',
     '[用户附加文件（可直接读取）]',
-    ...listed.map((a) => `- [${a.kind === 'image' ? '图片' : '文件'}] ${a.name} -> ${a.path}`),
+    ...listed.map((a) => {
+      const targetPath = isRemoteExec ? (a.remotePath || a.path) : a.path
+      return `- [${a.kind === 'image' ? '图片' : '文件'}] ${a.name} -> ${targetPath}`
+    }),
   ]
   return lines.filter(Boolean).join('\n')
 }
@@ -115,6 +123,10 @@ export class ChatOrchestrator {
   private readonly onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
   private readonly resolveHost: (hostId?: string) => HostConfig
   private readonly ensureHostConnected?: (hostId: string) => Promise<void>
+  private readonly uploadRemoteAttachments?: (
+    execHostId: string,
+    attachments: MessageAttachment[],
+  ) => Promise<MessageAttachment[]>
   private readonly pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
   private readonly activeRuns = new Map<string, ActiveRunTracker>()
   private readonly pendingApprovals = new Map<string, { sessionKey: string; engineId: string; requestId: string }>()
@@ -128,6 +140,7 @@ export class ChatOrchestrator {
     onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
     resolveHost: (hostId?: string) => HostConfig
     ensureHostConnected?: (hostId: string) => Promise<void>
+    uploadRemoteAttachments?: (execHostId: string, attachments: MessageAttachment[]) => Promise<MessageAttachment[]>
     pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
   }) {
     this.hostStore = deps.hostStore
@@ -138,6 +151,7 @@ export class ChatOrchestrator {
     this.onBotDocSynced = deps.onBotDocSynced
     this.resolveHost = deps.resolveHost
     this.ensureHostConnected = deps.ensureHostConnected
+    this.uploadRemoteAttachments = deps.uploadRemoteAttachments
     this.pullRemoteBotSkills = deps.pullRemoteBotSkills
   }
 
@@ -217,7 +231,7 @@ export class ChatOrchestrator {
         skillsDir: promptSkillsDir,
         installedSkills,
       }),
-      promptText: appendAttachmentHint(userText, attachments, engineId),
+      promptText: userText,
       attachments,
       externalSessionId: decodeExternalSessionId(tab?.externalSessionId, engineId, execHost),
       sessionDir,
@@ -333,11 +347,7 @@ export class ChatOrchestrator {
           skillsDir: promptSkillsDir,
           installedSkills,
         }),
-        promptText: appendAttachmentHint(
-          formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
-          attachments,
-          engineId,
-        ),
+        promptText: formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
         attachments,
         sessionDir,
         skillsDir,
@@ -555,6 +565,16 @@ export class ChatOrchestrator {
       if (execHost.kind === 'remote' && this.ensureHostConnected) {
         await this.ensureHostConnected(execHost.id)
       }
+      let effectiveAttachments = attachments
+      if (execHost.kind === 'remote' && attachments?.length && this.uploadRemoteAttachments) {
+        effectiveAttachments = await this.uploadRemoteAttachments(execHost.id, attachments)
+      }
+      const finalPromptText = appendAttachmentHint(
+        promptText,
+        effectiveAttachments,
+        engineId,
+        execHost.kind === 'remote',
+      )
       await adapter.sendMessage(
         {
           sessionKey,
@@ -564,8 +584,8 @@ export class ChatOrchestrator {
           model,
           thinkingLevel,
           systemPrompt,
-          promptText,
-          attachments,
+          promptText: finalPromptText,
+          attachments: effectiveAttachments,
           externalSessionId,
           sessionDir,
           skillsDir,

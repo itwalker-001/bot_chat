@@ -145,6 +145,29 @@ app.whenReady().then(() => {
         await sshPool.connect(hostId)
       }
     },
+    uploadRemoteAttachments: async (execHostId, attachments) => {
+      if (!attachments.length) return attachments
+      if (!sshPool.isConnected(execHostId)) {
+        await sshPool.connect(execHostId)
+      }
+      const remoteHome = await sshPool.resolveRemoteHome(execHostId)
+      const remoteAttachDir = path.posix.join(remoteHome, '.bot_chat_remote', 'attachments')
+      const synced = []
+      for (const att of attachments) {
+        if (!att.path || !fs.existsSync(att.path)) {
+          synced.push(att)
+          continue
+        }
+        const baseName = (path.basename(att.path) || `${att.id}-${att.name || 'file'}`).replace(
+          /[^\w.\-\u4e00-\u9fa5]/g,
+          '_',
+        )
+        const remoteAbsPath = path.posix.join(remoteAttachDir, baseName)
+        await sshPool.uploadFile(execHostId, remoteAbsPath, fs.readFileSync(att.path))
+        synced.push({ ...att, remotePath: remoteAbsPath })
+      }
+      return synced
+    },
     pullRemoteBotSkills: async (execHostId, storageHostId, botId) => {
       if (!sshPool.isConnected(execHostId)) return
       const remoteHome = await sshPool.resolveRemoteHome(execHostId)

@@ -216,6 +216,8 @@ export interface MessageAttachment {
   size: number
   /** Local absolute path inside <dataDir>/attachments/ */
   path: string
+  /** Remote POSIX absolute path synced via SFTP when executing on a remote SSH host */
+  remotePath?: string
   /** Optional inline data URL hydrated for image thumbnails in renderer */
   previewDataUrl?: string
 }

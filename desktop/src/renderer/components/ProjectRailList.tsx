@@ -6,6 +6,7 @@ import type { Project } from '@shared/types'
 interface ProjectRailListProps {
   projects: Project[]
   activeProjectId?: string
+  streamingProjectIds?: Set<string>
   onSelectProject: (projectId: string) => void
   onReorderProjects: (projectIds: string[]) => void
   onCreateProject: () => void
@@ -24,6 +25,7 @@ const DRAG_THRESHOLD_PX = 5
 export function ProjectRailList({
   projects,
   activeProjectId,
+  streamingProjectIds,
   onSelectProject,
   onReorderProjects,
   onCreateProject,
@@ -169,6 +171,7 @@ export function ProjectRailList({
     <div className={`rail-projects ${dragState ? 'is-reordering' : ''}`}>
       {projects.map((p, index) => {
         const isDragging = dragState?.projectId === p.id
+        const isStreaming = Boolean(streamingProjectIds?.has(p.id))
         const showIndicatorBefore = hasEffectiveMove && dragState?.dropIndex === index
         const showIndicatorAfter =
           hasEffectiveMove && index === projects.length - 1 && dragState?.dropIndex === projects.length
@@ -185,7 +188,7 @@ export function ProjectRailList({
                 }
               }}
               type="button"
-              className={`rail-project-btn ${p.logo ? 'has-logo' : ''} ${activeProjectId === p.id ? 'active' : ''} ${isDragging ? 'is-dragging' : ''}`}
+              className={`rail-project-btn ${p.logo ? 'has-logo' : ''} ${activeProjectId === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''} ${isDragging ? 'is-dragging' : ''}`}
               title={`${p.name}${p.rootPath ? ` · ${p.rootPath}` : ''}${projects.length > 1 ? '（可拖拽排序）' : ''}`}
               aria-label={p.name}
               onPointerDown={(e) => startDragSession(e, p, index)}
@@ -199,6 +202,7 @@ export function ProjectRailList({
               }}
             >
               {p.logo ? <img src={p.logo} alt="" draggable={false} /> : <span>{p.initials}</span>}
+              {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
             </button>
             {showIndicatorAfter && <div className="rail-drop-indicator is-after" aria-hidden="true" />}
           </div>
