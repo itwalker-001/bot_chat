@@ -130,7 +130,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (!bin) {
       return { available: false, reason: '未在 PATH 中找到 agy 可执行文件' }
     }
-    return { available: true, version: 'agy CLI' }
+    return { available: true, binaryPath: bin, version: 'agy CLI' }
   }
 
   async listModels(host: HostConfig): Promise<ModelOption[]> {
