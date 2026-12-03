@@ -325,8 +325,6 @@ export function ModelFields({
                   if (!installed) return
                   if (engine !== id) {
                     onEngine(id)
-                    onModel('')
-                    onThinkingLevel?.('')
                     setCustomEditing(false)
                   }
                 }}
