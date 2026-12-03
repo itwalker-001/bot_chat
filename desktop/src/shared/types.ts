@@ -11,7 +11,7 @@ export type Accessory =
   | 'heart'
   | 'compass'
 
-export type EngineId = 'pi' | 'agy' | 'claude-code' | 'codex' | (string & {})
+export type EngineId = 'pi' | 'agy' | 'claude-code' | 'codex' | 'gemini' | (string & {})
 export type HostKind = 'local' | 'remote'
 export type AuthMethod = 'password' | 'key'
 export type HostStatus = 'connected' | 'disconnected' | 'connecting'
@@ -274,6 +274,7 @@ export const engineNames: Record<string, string> = {
   agy: 'Antigravity',
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  gemini: 'Gemini CLI',
 }
 
 export const sampleModels: Record<string, { id: string; label: string }[]> = {
@@ -295,5 +296,10 @@ export const sampleModels: Record<string, { id: string; label: string }[]> = {
   codex: [
     { id: 'gpt-5.1-codex', label: 'GPT-5.1 Codex' },
     { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex' },
+  ],
+  gemini: [
+    { id: 'auto', label: 'Auto' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
   ],
 }

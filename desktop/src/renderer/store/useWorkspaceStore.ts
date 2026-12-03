@@ -134,7 +134,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeStreams: {},
 
   async refreshAvailableEngines() {
-    const candidates: EngineId[] = ['pi', 'agy']
+    const candidates: EngineId[] = ['pi', 'agy', 'gemini']
     const checks = await Promise.all(
       candidates.map(async (eng) => {
         try {
@@ -411,7 +411,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const saved = await window.desktopApi.proxy.set(config)
     set({ proxy: saved })
     const available = get().availableEngines
-    for (const eng of available.length ? available : (['pi', 'agy'] as EngineId[])) {
+    for (const eng of available.length ? available : (['pi', 'agy', 'gemini'] as EngineId[])) {
       void get().refreshModels(eng)
     }
     return saved

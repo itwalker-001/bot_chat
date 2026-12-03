@@ -100,7 +100,7 @@ function appendAttachmentHint(
   isRemoteExec: boolean,
 ): string {
   if (!attachments?.length) return text
-  const needsAllPaths = engineId === 'agy' || isRemoteExec
+  const needsAllPaths = engineId === 'agy' || engineId === 'gemini' || isRemoteExec
   const listed = needsAllPaths ? attachments : attachments.filter((a) => a.kind !== 'image')
   if (!listed.length) return text
   const lines = [

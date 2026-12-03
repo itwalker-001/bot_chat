@@ -49,7 +49,7 @@ export function getSupportedEfforts(
   model?: string,
   dynamicModels?: ModelOption[],
 ): ThinkingLevel[] {
-  if (!model?.trim()) return []
+  if (!model?.trim() || engine === 'gemini') return []
   const option = resolveModelOption(engine, model, dynamicModels)
   if (option?.supportedEfforts) {
     return option.supportedEfforts.length > 0 ? ['', ...option.supportedEfforts] : []
@@ -91,6 +91,9 @@ export function EngineIcon({ engine }: { engine: EngineId }) {
   }
   if (engine === 'codex') {
     return <img className="engine-logo engine-codex" src="./codex-logo.svg" alt="" />
+  }
+  if (engine === 'gemini') {
+    return <img className="engine-logo engine-gemini" src="./gemini-logo.svg" alt="" />
   }
   return <Bot size={16} />
 }
@@ -283,7 +286,7 @@ export function ModelFields({
   }, [engine])
 
   const detected = availableEngines ?? []
-  const visibleEngines: EngineId[] = ['pi', 'agy']
+  const visibleEngines: EngineId[] = ['pi', 'agy', 'gemini']
   const engineAvailable = visibleEngines.includes(engine) && detected.includes(engine)
 
   const options: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
