@@ -129,7 +129,7 @@ export interface ToolCallItem {
   id: string
   name: string
   target: string
-  status: 'done' | 'running'
+  status: 'done' | 'running' | 'error'
   output: string
 }
 

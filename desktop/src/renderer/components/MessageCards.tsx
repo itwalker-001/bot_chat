@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -168,9 +169,10 @@ export function MessageToolTrace({
     .map(([name, cnt]) => (cnt > 1 ? `${name} ×${cnt}` : name))
     .join(' · ')
   const activeTool = [...tools].reverse().find((t) => t.status === 'running') ?? tools[tools.length - 1]
+  const hasError = tools.some((t) => t.status === 'error')
 
   return (
-    <div className={`trace-root ${isRunning ? 'is-running' : 'is-done'}`}>
+    <div className={`trace-root ${isRunning ? 'is-running' : hasError ? 'is-done has-error' : 'is-done'}`}>
       <button
         type="button"
         className="trace-trigger"
@@ -178,7 +180,13 @@ export function MessageToolTrace({
         onClick={() => setManualOpen((prev) => !(prev ?? isRunning))}
       >
         <span className="trace-trigger-icon">
-          {isRunning ? <Loader2 size={12} className="spin-icon" /> : <Check size={12} />}
+          {isRunning ? (
+            <Loader2 size={12} className="spin-icon" />
+          ) : hasError ? (
+            <AlertCircle size={12} />
+          ) : (
+            <Check size={12} />
+          )}
         </span>
         <span className="trace-trigger-label">
           {isRunning ? (
@@ -191,7 +199,7 @@ export function MessageToolTrace({
             </>
           ) : (
             <>
-              <span>已执行 {tools.length} 个步骤</span>
+              <span>{hasError ? `已执行 ${tools.length} 个步骤（含失败）` : `已执行 ${tools.length} 个步骤`}</span>
               {breakdown && <span className="trace-trigger-meta">{breakdown}</span>}
             </>
           )}
@@ -206,11 +214,21 @@ export function MessageToolTrace({
           {tools.map((tool) => {
             const isOpen = Boolean(expandedToolIds[tool.id])
             const stepRunning = isRunning && tool.status === 'running'
+            const stepError = tool.status === 'error'
             return (
-              <div className={`trace-step ${stepRunning ? 'is-running' : ''} ${isOpen ? 'is-open' : ''}`} key={tool.id}>
+              <div
+                className={`trace-step ${stepRunning ? 'is-running' : ''} ${stepError ? 'is-error' : ''} ${isOpen ? 'is-open' : ''}`}
+                key={tool.id}
+              >
                 <button type="button" className="trace-step-head" onClick={() => onToggleTool(tool.id)}>
                   <span className="trace-step-icon">
-                    {stepRunning ? <Loader2 size={11} className="spin-icon" /> : <ToolSemanticIcon name={tool.name} />}
+                    {stepRunning ? (
+                      <Loader2 size={11} className="spin-icon" />
+                    ) : stepError ? (
+                      <AlertCircle size={11} />
+                    ) : (
+                      <ToolSemanticIcon name={tool.name} />
+                    )}
                   </span>
                   <code className="trace-step-name">{tool.name}</code>
                   <span className="trace-step-target">{tool.target}</span>

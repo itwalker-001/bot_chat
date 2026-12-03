@@ -384,10 +384,10 @@ export class PiAdapter extends BaseAgentAdapter {
 
       case 'message_end': {
         const m = msg.message as Record<string, unknown> | undefined
-        if (m && m.role === 'assistant' && m.stopReason === 'error') {
+        if (m && m.role === 'assistant' && (m.stopReason === 'error' || m.stopReason === 'aborted')) {
           const errMsg =
             (typeof m.errorMessage === 'string' && m.errorMessage.trim()) ||
-            '模型调用返回错误'
+            (m.stopReason === 'aborted' ? '本轮生成已中断' : '模型调用返回错误')
           session.emit({ type: 'error', runId, message: errMsg })
         }
         break
@@ -467,10 +467,10 @@ export class PiAdapter extends BaseAgentAdapter {
       case 'agent_end': {
         const messages = Array.isArray(msg.messages) ? (msg.messages as Array<Record<string, unknown>>) : []
         const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-        if (lastAssistant && lastAssistant.stopReason === 'error') {
+        if (lastAssistant && (lastAssistant.stopReason === 'error' || lastAssistant.stopReason === 'aborted')) {
           const errMsg =
             (typeof lastAssistant.errorMessage === 'string' && lastAssistant.errorMessage.trim()) ||
-            '模型调用失败'
+            (lastAssistant.stopReason === 'aborted' ? '本轮执行已中断' : '模型调用失败')
           session.emit({ type: 'error', runId, message: errMsg })
         }
         session.busy = false

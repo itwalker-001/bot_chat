@@ -1985,6 +1985,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   color: var(--accent);
   opacity: 1;
 }
+.trace-root.has-error .trace-trigger-icon {
+  color: var(--danger-text, #dc2626);
+  opacity: 1;
+}
 .trace-trigger-label {
   display: inline-flex;
   align-items: center;
@@ -2068,6 +2072,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 }
 .trace-step.is-running .trace-step-icon {
   color: var(--accent);
+}
+.trace-step.is-error .trace-step-icon,
+.trace-step.is-error .trace-step-name {
+  color: var(--danger-text, #dc2626);
 }
 .trace-step-name {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

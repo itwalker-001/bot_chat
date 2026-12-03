@@ -400,7 +400,7 @@ export class ChatOrchestrator {
         case 'tool_end': {
           const item = tracker.tools.find((t) => t.id === event.toolId)
           if (item) {
-            item.status = 'done'
+            item.status = event.ok === false ? 'error' : 'done'
             item.output = event.output
           }
           break
@@ -543,6 +543,10 @@ export class ChatOrchestrator {
     const pending = this.pendingApprovals.get(messageId)
     if (!pending) return
     this.pendingApprovals.delete(messageId)
+    const tracker = this.activeRuns.get(pending.sessionKey)
+    if (tracker && tracker.messageId === messageId && tracker.approval) {
+      tracker.approval = { ...tracker.approval, status: decision }
+    }
     const adapter = this.registry.get(pending.engineId)
     if (adapter) {
       await adapter.replyInteraction(pending.sessionKey, {

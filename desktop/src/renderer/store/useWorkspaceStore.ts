@@ -297,7 +297,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                   ? {
                       ...m,
                       tools: (m.tools ?? []).map((t) =>
-                        t.id === event.toolId ? { ...t, status: 'done', output: event.output } : t,
+                        t.id === event.toolId
+                          ? { ...t, status: event.ok === false ? 'error' : 'done', output: event.output }
+                          : t,
                       ),
                     }
                   : m,
