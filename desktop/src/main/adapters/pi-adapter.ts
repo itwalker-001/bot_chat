@@ -283,6 +283,25 @@ export class PiAdapter extends BaseAgentAdapter {
     }
   }
 
+  private async waitForPiIdle(session: ManagedSession, timeoutMs = 15_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline && session.transport.isAlive()) {
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      if (!session.transport.isAlive()) return false
+      try {
+        const state = (await this.sendRpcRequest(session, { type: 'get_state' }, 3000)) as
+          | { isStreaming?: boolean; isCompacting?: boolean }
+          | undefined
+        if (state && !state.isStreaming && !state.isCompacting) {
+          return true
+        }
+      } catch {
+        // Ignore transient get_state failures while waiting for settle
+      }
+    }
+    return false
+  }
+
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, _runId: string): Promise<void> {
     if (input.host.kind === 'remote' && this.sshPool && input.skillsDir) {
       try {
@@ -308,7 +327,31 @@ export class PiAdapter extends BaseAgentAdapter {
     if (input.streamingBehavior) {
       payload.streamingBehavior = input.streamingBehavior
     }
-    await this.sendRpcRequest(session, payload, 15_000)
+    try {
+      await this.sendRpcRequest(session, payload, 15_000)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!input.streamingBehavior && /already processing|streamingBehavior/i.test(msg)) {
+        // Give a brief window in case the previous turn is just finishing; otherwise queue as followUp
+        const idle = await this.waitForPiIdle(session, 1500)
+        if (idle) {
+          await this.sendRpcRequest(session, payload, 15_000)
+          return
+        }
+        session.emit({ type: 'status_notice', runId: _runId, text: '上一轮仍在处理中，已加入后续队列…' })
+        await this.sendRpcRequest(session, { ...payload, streamingBehavior: 'followUp' }, 15_000)
+        return
+      }
+      if (!input.streamingBehavior && /compaction is in progress/i.test(msg)) {
+        session.emit({ type: 'status_notice', runId: _runId, text: '正在等待上下文压缩完成…' })
+        const idle = await this.waitForPiIdle(session, 15_000)
+        if (idle) {
+          await this.sendRpcRequest(session, payload, 15_000)
+          return
+        }
+      }
+      throw err
+    }
   }
 
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
@@ -387,7 +430,7 @@ export class PiAdapter extends BaseAgentAdapter {
         if (m && m.role === 'assistant' && (m.stopReason === 'error' || m.stopReason === 'aborted')) {
           const errMsg =
             (typeof m.errorMessage === 'string' && m.errorMessage.trim()) ||
-            (m.stopReason === 'aborted' ? '本轮生成已中断' : '模型调用返回错误')
+            (m.stopReason === 'aborted' ? '本轮已中断' : '模型调用失败')
           session.emit({ type: 'error', runId, message: errMsg })
         }
         break
@@ -465,12 +508,16 @@ export class PiAdapter extends BaseAgentAdapter {
       }
 
       case 'agent_end': {
+        if (msg.willRetry === true) {
+          session.emit({ type: 'status_notice', runId, text: '请求异常，准备自动重试…' })
+          break
+        }
         const messages = Array.isArray(msg.messages) ? (msg.messages as Array<Record<string, unknown>>) : []
         const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
         if (lastAssistant && (lastAssistant.stopReason === 'error' || lastAssistant.stopReason === 'aborted')) {
           const errMsg =
             (typeof lastAssistant.errorMessage === 'string' && lastAssistant.errorMessage.trim()) ||
-            (lastAssistant.stopReason === 'aborted' ? '本轮执行已中断' : '模型调用失败')
+            (lastAssistant.stopReason === 'aborted' ? '本轮已中断' : '模型调用失败')
           session.emit({ type: 'error', runId, message: errMsg })
         }
         session.busy = false

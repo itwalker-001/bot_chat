@@ -164,21 +164,31 @@ function summarizeInput(toolName, input) {
 function targetsGlobalSkills(toolName, input) {
   if (!input || typeof input !== 'object') return false;
   if (!['write', 'edit', 'bash'].includes(toolName)) return false;
-  const text = [input.path, input.file_path, input.command].filter((v) => typeof v === 'string').join(' ');
+  const text = [input.path, input.file_path, input.command]
+    .filter((v) => typeof v === 'string')
+    .join(' ')
+    .replaceAll('\\', '/');
   if (!text) return false;
-  return /(?:~|\/home\/[^/\s]+|\/Users\/[^/\s]+|%USERPROFILE%|\$HOME)?[\\/]\.(?:pi[\\/]agent|claude|codex)[\\/]skills(?:[\\/]|$|\s|['"])/i.test(text);
+  const re = new RegExp(
+    '(?:~|/home/[^/\\s]+|/Users/[^/\\s]+|[A-Za-z]:/Users/[^/\\s]+|%USERPROFILE%|\\$HOME)?/\\.(?:pi/agent|claude|codex)/skills(?:/|$|\\s|[\'"])',
+    'i',
+  );
+  return re.test(text);
 }
 
 function targetsMemoryFile(toolName, input) {
   if (!input || typeof input !== 'object') return false;
   if (toolName === 'write' || toolName === 'edit') {
-    const p = String(input.path || input.file_path || '').trim();
-    return /(?:^|[\\/])MEMORY\.md$/i.test(p);
+    const p = String(input.path || input.file_path || '').trim().replaceAll('\\', '/').toLowerCase();
+    return p === 'memory.md' || p.endsWith('/memory.md');
   }
   if (toolName === 'bash') {
-    const cmd = String(input.command || '');
-    // Block shell redirection / tee / cp / mv / write commands targeting MEMORY.md
-    return /(?:>|>>|\btee\b|\bcp\b|\bmv\b|\btouch\b|writeFile)[^\n]*?(?:^|[\s"'/\\])MEMORY\.md(?:$|[\s"';&|])/i.test(cmd);
+    const cmd = String(input.command || '').replaceAll('\\', '/');
+    const re = new RegExp(
+      '(?:>|>>|\\btee\\b|\\bcp\\b|\\bmv\\b|\\btouch\\b|writeFile)[^\\n]*?(?:^|[\\s"\'/])MEMORY\\.md(?:$|[\\s"\';&|])',
+      'i',
+    );
+    return re.test(cmd);
   }
   return false;
 }

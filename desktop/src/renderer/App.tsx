@@ -19,6 +19,7 @@ import {
   GitCommitHorizontal,
   Globe,
   HardDrive,
+  History,
   Laptop,
   Layers,
   LockKeyhole,
@@ -81,6 +82,7 @@ import { BotDocDialog } from './components/BotDocDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
 import { MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
+import { SessionHistoryView } from './components/SessionHistoryView'
 import { TerminalView } from './components/TerminalView'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
@@ -175,6 +177,7 @@ export default function App() {
 
   // UI transient states
   const [query, setQuery] = useState('')
+  const [sessionHistoryOpen, setSessionHistoryOpen] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
@@ -356,7 +359,7 @@ export default function App() {
     )
     return tabs.length
       ? tabs
-      : [{ id: defaultTabId(botId, projId), botId, projectId: projId, title: '主会话', kind: 'chat' }]
+      : [{ id: defaultTabId(botId, projId), botId, projectId: projId, title: '主聊天', kind: 'chat' }]
   }
 
   const currentBotTabs = directBotId ? getBotTabs(directBotId) : []
@@ -404,6 +407,60 @@ export default function App() {
       followIfNearBottom(groupScrollRef.current)
     }
   }, [streamingTick, conversation?.kind, primaryTab?.id, secondaryTab?.id])
+
+  useEffect(() => {
+    setSessionHistoryOpen(false)
+  }, [selectedConversationId, activeProjectId])
+
+  // Press Esc to close session history or abort the currently active streaming session
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
+      if (!conversation) return
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper], .lightbox-overlay',
+        )
+      ) {
+        return
+      }
+      if (sessionHistoryOpen) {
+        e.preventDefault()
+        setSessionHistoryOpen(false)
+        return
+      }
+      const activeEl = document.activeElement as HTMLElement | null
+      if (activeEl?.closest('.xterm, .terminal-pane')) return
+
+      const entries = Object.entries(activeStreams)
+      if (entries.length === 0) return
+
+      if (conversation.kind === 'direct') {
+        const focusedTabId = (isSplit && focusedPane === 'secondary' ? secondaryTab?.id : primaryTab?.id) ?? primaryTab?.id
+        const focusedMatch = focusedTabId
+          ? entries.filter(([, info]) => info.conversationId === conversation.id && info.tabId === focusedTabId)
+          : []
+        const targets =
+          focusedMatch.length > 0
+            ? focusedMatch
+            : entries.filter(([, info]) => info.conversationId === conversation.id)
+        if (targets.length === 0) return
+        e.preventDefault()
+        for (const [key] of targets) {
+          void store.abortStream(key)
+        }
+      } else {
+        const targets = entries.filter(([, info]) => info.conversationId === conversation.id && !info.tabId)
+        if (targets.length === 0) return
+        e.preventDefault()
+        for (const [key] of targets) {
+          void store.abortStream(key)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [activeStreams, conversation, focusedPane, isSplit, primaryTab?.id, secondaryTab?.id, sessionHistoryOpen, store])
 
   if (!ready || !activeHost) {
     return (
@@ -1243,7 +1300,7 @@ export default function App() {
                         type="button"
                         className="stop-btn"
                         onClick={() => void store.abortStream(tabSessionKey)}
-                        title="停止生成"
+                        title="停止生成 (Esc)"
                       >
                         <Square size={13} />
                         <span>停止</span>
@@ -1387,7 +1444,7 @@ export default function App() {
                 )}
                 <DropdownMenu.Root>
                   <DropdownMenu.Trigger asChild>
-                    <button className="icon-btn" title="新建会话或 Bot" aria-label="新建会话">
+                    <button className="icon-btn" title="新建聊天或 Bot" aria-label="新建聊天">
                       <Plus size={19} />
                     </button>
                   </DropdownMenu.Trigger>
@@ -1436,7 +1493,7 @@ export default function App() {
             <div className="search">
               <Search size={17} />
               <input
-                aria-label="搜索会话"
+                aria-label="搜索聊天"
                 placeholder={`在「${activeProject?.name ?? '项目'}」内搜索`}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -1484,7 +1541,7 @@ export default function App() {
                   last={messages.filter((m) => m.conversationId === c.id).at(-1)}
                 />
               ))}
-            {!filtered.length && <p className="empty-search">当前空间没有匹配的会话</p>}
+            {!filtered.length && <p className="empty-search">当前空间没有匹配的聊天</p>}
           </div>
         </aside>
 
@@ -1511,7 +1568,7 @@ export default function App() {
                           people[conversation.members[1]]?.model,
                           modelsByEngine[people[conversation.members[1]]?.engine ?? 'pi'],
                         )}{' '}
-                        · {currentBotTabs.length} 个会话
+                        · {currentBotTabs.length} 个聊天
                         {activeHost.status !== 'connected' ? ' · 主机未连接' : ''}
                       </>
                     )}
@@ -1570,7 +1627,7 @@ export default function App() {
               </header>
 
               {conversation.kind === 'direct' && directBotId && (
-                <div className="direct-tabbar" role="tablist" aria-label="Bot 会话标签页">
+                <div className="direct-tabbar" role="tablist" aria-label="Bot 聊天标签页">
                   <div className="direct-tabs">
                     {currentBotTabs.map((tab) => {
                       const isPrimary = primaryTab?.id === tab.id
@@ -1584,12 +1641,15 @@ export default function App() {
                           role="tab"
                           aria-selected={isPrimary || isSecondary}
                           className={`direct-tab ${isCurrentFocused ? 'tab-active' : isPrimary || isSecondary ? 'tab-visible' : ''}`}
-                          onClick={() => void selectTab(directBotId, tab.id)}
+                          onClick={() => {
+                            setSessionHistoryOpen(false)
+                            void selectTab(directBotId, tab.id)
+                          }}
                           onDoubleClick={() => {
                             setEditingTabId(tab.id)
                             setEditingTabTitle(tab.title)
                           }}
-                          title="双击重命名会话"
+                          title="双击重命名聊天"
                         >
                           {tab.kind === 'terminal' ? <TerminalSquare size={13} /> : <MessageCircle size={13} />}
                           {editingTabId === tab.id ? (
@@ -1615,8 +1675,8 @@ export default function App() {
                             <button
                               type="button"
                               className="direct-tab-close"
-                              title="关闭会话"
-                              aria-label={`关闭 ${tab.title}`}
+                              title="关闭标签页（聊天保留在历史中）"
+                              aria-label={`关闭标签页 ${tab.title}`}
                               onClick={(e) => {
                                 e.stopPropagation()
                                 void handleCloseTab(directBotId, tab.id)
@@ -1630,6 +1690,17 @@ export default function App() {
                     })}
                   </div>
                   <div className="direct-tab-actions">
+                    <button
+                      type="button"
+                      className={`tab-history-btn ${sessionHistoryOpen ? 'active' : ''}`}
+                      title="查看与搜索历史聊天"
+                      aria-label="历史聊天"
+                      aria-pressed={sessionHistoryOpen}
+                      onClick={() => setSessionHistoryOpen((v) => !v)}
+                    >
+                      <History size={13} />
+                      <span>历史</span>
+                    </button>
                     {currentBotTabs.length > 1 && (
                       <button
                         type="button"
@@ -1644,9 +1715,9 @@ export default function App() {
                     )}
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger asChild>
-                        <button type="button" className="tab-add-btn" title="新建 AI 对话或 CLI 会话" aria-label="新建会话">
+                        <button type="button" className="tab-add-btn" title="新建 AI 聊天或 CLI 终端" aria-label="新建聊天">
                           <Plus size={14} />
-                          <span>新会话</span>
+                          <span>新聊天</span>
                           <ChevronDown size={12} />
                         </button>
                       </DropdownMenu.Trigger>
@@ -1669,7 +1740,7 @@ export default function App() {
                             <TerminalSquare size={15} />
                             <span>
                               <strong>CLI</strong>
-                              <small>打开交互式终端会话</small>
+                              <small>打开交互式 CLI 终端</small>
                             </span>
                           </DropdownMenu.Item>
                         </DropdownMenu.Content>
@@ -1680,7 +1751,45 @@ export default function App() {
               )}
 
               <div className="chat-body">
-                {conversation.kind === 'direct' && directBotId && primaryTab ? (
+                {conversation.kind === 'direct' && directBotId && sessionHistoryOpen ? (
+                  <SessionHistoryView
+                    projectId={effectiveProjectId}
+                    botId={directBotId}
+                    botName={people[directBotId]?.name ?? 'Bot'}
+                    projectName={activeProject?.kind === 'project' ? activeProject.name : undefined}
+                    activeTabId={primaryTab?.id}
+                    splitTabId={secondaryTab?.id}
+                    activeStreamTabIds={
+                      new Set(
+                        Object.values(activeStreams)
+                          .filter((s) => s.conversationId === conversation.id && s.tabId)
+                          .map((s) => s.tabId!),
+                      )
+                    }
+                    onLoadHistory={store.listSessionHistory}
+                    onSelectSession={async (tabId) => {
+                      const pKey = directPaneKey(effectiveProjectId, directBotId)
+                      const alreadyOpen = currentBotTabs.some((t) => t.id === tabId)
+                      if (alreadyOpen) {
+                        await selectTab(directBotId, tabId)
+                      } else {
+                        await store.restoreSession(directBotId, tabId, pKey)
+                      }
+                      setSessionHistoryOpen(false)
+                    }}
+                    onNewChat={() => {
+                      setSessionHistoryOpen(false)
+                      void openNewTab(directBotId, 'chat')
+                    }}
+                    onDeleteSession={async (tabId) => {
+                      const isOpen = currentBotTabs.some((t) => t.id === tabId)
+                      if (isOpen && currentBotTabs.length > 1) {
+                        await handleCloseTab(directBotId, tabId)
+                      }
+                      await store.deleteSession(directBotId, tabId)
+                    }}
+                  />
+                ) : conversation.kind === 'direct' && directBotId && primaryTab ? (
                   <div className={`chat-panes ${isSplit ? 'split' : ''}`}>
                     {renderDirectPane(directBotId, primaryTab, 'primary')}
                     {secondaryTab && renderDirectPane(directBotId, secondaryTab, 'secondary')}
@@ -1852,7 +1961,7 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => void store.abortStream(key)}
-                                    title="中止该 Bot 输出"
+                                    title="中止该 Bot 输出 (Esc)"
                                   >
                                     <Square size={10} /> 停止
                                   </button>
@@ -2005,7 +2114,7 @@ export default function App() {
           ) : (
             <div className="empty-chat">
               <MessageCircle size={28} />
-              <p>当前主机下暂无会话，点击左上角 + 新建群聊或创建 Bot。</p>
+              <p>当前主机下暂无聊天，点击左上角 + 新建群聊或创建 Bot。</p>
             </div>
           )}
         </main>

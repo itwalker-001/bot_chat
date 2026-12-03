@@ -262,6 +262,22 @@ export function registerIpcHandlers(services: MainServices): void {
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_LIST_SESSION_HISTORY,
+    async (_ev, input: { projectId: string; botId: string; query?: string }) => {
+      return hostStore.listSessionHistory(hostsRegistry.getActiveHost(), input)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_RESTORE_SESSION, async (_ev, botId: string, tabId: string) => {
+    return hostStore.restoreSession(hostsRegistry.getActiveHost(), botId, tabId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_SESSION, async (_ev, botId: string, tabId: string) => {
+    ptyManager.detach(tabId)
+    return hostStore.deleteSession(hostsRegistry.getActiveHost(), botId, tabId)
+  })
+
+  ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_UPDATE_PANE,
     async (_ev, botId: string, pane: BotPaneState) => {
       return hostStore.updatePaneState(hostsRegistry.getActiveHost(), botId, pane)

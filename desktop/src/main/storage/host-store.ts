@@ -30,7 +30,9 @@ import type {
   CreateBotInput,
   CreateGroupInput,
   CreateProjectInput,
+  RestoredSessionResult,
   SendMessageInput,
+  SessionHistoryItem,
   UpdateProjectPatch,
 } from '../../shared/ipc'
 import type { BotFileStore } from './file-store'
@@ -150,6 +152,12 @@ export interface HostStore {
   markRead(host: HostConfig, conversationId: string): Promise<void>
   upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab>
   closeTab(host: HostConfig, botId: string, tabId: string): Promise<void>
+  listSessionHistory(
+    host: HostConfig,
+    input: { projectId: string; botId: string; query?: string },
+  ): Promise<SessionHistoryItem[]>
+  restoreSession(host: HostConfig, botId: string, tabId: string): Promise<RestoredSessionResult | null>
+  deleteSession(host: HostConfig, botId: string, tabId: string): Promise<void>
   updatePaneState(host: HostConfig, botId: string, pane: BotPaneState): Promise<void>
   sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message>
   insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string }): Promise<Message>
@@ -190,6 +198,21 @@ function safeJson<T>(raw: string | null | undefined): T | undefined {
   } catch {
     return undefined
   }
+}
+
+function compactHistoryPreview(raw: string, maxLen = 140): string {
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, '[代码块]')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[#>*_~\[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return ''
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned
+}
+
+function escapeLike(input: string): string {
+  return input.replace(/[\\%_]/g, (ch) => `\\${ch}`)
 }
 
 export class LocalSqliteHostStore implements HostStore {
@@ -433,6 +456,54 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?)').run(new Date().toISOString())
     }
 
+    const migratedV9 = db.prepare('SELECT version FROM schema_migrations WHERE version = 9').get()
+    if (!migratedV9) {
+      const tabCols = db.prepare('PRAGMA table_info(direct_tabs)').all() as Array<{ name: string }>
+      const colNames = new Set(tabCols.map((c) => c.name))
+      if (!colNames.has('archived')) db.exec('ALTER TABLE direct_tabs ADD COLUMN archived INTEGER NOT NULL DEFAULT 0')
+      if (!colNames.has('message_count')) db.exec('ALTER TABLE direct_tabs ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0')
+      if (!colNames.has('first_user_preview')) db.exec('ALTER TABLE direct_tabs ADD COLUMN first_user_preview TEXT')
+      if (!colNames.has('last_message_preview')) db.exec('ALTER TABLE direct_tabs ADD COLUMN last_message_preview TEXT')
+      if (!colNames.has('last_message_time')) db.exec('ALTER TABLE direct_tabs ADD COLUMN last_message_time TEXT')
+      if (!colNames.has('last_active_at')) db.exec('ALTER TABLE direct_tabs ADD COLUMN last_active_at TEXT')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_direct_tabs_history ON direct_tabs(project_id, bot_id, last_active_at DESC)')
+
+      // Backfill summary metadata for existing tabs in one pass
+      const existingTabs = db.prepare('SELECT id, created_at FROM direct_tabs').all() as Array<{
+        id: string
+        created_at: string
+      }>
+      const countStmt = db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE tab_id = ?')
+      const firstUserStmt = db.prepare(
+        "SELECT text FROM messages WHERE tab_id = ? AND sender = 'me' AND TRIM(text) != '' ORDER BY created_at ASC LIMIT 1",
+      )
+      const lastMsgStmt = db.prepare(
+        'SELECT text, time_label, created_at FROM messages WHERE tab_id = ? ORDER BY created_at DESC LIMIT 1',
+      )
+      const updateStmt = db.prepare(`
+        UPDATE direct_tabs
+        SET message_count = ?, first_user_preview = ?, last_message_preview = ?, last_message_time = ?, last_active_at = ?
+        WHERE id = ?
+      `)
+      const backfillTx = db.transaction(() => {
+        for (const t of existingTabs) {
+          const cnt = (countStmt.get(t.id) as { cnt: number }).cnt
+          const firstUser = firstUserStmt.get(t.id) as { text: string } | undefined
+          const lastMsg = lastMsgStmt.get(t.id) as { text: string; time_label: string; created_at: string } | undefined
+          updateStmt.run(
+            cnt,
+            firstUser?.text ? compactHistoryPreview(firstUser.text, 64) : null,
+            lastMsg?.text ? compactHistoryPreview(lastMsg.text, 160) : null,
+            lastMsg?.time_label ?? null,
+            lastMsg?.created_at ?? t.created_at,
+            t.id,
+          )
+        }
+      })
+      backfillTx()
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?)').run(new Date().toISOString())
+    }
+
     this.dbs.set(host.id, db)
     return db
   }
@@ -541,7 +612,9 @@ export class LocalSqliteHostStore implements HostStore {
       members: (memberStmt.all(String(r.id)) as Array<{ member_id: string }>).map((m) => m.member_id),
     }))
 
-    const tabRows = db.prepare('SELECT * FROM direct_tabs ORDER BY sort_order ASC, created_at ASC').all() as Array<Record<string, unknown>>
+    const tabRows = db
+      .prepare('SELECT * FROM direct_tabs WHERE COALESCE(archived, 0) = 0 ORDER BY sort_order ASC, created_at ASC')
+      .all() as Array<Record<string, unknown>>
     const directTabs: DirectTab[] = tabRows.map((r) => ({
       id: String(r.id),
       botId: String(r.bot_id),
@@ -582,7 +655,15 @@ export class LocalSqliteHostStore implements HostStore {
       artifactsByMsg.set(msgId, list)
     }
 
-    const msgRows = db.prepare('SELECT * FROM messages ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
+    // Skip loading messages belonging to archived historical sessions; they are lazy-loaded on click
+    const msgRows = db
+      .prepare(`
+        SELECT m.* FROM messages m
+        LEFT JOIN direct_tabs t ON m.tab_id = t.id
+        WHERE m.tab_id IS NULL OR COALESCE(t.archived, 0) = 0
+        ORDER BY m.created_at ASC
+      `)
+      .all() as Array<Record<string, unknown>>
     const messages: Message[] = msgRows.map((r) => {
       const id = String(r.id)
       const arts = artifactsByMsg.get(id)
@@ -1090,6 +1171,166 @@ export class LocalSqliteHostStore implements HostStore {
 
   async closeTab(host: HostConfig, botId: string, tabId: string): Promise<void> {
     const db = this.openDb(host)
+    const row = db
+      .prepare('SELECT message_count, external_session_id FROM direct_tabs WHERE id = ? AND bot_id = ?')
+      .get(tabId, botId) as { message_count?: number; external_session_id?: string | null } | undefined
+    if (!row) return
+    if ((row.message_count ?? 0) > 0 || Boolean(row.external_session_id)) {
+      // Preserve session in SQLite history; closing tab only hides it from the open tab bar
+      db.prepare('UPDATE direct_tabs SET archived = 1 WHERE id = ? AND bot_id = ?').run(tabId, botId)
+      return
+    }
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM direct_tabs WHERE id = ? AND bot_id = ?').run(tabId, botId)
+      db.prepare('DELETE FROM messages WHERE tab_id = ?').run(tabId)
+    })
+    tx()
+  }
+
+  async listSessionHistory(
+    host: HostConfig,
+    input: { projectId: string; botId: string; query?: string },
+  ): Promise<SessionHistoryItem[]> {
+    const db = this.openDb(host)
+    const q = input.query?.trim()
+    const rows = q
+      ? (db
+          .prepare(`
+            SELECT id, bot_id, project_id, title, first_user_preview, kind, cwd, branch,
+                   COALESCE(archived, 0) AS archived,
+                   COALESCE(message_count, 0) AS message_count,
+                   last_message_preview, last_message_time,
+                   COALESCE(last_active_at, created_at) AS last_active_at
+            FROM direct_tabs
+            WHERE project_id = ? AND bot_id = ?
+              AND (
+                title LIKE ? ESCAPE '\\'
+                OR COALESCE(first_user_preview, '') LIKE ? ESCAPE '\\'
+                OR COALESCE(last_message_preview, '') LIKE ? ESCAPE '\\'
+                OR COALESCE(branch, '') LIKE ? ESCAPE '\\'
+              )
+            ORDER BY COALESCE(last_active_at, created_at) DESC
+            LIMIT 200
+          `)
+          .all(
+            input.projectId,
+            input.botId,
+            `%${escapeLike(q)}%`,
+            `%${escapeLike(q)}%`,
+            `%${escapeLike(q)}%`,
+            `%${escapeLike(q)}%`,
+          ) as Array<Record<string, unknown>>)
+      : (db
+          .prepare(`
+            SELECT id, bot_id, project_id, title, first_user_preview, kind, cwd, branch,
+                   COALESCE(archived, 0) AS archived,
+                   COALESCE(message_count, 0) AS message_count,
+                   last_message_preview, last_message_time,
+                   COALESCE(last_active_at, created_at) AS last_active_at
+            FROM direct_tabs
+            WHERE project_id = ? AND bot_id = ?
+            ORDER BY COALESCE(last_active_at, created_at) DESC
+            LIMIT 200
+          `)
+          .all(input.projectId, input.botId) as Array<Record<string, unknown>>)
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      botId: String(r.bot_id),
+      projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
+      title: String(r.title),
+      firstUserPreview: r.first_user_preview ? String(r.first_user_preview) : undefined,
+      kind: r.kind as 'chat' | 'terminal',
+      cwd: r.cwd ? String(r.cwd) : undefined,
+      branch: r.branch ? String(r.branch) : undefined,
+      archived: Boolean(r.archived),
+      messageCount: Number(r.message_count ?? 0),
+      lastMessagePreview: r.last_message_preview ? String(r.last_message_preview) : undefined,
+      lastMessageTime: r.last_message_time ? String(r.last_message_time) : undefined,
+      lastActiveAt: String(r.last_active_at ?? ''),
+    }))
+  }
+
+  async restoreSession(host: HostConfig, botId: string, tabId: string): Promise<RestoredSessionResult | null> {
+    const db = this.openDb(host)
+    const row = db
+      .prepare('SELECT * FROM direct_tabs WHERE id = ? AND bot_id = ?')
+      .get(tabId, botId) as Record<string, unknown> | undefined
+    if (!row) return null
+
+    if (row.archived) {
+      db.prepare('UPDATE direct_tabs SET archived = 0 WHERE id = ? AND bot_id = ?').run(tabId, botId)
+    }
+
+    const tab: DirectTab = {
+      id: String(row.id),
+      botId: String(row.bot_id),
+      projectId: row.project_id ? String(row.project_id) : DEFAULT_PROJECT_ID,
+      title: String(row.title),
+      kind: row.kind as 'chat' | 'terminal',
+      cwd: row.cwd ? String(row.cwd) : undefined,
+      branch: row.branch ? String(row.branch) : undefined,
+      externalSessionId: row.external_session_id ? String(row.external_session_id) : undefined,
+      handoff: safeJson(row.handoff_json as string | null),
+    }
+
+    const msgRows = db
+      .prepare('SELECT * FROM messages WHERE tab_id = ? ORDER BY created_at ASC')
+      .all(tabId) as Array<Record<string, unknown>>
+
+    const artifactsByMsg = new Map<string, ArtifactRef[]>()
+    if (msgRows.length > 0) {
+      const msgIds = msgRows.map((r) => String(r.id))
+      const placeholders = msgIds.map(() => '?').join(',')
+      const artRows = db
+        .prepare(`SELECT * FROM artifacts WHERE message_id IN (${placeholders}) ORDER BY created_at ASC`)
+        .all(...msgIds) as Array<Record<string, unknown>>
+      for (const r of artRows) {
+        const msgId = r.message_id ? String(r.message_id) : ''
+        if (!msgId) continue
+        const list = artifactsByMsg.get(msgId) ?? []
+        list.push({
+          id: String(r.id),
+          kind: r.kind as ArtifactRef['kind'],
+          title: String(r.title),
+          ref: String(r.ref),
+          summary: String(r.summary ?? ''),
+          access: r.access as 'read-only' | 'branch-from',
+          producerBotId: String(r.producer_bot_id),
+          preview: r.preview ? String(r.preview) : undefined,
+        })
+        artifactsByMsg.set(msgId, list)
+      }
+    }
+
+    const messages: Message[] = msgRows.map((r) => {
+      const id = String(r.id)
+      const arts = artifactsByMsg.get(id)
+      const rawAttachments = safeJson<MessageAttachment[]>(r.attachments_json as string | null)
+      const attachments = rawAttachments?.length
+        ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
+        : undefined
+      return {
+        id,
+        conversationId: String(r.conversation_id),
+        tabId: r.tab_id ? String(r.tab_id) : undefined,
+        sender: String(r.sender),
+        text: String(r.text),
+        time: String(r.time_label),
+        label: r.label ? String(r.label) : undefined,
+        routes: safeJson(r.routes_json as string | null),
+        tools: safeJson(r.tools_json as string | null),
+        approval: safeJson(r.approval_json as string | null),
+        ...(arts?.length ? { artifacts: arts } : {}),
+        ...(attachments?.length ? { attachments } : {}),
+      }
+    })
+
+    return { tab, messages }
+  }
+
+  async deleteSession(host: HostConfig, botId: string, tabId: string): Promise<void> {
+    const db = this.openDb(host)
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM direct_tabs WHERE id = ? AND bot_id = ?').run(tabId, botId)
       db.prepare('DELETE FROM messages WHERE tab_id = ?').run(tabId)
@@ -1200,6 +1441,28 @@ export class LocalSqliteHostStore implements HostStore {
       now,
     )
 
+    if (input.tabId) {
+      const botId = input.conversationId.includes('::') ? input.conversationId.split('::')[1] : input.conversationId
+      const projId =
+        input.projectId ?? (input.conversationId.includes('::') ? input.conversationId.split('::')[0] : DEFAULT_PROJECT_ID)
+      db.prepare(`
+        INSERT OR IGNORE INTO direct_tabs(id, bot_id, project_id, title, kind, sort_order, created_at, last_active_at)
+        VALUES (?, ?, ?, 'AI 对话', 'chat', 0, ?, ?)
+      `).run(input.tabId, botId, projId, now, now)
+      const preview = compactHistoryPreview(input.text, 160) || (input.attachments?.length ? `[附件 ×${input.attachments.length}]` : '')
+      const firstPreview = compactHistoryPreview(input.text, 64)
+      db.prepare(`
+        UPDATE direct_tabs
+        SET archived = 0,
+            message_count = COALESCE(message_count, 0) + 1,
+            first_user_preview = COALESCE(first_user_preview, ?),
+            last_message_preview = ?,
+            last_message_time = ?,
+            last_active_at = ?
+        WHERE id = ?
+      `).run(firstPreview || null, preview || null, time, now, input.tabId)
+    }
+
     return {
       id,
       conversationId: input.conversationId,
@@ -1225,6 +1488,15 @@ export class LocalSqliteHostStore implements HostStore {
       INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
     `).run(id, input.conversationId, input.tabId ?? null, input.sender, text, time, now)
+    if (input.tabId) {
+      db.prepare(`
+        UPDATE direct_tabs
+        SET message_count = COALESCE(message_count, 0) + 1,
+            last_message_time = ?,
+            last_active_at = ?
+        WHERE id = ?
+      `).run(time, now, input.tabId)
+    }
     return {
       id,
       conversationId: input.conversationId,
@@ -1242,8 +1514,8 @@ export class LocalSqliteHostStore implements HostStore {
     patch: { text?: string; tools?: Message['tools']; approval?: Message['approval'] },
   ): Promise<void> {
     const db = this.openDb(host)
-    const row = db.prepare('SELECT text, tools_json, approval_json FROM messages WHERE id = ?').get(messageId) as
-      | { text: string; tools_json: string | null; approval_json: string | null }
+    const row = db.prepare('SELECT tab_id, text, tools_json, approval_json FROM messages WHERE id = ?').get(messageId) as
+      | { tab_id: string | null; text: string; tools_json: string | null; approval_json: string | null }
       | undefined
     if (!row) return
     const nextText = patch.text !== undefined ? patch.text : row.text
@@ -1255,6 +1527,16 @@ export class LocalSqliteHostStore implements HostStore {
       nextApproval,
       messageId,
     )
+    if (row.tab_id && patch.text !== undefined && patch.text.trim()) {
+      const preview = compactHistoryPreview(patch.text, 160)
+      if (preview) {
+        db.prepare('UPDATE direct_tabs SET last_message_preview = ?, last_active_at = ? WHERE id = ?').run(
+          preview,
+          new Date().toISOString(),
+          row.tab_id,
+        )
+      }
+    }
   }
 
   async updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void> {

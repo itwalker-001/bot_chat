@@ -283,8 +283,8 @@ export function ModelFields({
   }, [engine])
 
   const detected = availableEngines ?? []
-  const visibleEngines: EngineId[] = detected
-  const engineAvailable = detected.length === 0 || detected.includes(engine)
+  const visibleEngines: EngineId[] = ['pi', 'agy']
+  const engineAvailable = visibleEngines.includes(engine) && detected.includes(engine)
 
   const options: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
     dynamicModels && dynamicModels.length > 0
@@ -307,18 +307,22 @@ export function ModelFields({
       <div className="model-picker-top">
         <div className="model-adapter-tabs" role="tablist" aria-label="适配器">
           {visibleEngines.map((id) => {
-            const active = engine === id
+            const installed = detected.includes(id)
+            const active = installed && engine === id
             const name = engineNames[id] ?? id
             return (
               <button
                 key={id}
                 type="button"
                 role="tab"
+                disabled={!installed}
                 aria-selected={active}
-                aria-label={name}
-                title={name}
-                className={`model-adapter-tab ${active ? 'active' : ''}`}
+                aria-disabled={!installed}
+                aria-label={installed ? name : `${name}（未安装）`}
+                title={installed ? name : `${name}（当前主机未安装，不可用）`}
+                className={`model-adapter-tab ${active ? 'active' : ''} ${!installed ? 'is-missing' : ''}`}
                 onClick={() => {
+                  if (!installed) return
                   if (engine !== id) {
                     onEngine(id)
                     onModel('')
@@ -333,7 +337,7 @@ export function ModelFields({
           })}
         </div>
         <span className="model-active-engine-name" title={engineNames[engine] ?? engine}>
-          {engineAvailable ? (engineNames[engine] ?? engine) : '请选择适配器'}
+          {engineAvailable ? (engineNames[engine] ?? engine) : '未检测到可用适配器'}
         </span>
         {onRefreshModels && engineAvailable && (
           <button

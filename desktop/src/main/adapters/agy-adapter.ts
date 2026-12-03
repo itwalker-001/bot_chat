@@ -237,8 +237,9 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (effort) {
       args.push('--effort', effort)
     }
-    if (input.externalSessionId?.trim()) {
-      args.push('--conversation', input.externalSessionId.trim())
+    const safeSessionId = input.externalSessionId?.trim()
+    if (safeSessionId && !/[\\/]/.test(safeSessionId) && !safeSessionId.endsWith('.jsonl')) {
+      args.push('--conversation', safeSessionId)
     }
 
     const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'

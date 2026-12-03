@@ -28,6 +28,7 @@ import type {
   CreateProjectInput,
   HostProfilePatch,
   SaveAttachmentInput,
+  SessionHistoryItem,
   UpdateProjectPatch,
   UpsertHostInput,
 } from '@shared/ipc'
@@ -86,6 +87,9 @@ interface WorkspaceState {
   deleteArtifact(artifactId: string): Promise<void>
   upsertTab(tab: DirectTab): Promise<void>
   closeTab(botId: string, tabId: string, paneKey: string, nextPane: BotPaneState): Promise<void>
+  listSessionHistory(projectId: string, botId: string, query?: string): Promise<SessionHistoryItem[]>
+  restoreSession(botId: string, tabId: string, paneKey: string): Promise<boolean>
+  deleteSession(botId: string, tabId: string): Promise<void>
   updatePaneState(paneKey: string, pane: BotPaneState): Promise<void>
   sendMessage(input: {
     conversationId: string
@@ -129,7 +133,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeStreams: {},
 
   async refreshAvailableEngines() {
-    const candidates: EngineId[] = ['pi', 'agy', 'claude-code', 'codex']
+    const candidates: EngineId[] = ['pi', 'agy']
     const checks = await Promise.all(
       candidates.map(async (eng) => {
         try {
@@ -405,7 +409,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const saved = await window.desktopApi.proxy.set(config)
     set({ proxy: saved })
     const available = get().availableEngines
-    for (const eng of available.length ? available : (['pi', 'agy', 'claude-code', 'codex'] as EngineId[])) {
+    for (const eng of available.length ? available : (['pi', 'agy'] as EngineId[])) {
       void get().refreshModels(eng)
     }
     return saved
@@ -678,6 +682,40 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       directTabs: s.directTabs.filter((t) => t.id !== tabId),
       messages: s.messages.filter((m) => m.tabId !== tabId),
       paneState: { ...s.paneState, [paneKey]: nextPane },
+    }))
+  },
+
+  async listSessionHistory(projectId, botId, query) {
+    return window.desktopApi.workspace.listSessionHistory({ projectId, botId, query })
+  },
+
+  async restoreSession(botId, tabId, paneKey) {
+    const res = await window.desktopApi.workspace.restoreSession(botId, tabId)
+    if (!res) return false
+    const currentPane = get().paneState[paneKey]
+    const nextPane: BotPaneState = {
+      activeTabId: res.tab.id,
+      splitTabId: currentPane?.splitTabId === res.tab.id ? null : (currentPane?.splitTabId ?? null),
+    }
+    await window.desktopApi.workspace.updatePaneState(paneKey, nextPane)
+    set((s) => {
+      const hasTab = s.directTabs.some((t) => t.id === res.tab.id)
+      const existingIds = new Set(s.messages.map((m) => m.id))
+      const newMsgs = res.messages.filter((m) => !existingIds.has(m.id))
+      return {
+        directTabs: hasTab ? s.directTabs.map((t) => (t.id === res.tab.id ? res.tab : t)) : [...s.directTabs, res.tab],
+        messages: newMsgs.length > 0 ? [...s.messages, ...newMsgs] : s.messages,
+        paneState: { ...s.paneState, [paneKey]: nextPane },
+      }
+    })
+    return true
+  },
+
+  async deleteSession(botId, tabId) {
+    await window.desktopApi.workspace.deleteSession(botId, tabId)
+    set((s) => ({
+      directTabs: s.directTabs.filter((t) => t.id !== tabId),
+      messages: s.messages.filter((m) => m.tabId !== tabId),
     }))
   },
 

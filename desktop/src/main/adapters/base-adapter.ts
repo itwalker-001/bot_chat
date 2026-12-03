@@ -225,13 +225,25 @@ export abstract class BaseAgentAdapter {
   }
 
   async sendMessage(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<string> {
+    const existing = this.sessions.get(input.sessionKey)
+    if (existing && existing.transport.isAlive() && existing.busy) {
+      throw new Error('当前会话仍在处理上一轮任务，请等待完成后再发送或先停止当前任务')
+    }
     const session = await this.ensureSession(input, emit)
     const runId = crypto.randomUUID()
     session.activeRunId = runId
     session.busy = true
     session.lastUsedAt = Date.now()
-    await this.dispatchPrompt(session, input, runId)
-    return runId
+    try {
+      await this.dispatchPrompt(session, input, runId)
+      return runId
+    } catch (err) {
+      if (session.activeRunId === runId) {
+        session.busy = false
+        session.activeRunId = null
+      }
+      throw err
+    }
   }
 
   async abort(sessionKey: string): Promise<void> {

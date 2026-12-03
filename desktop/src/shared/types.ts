@@ -231,6 +231,7 @@ export interface Message {
   artifacts?: ArtifactRef[]
   attachments?: MessageAttachment[]
   streaming?: boolean
+  statusNotice?: string
 }
 
 export interface HostDbSnapshot {

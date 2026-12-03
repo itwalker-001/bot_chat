@@ -32,6 +32,34 @@ interface DirectProgressItem {
   text: string
 }
 
+function encodeExternalSessionId(engineId: string, hostId: string, rawId: string): string {
+  const trimmed = rawId.trim()
+  if (!trimmed) return ''
+  return `${engineId}@${hostId}::${trimmed}`
+}
+
+function decodeExternalSessionId(stored: string | undefined, engineId: string, host: HostConfig): string | undefined {
+  const trimmed = stored?.trim()
+  if (!trimmed) return undefined
+  const scopedMatch = trimmed.match(/^([a-z0-9_-]+)@([^:]+)::([\s\S]+)$/i)
+  if (scopedMatch) {
+    const [, savedEngine, savedHostId, rawId] = scopedMatch
+    if (savedEngine !== engineId || savedHostId !== host.id) {
+      return undefined
+    }
+    return rawId.trim() || undefined
+  }
+  // Legacy untagged session IDs from older versions: validate format against target engine & host
+  const looksLikePath = /[\\/]/.test(trimmed) || trimmed.endsWith('.jsonl')
+  if (engineId === 'pi') {
+    if (!trimmed.endsWith('.jsonl')) return undefined
+    if (host.kind === 'remote' && !trimmed.startsWith('/')) return undefined
+    return trimmed
+  }
+  if (looksLikePath) return undefined
+  return trimmed
+}
+
 function formatGroupHandoffPrompt(
   groupName: string,
   route: RoutePreview,
@@ -186,7 +214,7 @@ export class ChatOrchestrator {
       }),
       promptText: appendAttachmentHint(userText, attachments, engineId),
       attachments,
-      externalSessionId: tab?.externalSessionId,
+      externalSessionId: decodeExternalSessionId(tab?.externalSessionId, engineId, execHost),
       sessionDir,
       skillsDir,
       toolPolicy: bot.toolPolicy,
@@ -377,7 +405,11 @@ export class ChatOrchestrator {
       switch (event.type) {
         case 'session_ready':
           if (tabId) {
-            void this.hostStore.updateTabSessionId(storageHost, tabId, event.externalSessionId)
+            void this.hostStore.updateTabSessionId(
+              storageHost,
+              tabId,
+              encodeExternalSessionId(engineId, execHost.id, event.externalSessionId),
+            )
           }
           break
         case 'text_delta':

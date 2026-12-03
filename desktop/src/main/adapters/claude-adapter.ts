@@ -205,8 +205,9 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     if (input.thinkingLevel) {
       args.push('--effort', input.thinkingLevel)
     }
-    if (input.externalSessionId?.trim()) {
-      args.push('--resume', input.externalSessionId.trim())
+    const safeSessionId = input.externalSessionId?.trim()
+    if (safeSessionId && !/[\\/]/.test(safeSessionId) && !safeSessionId.endsWith('.jsonl')) {
+      args.push('--resume', safeSessionId)
     }
     if (input.systemPrompt?.trim()) {
       args.push('--append-system-prompt', input.systemPrompt.trim())

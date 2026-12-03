@@ -94,6 +94,27 @@ export interface SaveAttachmentInput {
   base64: string
 }
 
+export interface SessionHistoryItem {
+  id: string
+  botId: string
+  projectId: string
+  title: string
+  firstUserPreview?: string
+  kind: 'chat' | 'terminal'
+  cwd?: string
+  branch?: string
+  archived: boolean
+  messageCount: number
+  lastMessagePreview?: string
+  lastMessageTime?: string
+  lastActiveAt: string
+}
+
+export interface RestoredSessionResult {
+  tab: DirectTab
+  messages: Message[]
+}
+
 export interface BotDocChangedEvent {
   hostId: string
   botId: string
@@ -193,6 +214,9 @@ export const IPC_CHANNELS = {
   WORKSPACE_MARK_READ: 'workspace:markRead',
   WORKSPACE_UPSERT_TAB: 'workspace:upsertTab',
   WORKSPACE_CLOSE_TAB: 'workspace:closeTab',
+  WORKSPACE_LIST_SESSION_HISTORY: 'workspace:listSessionHistory',
+  WORKSPACE_RESTORE_SESSION: 'workspace:restoreSession',
+  WORKSPACE_DELETE_SESSION: 'workspace:deleteSession',
   WORKSPACE_UPDATE_PANE: 'workspace:updatePane',
   WORKSPACE_SEND_MESSAGE: 'workspace:sendMessage',
   WORKSPACE_RESOLVE_APPROVAL: 'workspace:resolveApproval',
@@ -265,6 +289,9 @@ export interface DesktopApi {
     markRead(conversationId: string): Promise<void>
     upsertTab(tab: DirectTab): Promise<DirectTab>
     closeTab(botId: string, tabId: string): Promise<void>
+    listSessionHistory(input: { projectId: string; botId: string; query?: string }): Promise<SessionHistoryItem[]>
+    restoreSession(botId: string, tabId: string): Promise<RestoredSessionResult | null>
+    deleteSession(botId: string, tabId: string): Promise<void>
     updatePaneState(botId: string, pane: BotPaneState): Promise<void>
     sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
     resolveApproval(input: { messageId: string; decision: 'approved' | 'rejected' }): Promise<Message | null>

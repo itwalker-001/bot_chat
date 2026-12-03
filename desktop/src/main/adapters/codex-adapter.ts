@@ -170,7 +170,10 @@ export class CodexAdapter extends BaseAgentAdapter {
   }
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
-    const isResume = Boolean(input.externalSessionId?.trim())
+    const rawSessionId = input.externalSessionId?.trim()
+    const safeSessionId =
+      rawSessionId && !/[\\/]/.test(rawSessionId) && !rawSessionId.endsWith('.jsonl') ? rawSessionId : ''
+    const isResume = Boolean(safeSessionId)
     const args: string[] = isResume
       ? ['exec', 'resume', '--json', '--skip-git-repo-check']
       : ['exec', '--json', '--skip-git-repo-check']
@@ -202,7 +205,7 @@ export class CodexAdapter extends BaseAgentAdapter {
     }
 
     if (isResume) {
-      args.push(input.externalSessionId!.trim(), '-')
+      args.push(safeSessionId, '-')
     } else {
       args.push('-')
     }
