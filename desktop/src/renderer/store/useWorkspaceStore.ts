@@ -74,6 +74,7 @@ interface WorkspaceState {
   createProject(input: CreateProjectInput): Promise<void>
   updateProject(projectId: string, patch: UpdateProjectPatch): Promise<void>
   deleteProject(projectId: string): Promise<void>
+  reorderProjects(projectIds: string[]): Promise<void>
   toggleProjectBot(projectId: string, botId: string): Promise<void>
   writeProjectMemory(projectId: string, content: string): Promise<void>
 
@@ -512,6 +513,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         selectedConversationId: firstGroup?.id ?? nextConvs[0]?.id ?? '',
       }
     })
+  },
+
+  async reorderProjects(projectIds) {
+    const prevProjects = get().projects
+    const generalProjects = prevProjects.filter((p) => p.kind === 'general')
+    const projectMap = new Map(prevProjects.filter((p) => p.kind === 'project').map((p) => [p.id, p]))
+    const ordered: Project[] = []
+    const seen = new Set<string>()
+    for (const id of projectIds) {
+      const p = projectMap.get(id)
+      if (p && !seen.has(id)) {
+        ordered.push(p)
+        seen.add(id)
+      }
+    }
+    for (const p of prevProjects) {
+      if (p.kind === 'project' && !seen.has(p.id)) {
+        ordered.push(p)
+      }
+    }
+    const nextProjects = [...generalProjects, ...ordered]
+    set({ projects: nextProjects })
+    try {
+      await window.desktopApi.workspace.reorderProjects(ordered.map((p) => p.id))
+    } catch (err) {
+      set({ projects: prevProjects })
+      throw err
+    }
   },
 
   async toggleProjectBot(projectId, botId) {

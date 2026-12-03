@@ -449,6 +449,10 @@ export function registerIpcHandlers(services: MainServices): void {
     return hostStore.deleteProject(hostsRegistry.getActiveHost(), projectId)
   })
 
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_REORDER_PROJECTS, async (_ev, projectIds: string[]) => {
+    return hostStore.reorderProjects(hostsRegistry.getActiveHost(), projectIds)
+  })
+
   ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_TOGGLE_PROJECT_BOT,
     async (_ev, projectId: string, botId: string) => {

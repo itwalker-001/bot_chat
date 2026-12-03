@@ -75,6 +75,7 @@ const desktopApi: DesktopApi = {
     createProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, input),
     updateProject: (projectId, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_PROJECT, projectId, patch),
     deleteProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_PROJECT, projectId),
+    reorderProjects: (projectIds) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REORDER_PROJECTS, projectIds),
     toggleProjectBot: (projectId, botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_TOGGLE_PROJECT_BOT, projectId, botId),
     setActiveProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SET_ACTIVE_PROJECT, projectId),
     writeProjectMemory: (projectId, content) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WRITE_PROJECT_MEMORY, projectId, content),

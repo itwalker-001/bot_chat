@@ -310,6 +310,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   align-items: center;
   gap: 8px;
 }
+.rail-project-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .rail-project-btn {
   position: relative;
   width: 36px;
@@ -325,7 +331,57 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   letter-spacing: -0.02em;
   overflow: visible;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  touch-action: none;
+  user-select: none;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease, transform 0.14s ease;
+}
+.rail-project-btn.is-dragging {
+  opacity: 0.3;
+  transform: scale(0.92);
+}
+.rail-projects.is-reordering .rail-project-btn:not(.active):hover {
+  border-color: var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+.rail-projects.is-reordering .rail-project-btn.has-logo:not(.active):hover {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.rail-drop-indicator {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 32px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--bg-rail), 0 0 8px color-mix(in srgb, var(--accent) 50%, transparent);
+  pointer-events: none;
+  z-index: 4;
+}
+.rail-drop-indicator.is-before {
+  top: -5.25px;
+}
+.rail-drop-indicator.is-after {
+  bottom: -5.25px;
+}
+.rail-project-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9999;
+  transform: scale(1.06);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24), 0 0 0 2px var(--accent);
+  transition: none;
+}
+.rail-project-ghost::before {
+  display: none;
+}
+body.is-dragging-project,
+body.is-dragging-project * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 .rail-project-btn.has-logo {
   border-color: transparent;

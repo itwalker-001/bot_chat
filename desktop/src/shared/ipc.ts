@@ -235,6 +235,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_CREATE_PROJECT: 'workspace:createProject',
   WORKSPACE_UPDATE_PROJECT: 'workspace:updateProject',
   WORKSPACE_DELETE_PROJECT: 'workspace:deleteProject',
+  WORKSPACE_REORDER_PROJECTS: 'workspace:reorderProjects',
   WORKSPACE_TOGGLE_PROJECT_BOT: 'workspace:toggleProjectBot',
   WORKSPACE_SET_ACTIVE_PROJECT: 'workspace:setActiveProject',
   WORKSPACE_WRITE_PROJECT_MEMORY: 'workspace:writeProjectMemory',
@@ -317,6 +318,7 @@ export interface DesktopApi {
     createProject(input: CreateProjectInput): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }>
     updateProject(projectId: string, patch: UpdateProjectPatch): Promise<Project>
     deleteProject(projectId: string): Promise<void>
+    reorderProjects(projectIds: string[]): Promise<void>
     toggleProjectBot(projectId: string, botId: string): Promise<Project>
     setActiveProject(projectId: string): Promise<void>
     writeProjectMemory(projectId: string, content: string): Promise<void>

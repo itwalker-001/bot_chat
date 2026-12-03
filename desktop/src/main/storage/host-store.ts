@@ -140,6 +140,7 @@ export interface HostStore {
   updateProject(host: HostConfig, projectId: string, patch: UpdateProjectPatch): Promise<Project>
   resetProjectsHost(host: HostConfig, removedHostId: string): Promise<void>
   deleteProject(host: HostConfig, projectId: string): Promise<void>
+  reorderProjects(host: HostConfig, projectIds: string[]): Promise<void>
   toggleProjectBot(host: HostConfig, projectId: string, botId: string): Promise<Project>
   setActiveProject(host: HostConfig, projectId: string): Promise<void>
   createBot(host: HostConfig, input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }>
@@ -734,7 +735,10 @@ export class LocalSqliteHostStore implements HostStore {
     const hostId = input.hostId?.trim() || 'local'
     const rootPath = input.rootPath?.trim() || undefined
     const botIds = Array.from(new Set(input.botIds))
-    const sortOrder = (db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt
+    const maxSortOrder = (
+      db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM projects').get() as { maxOrder: number }
+    ).maxOrder
+    const sortOrder = maxSortOrder + 1
 
     const groupId = `${id}-group`
     const groupName = `${name} 项目群`
@@ -863,6 +867,37 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare('DELETE FROM direct_tabs WHERE project_id = ?').run(projectId)
       db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
       db.prepare('UPDATE projects SET is_active = 1 WHERE id = ?').run(DEFAULT_PROJECT_ID)
+    })
+    tx()
+  }
+
+  async reorderProjects(host: HostConfig, projectIds: string[]): Promise<void> {
+    const db = this.openDb(host)
+    const existingRows = db
+      .prepare("SELECT id FROM projects WHERE kind = 'project' ORDER BY sort_order ASC, created_at ASC")
+      .all() as Array<{ id: string }>
+    const existingSet = new Set(existingRows.map((r) => r.id))
+    const ordered: string[] = []
+    const seen = new Set<string>()
+    for (const id of projectIds) {
+      if (existingSet.has(id) && !seen.has(id)) {
+        ordered.push(id)
+        seen.add(id)
+      }
+    }
+    for (const row of existingRows) {
+      if (!seen.has(row.id)) {
+        ordered.push(row.id)
+      }
+    }
+    const now = new Date().toISOString()
+    const updateGeneral = db.prepare("UPDATE projects SET sort_order = 0 WHERE kind = 'general'")
+    const updateProject = db.prepare('UPDATE projects SET sort_order = ?, updated_at = ? WHERE id = ?')
+    const tx = db.transaction(() => {
+      updateGeneral.run()
+      ordered.forEach((id, idx) => {
+        updateProject.run(idx + 1, now, id)
+      })
     })
     tx()
   }

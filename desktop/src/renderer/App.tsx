@@ -82,6 +82,7 @@ import {
 import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './components/ModelFields'
 import { BotDocDialog } from './components/BotDocDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
+import { ProjectRailList } from './components/ProjectRailList'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
 import { MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
 import { SessionHistoryView } from './components/SessionHistoryView'
@@ -1429,31 +1430,13 @@ export default function App() {
               </button>
             ))}
           <div className="rail-divider" />
-          <div className="rail-projects">
-            {projects
-              .filter((p) => p.kind === 'project')
-              .map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`rail-project-btn ${p.logo ? 'has-logo' : ''} ${activeProject?.id === p.id ? 'active' : ''}`}
-                  title={`${p.name}${p.rootPath ? ` · ${p.rootPath}` : ''}`}
-                  aria-label={p.name}
-                  onClick={() => void store.switchProject(p.id)}
-                >
-                  {p.logo ? <img src={p.logo} alt="" /> : <span>{p.initials}</span>}
-                </button>
-              ))}
-            <button
-              type="button"
-              className="rail-project-add"
-              title="新建项目空间"
-              aria-label="新建项目空间"
-              onClick={() => setCreateProjectOpen(true)}
-            >
-              <Plus size={17} />
-            </button>
-          </div>
+          <ProjectRailList
+            projects={projects.filter((p) => p.kind === 'project')}
+            activeProjectId={activeProject?.id}
+            onSelectProject={(projectId) => void store.switchProject(projectId)}
+            onReorderProjects={(projectIds) => void store.reorderProjects(projectIds)}
+            onCreateProject={() => setCreateProjectOpen(true)}
+          />
           <div className="rail-spacer" />
           <button
             className="rail-button"
