@@ -6,9 +6,7 @@ import {
   defaultTabId,
   directConvId,
   directPaneKey,
-  type ArtifactRef,
   type BotPaneState,
-  type ContextScope,
   type Conversation,
   type DirectTab,
   type EngineId,
@@ -21,7 +19,8 @@ import {
   type Project,
   type ProxyConfig,
 } from '@shared/types'
-import type { ModelOption } from '@shared/events'
+import type { ModelOption, ScopedAgentEvent } from '@shared/events'
+import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
 import type {
   CreateBotInput,
   CreateGroupInput,
@@ -92,15 +91,12 @@ interface WorkspaceState {
   restoreSession(botId: string, tabId: string, paneKey: string): Promise<boolean>
   deleteSession(botId: string, tabId: string): Promise<void>
   updatePaneState(paneKey: string, pane: BotPaneState): Promise<void>
-  sendMessage(input: {
-    conversationId: string
-    projectId?: string
-    tabId?: string
-    text: string
-    scope?: ContextScope
-    pinnedArtifacts?: ArtifactRef[]
-    attachments?: MessageAttachment[]
-  }): Promise<Message>
+  sendQueue: QueuedSend[]
+  enqueueMessage(input: SendInput): void
+  drainSendQueue(): void
+  cancelQueuedMessage(id: string): void
+  retryQueuedMessage(id: string): void
+  sendMessage(input: SendInput): Promise<Message>
   pickAttachments(): Promise<MessageAttachment[]>
   saveAttachment(input: SaveAttachmentInput): Promise<MessageAttachment>
   abortStream(sessionKey: string): Promise<void>
@@ -109,6 +105,9 @@ interface WorkspaceState {
 }
 
 let ipcCleanups: Array<() => void> = []
+// Events can arrive before the send IPC response has inserted the assistant bubble.
+const earlyAgentEvents = new Map<string, ScopedAgentEvent[]>()
+let handleAgentEvent: (event: ScopedAgentEvent) => void = () => {}
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   ready: false,
@@ -132,6 +131,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   modelsByEngine: {},
   availableEngines: [],
   activeStreams: {},
+  sendQueue: [],
 
   async refreshAvailableEngines() {
     const candidates: EngineId[] = ['pi', 'agy', 'gemini']
@@ -166,6 +166,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       Object.keys(snapshot.people).find((k) => k !== 'me') ??
       ''
     const firstConvId = firstGroup?.id ?? (firstBotId ? directConvId(activeProjId, firstBotId) : '')
+    earlyAgentEvents.clear()
     set({
       projects: snapshot.projects,
       activeProjectId: activeProjId,
@@ -245,10 +246,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }))
       }),
     )
-    ipcCleanups.push(
-      api.chat.onAgentEvent((scoped) => {
+    handleAgentEvent = (scoped) => {
         if (scoped.hostId !== get().activeHostId) return
         const { messageId, sessionKey, conversationId, tabId, botId, event } = scoped
+        if (!get().messages.some((m) => m.id === messageId)) {
+          earlyAgentEvents.set(messageId, [...(earlyAgentEvents.get(messageId) ?? []), scoped])
+          return
+        }
         set((s) => {
           const nextStreams = { ...s.activeStreams }
           let nextMessages = s.messages
@@ -355,14 +359,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           }
           return { activeStreams: nextStreams, messages: nextMessages, directTabs: nextTabs }
         })
-      }),
-    )
+        if (event.type === 'turn_end') get().drainSendQueue()
+    }
+    ipcCleanups.push(api.chat.onAgentEvent(handleAgentEvent))
   },
 
   async switchHost(hostId) {
     const res = await window.desktopApi.hosts.switch(hostId)
     set({ hosts: res.hosts, activeHostId: res.activeHostId })
     get().applySnapshot(res.snapshot)
+    get().drainSendQueue()
     void get().refreshModels('pi')
     void get().refreshModels('agy')
   },
@@ -765,8 +771,55 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await window.desktopApi.workspace.updatePaneState(paneKey, pane)
   },
 
+  enqueueMessage(input) {
+    const state = get()
+    set({ sendQueue: [...state.sendQueue, {
+      id: crypto.randomUUID(), hostId: state.activeHostId, input: structuredClone(input), status: 'waiting',
+    }] })
+    get().drainSendQueue()
+  },
+
+  drainSendQueue() {
+    const state = get()
+    for (const item of nextSendableItems(state.sendQueue, state.activeHostId, state.activeStreams)) {
+      const current = get()
+      const conversation = current.conversations.find((c) => c.id === item.input.conversationId)
+      // The initial direct conversation/tab is virtual until its first message is saved.
+      const virtualBotId = Object.keys(current.people).find((id) => id !== 'me' &&
+        directConvId(item.input.projectId ?? current.activeProjectId, id) === item.input.conversationId)
+      const tabExists = !item.input.tabId || current.directTabs.some((t) => t.id === item.input.tabId) ||
+        (virtualBotId && item.input.tabId === defaultTabId(virtualBotId, item.input.projectId))
+      if ((!conversation && !virtualBotId) || !tabExists) {
+        set((s) => ({ sendQueue: s.sendQueue.map((q) => q.id === item.id
+          ? { ...q, status: 'error', error: '会话已关闭或删除，请移除此消息' } : q) }))
+        continue
+      }
+      set((s) => ({ sendQueue: s.sendQueue.map((q) => q.id === item.id ? { ...q, status: 'sending' } : q) }))
+      void get().sendMessage(item.input).then(() => {
+        set((s) => ({ sendQueue: s.sendQueue.filter((q) => q.id !== item.id) }))
+        get().drainSendQueue()
+      }).catch((err) => {
+        set((s) => ({ sendQueue: s.sendQueue.map((q) => q.id === item.id
+          ? { ...q, status: 'error', error: err instanceof Error ? err.message : String(err) } : q) }))
+      })
+    }
+  },
+
+  cancelQueuedMessage(id) {
+    set((s) => ({ sendQueue: s.sendQueue.filter((q) => q.id !== id || q.status === 'sending') }))
+    get().drainSendQueue()
+  },
+
+  retryQueuedMessage(id) {
+    set((s) => ({ sendQueue: s.sendQueue.map((q) => q.id === id && q.status === 'error'
+      ? { ...q, status: 'waiting', error: undefined } : q) }))
+    get().drainSendQueue()
+  },
+
   async sendMessage(input) {
+    const hostId = get().activeHostId
     const res = await window.desktopApi.workspace.sendMessage(input)
+    if (get().activeHostId !== hostId) return res.userMessage
     set((s) => {
       const nextStreams = { ...s.activeStreams }
       for (const assistantMsg of res.assistantMessages) {
@@ -788,6 +841,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeStreams: nextStreams,
       }
     })
+    for (const message of res.assistantMessages) {
+      const events = earlyAgentEvents.get(message.id) ?? []
+      earlyAgentEvents.delete(message.id)
+      for (const event of events) handleAgentEvent(event)
+    }
     return res.userMessage
   },
 
@@ -800,17 +858,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async abortStream(sessionKey) {
-    set((s) => {
-      const target = s.activeStreams[sessionKey]
-      const nextStreams = { ...s.activeStreams }
-      delete nextStreams[sessionKey]
-      return {
-        activeStreams: nextStreams,
-        messages: target
-          ? s.messages.map((m) => (m.id === target.messageId ? { ...m, streaming: false } : m))
-          : s.messages,
-      }
-    })
+    // Keep the target busy until turn_end acknowledges that the adapter really stopped.
     await window.desktopApi.chat.abort(sessionKey)
   },
 

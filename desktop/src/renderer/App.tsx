@@ -72,6 +72,8 @@ import {
 } from '@shared/types'
 import {
   accessories,
+  ActivitySpinner,
+  ActivityWave,
   Avatar,
   AvatarChoices,
   GeneratedAvatar,
@@ -97,6 +99,7 @@ function ConversationItem({
   active,
   streaming,
   last,
+  lastTime,
   botScope,
   onClick,
 }: {
@@ -104,6 +107,7 @@ function ConversationItem({
   active: boolean
   streaming?: boolean
   last?: Message
+  lastTime?: string
   botScope?: BotScope
   onClick: () => void
 }) {
@@ -111,23 +115,22 @@ function ConversationItem({
     <button className={`conversation-item ${active ? 'selected' : ''} ${streaming ? 'is-streaming' : ''}`} onClick={onClick}>
       <span className="item-avatar">
         {c.kind === 'group' ? <GroupAvatar group={c} /> : <Avatar id={c.members[1]} />}
-        {streaming && <span className="item-stream-dot" aria-hidden="true" />}
       </span>
       <span className="item-content">
         <span className="item-top">
           <strong className="item-name-row">
-            {c.name}
+            <span className="item-name-text">{c.name}</span>
             {c.kind === 'direct' && botScope && (
               <span className={`scope-pill ${botScope === 'global' ? 'is-global' : 'is-project'}`}>
                 {botScope === 'global' ? '全局' : '专属'}
               </span>
             )}
           </strong>
-          <small>{last?.time ?? ''}</small>
+          <small>{lastTime ?? last?.time ?? ''}</small>
         </span>
         <span className="item-bottom">
           <span>{last ? (last.sender === 'me' ? '我: ' : '') + last.text : c.subtitle}</span>
-          {Boolean(c.unread) && <b>{c.unread}</b>}
+          {streaming ? <ActivityWave size={12} className="item-stream-wave" /> : Boolean(c.unread) && <b>{c.unread}</b>}
         </span>
       </span>
     </button>
@@ -158,6 +161,7 @@ export default function App() {
     modelsByEngine,
     availableEngines,
     activeStreams,
+    sendQueue,
   } = store
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -394,6 +398,19 @@ export default function App() {
     }
     return { streamingConvIds: convIds, streamingTabIds: tabIds, streamingProjectIds: projIds }
   }, [activeStreams, messages, conversations, directTabs])
+
+  const lastMessageSummaryByConv = useMemo(() => {
+    const map = new Map<string, { preview?: Message; time?: string }>()
+    for (const m of messages) {
+      const prev = map.get(m.conversationId)
+      const hasText = m.text.trim().length > 0
+      map.set(m.conversationId, {
+        preview: hasText ? m : prev?.preview,
+        time: m.time || prev?.time,
+      })
+    }
+    return map
+  }, [messages])
 
   const conversation = useMemo(() => {
     const found = projectConversations.find((c) => c.id === selectedConversationId)
@@ -956,6 +973,43 @@ export default function App() {
     )
   }
 
+  function renderSendQueue(conversationId: string, tabId?: string) {
+    const queue = sendQueue.filter((q) => q.hostId === activeHostId &&
+      q.input.conversationId === conversationId && q.input.tabId === tabId)
+    if (!queue.length) return null
+    return (
+      <div className="composer-queue" role="region" aria-label="待发送消息">
+        <div className="composer-queue-head">
+          <ActivitySpinner size={12} />
+          <span>待发送 {queue.length} 条 · 当前回复结束后按顺序发送</span>
+        </div>
+        <div className="composer-queue-list">
+          {queue.map((item, index) => (
+            <div className="composer-queue-item" key={item.id}>
+              <span className="composer-queue-index">{index + 1}</span>
+              <span className="composer-queue-text" title={item.error || item.input.text}>
+                {item.input.text || '附件消息'}
+                {item.input.attachments?.length ? `（${item.input.attachments.length} 个附件）` : ''}
+              </span>
+              <span className="composer-queue-badge" title={item.error}>
+                {item.status === 'error' ? '发送失败' : item.status === 'sending' ? '发送中' : '等待中'}
+              </span>
+              {item.status !== 'sending' && (
+                <span className="composer-queue-item-actions">
+                  {item.status === 'error' && (
+                    <button className="queue-item-btn is-primary" onClick={() => store.retryQueuedMessage(item.id)}>重试</button>
+                  )}
+                  <button className="queue-item-btn is-danger" aria-label="移除待发送消息"
+                    onClick={() => store.cancelQueuedMessage(item.id)}><X size={12} /></button>
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
   async function handleSend(tabId?: string) {
     if (!conversation) return
     const key = tabId ?? conversation.id
@@ -983,7 +1037,7 @@ export default function App() {
     }
 
     setSendWarning('')
-    const saved = await store.sendMessage({
+    store.enqueueMessage({
       conversationId: conversation.id,
       projectId: effectiveProjectId,
       tabId,
@@ -992,8 +1046,7 @@ export default function App() {
       pinnedArtifacts: conversation.kind === 'group' ? pinnedArtifacts[conversation.id] : undefined,
       attachments: attachments.length ? attachments : undefined,
     })
-    if (saved.routes?.length) {
-      setExpandedRouteMsgId(saved.id)
+    if (conversation.kind === 'group') {
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
     }
     setDrafts((ds) => ({ ...ds, [key]: '' }))
@@ -1353,6 +1406,7 @@ export default function App() {
                   if (files.length > 0) void addFilesToComposer(tab.id, files)
                 }}
               >
+                {renderSendQueue(convId, tab.id)}
                 {renderPendingAttachments(tab.id)}
                 <textarea
                   aria-label={`在 ${tab.title} 输入消息`}
@@ -1438,7 +1492,7 @@ export default function App() {
                         void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
                       }
                     />
-                    {isTabStreaming ? (
+                    {isTabStreaming && (
                       <button
                         type="button"
                         className="stop-btn"
@@ -1448,17 +1502,16 @@ export default function App() {
                         <Square size={13} />
                         <span>停止</span>
                       </button>
-                    ) : (
-                      <button
-                        className="send-btn"
-                        onClick={() => void handleSend(tab.id)}
-                        disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length)}
-                        title="发送消息"
-                      >
-                        <Send size={17} />
-                        <span>发送</span>
-                      </button>
                     )}
+                    <button
+                      className={`send-btn ${isTabStreaming ? 'is-queue' : ''}`}
+                      onClick={() => void handleSend(tab.id)}
+                      disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length)}
+                      title={isTabStreaming ? '加入队列，当前回复结束后自动发送' : '发送消息'}
+                    >
+                      <Send size={17} />
+                      <span>{isTabStreaming ? '加入队列' : '发送'}</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1646,16 +1699,20 @@ export default function App() {
                 </div>
                 {filtered
                   .filter((c) => c.kind === 'group')
-                  .map((c) => (
-                    <ConversationItem
-                      key={c.id}
-                      c={c}
-                      active={conversation?.id === c.id}
-                      streaming={streamingConvIds.has(c.id)}
-                      onClick={() => handleSelectConversation(c.id)}
-                      last={messages.filter((m) => m.conversationId === c.id).at(-1)}
-                    />
-                  ))}
+                  .map((c) => {
+                    const summary = lastMessageSummaryByConv.get(c.id)
+                    return (
+                      <ConversationItem
+                        key={c.id}
+                        c={c}
+                        active={conversation?.id === c.id}
+                        streaming={streamingConvIds.has(c.id)}
+                        onClick={() => handleSelectConversation(c.id)}
+                        last={summary?.preview}
+                        lastTime={summary?.time}
+                      />
+                    )
+                  })}
               </>
             )}
             <div className={`list-heading ${filtered.some((c) => c.kind === 'group') ? 'space-top' : ''}`}>
@@ -1664,17 +1721,21 @@ export default function App() {
             </div>
             {filtered
               .filter((c) => c.kind === 'direct')
-              .map((c) => (
-                <ConversationItem
-                  key={c.id}
-                  c={c}
-                  botScope={people[c.members[1]]?.scope ?? 'global'}
-                  active={conversation?.id === c.id}
-                  streaming={streamingConvIds.has(c.id)}
-                  onClick={() => handleSelectConversation(c.id)}
-                  last={messages.filter((m) => m.conversationId === c.id).at(-1)}
-                />
-              ))}
+              .map((c) => {
+                const summary = lastMessageSummaryByConv.get(c.id)
+                return (
+                  <ConversationItem
+                    key={c.id}
+                    c={c}
+                    botScope={people[c.members[1]]?.scope ?? 'global'}
+                    active={conversation?.id === c.id}
+                    streaming={streamingConvIds.has(c.id)}
+                    onClick={() => handleSelectConversation(c.id)}
+                    last={summary?.preview}
+                    lastTime={summary?.time}
+                  />
+                )
+              })}
             {!filtered.length && <p className="empty-search">当前空间没有匹配的聊天</p>}
           </div>
         </aside>
@@ -1789,8 +1850,13 @@ export default function App() {
                           }}
                           title="双击重命名聊天"
                         >
-                          {isTabBusy && <span className="tab-stream-dot" aria-hidden="true" />}
-                          {tab.kind === 'terminal' ? <TerminalSquare size={13} /> : <MessageCircle size={13} />}
+                          {isTabBusy ? (
+                            <ActivityWave size={11} className="tab-stream-wave" />
+                          ) : tab.kind === 'terminal' ? (
+                            <TerminalSquare size={13} />
+                          ) : (
+                            <MessageCircle size={13} />
+                          )}
                           {editingTabId === tab.id ? (
                             <input
                               className="tab-rename-input"
@@ -2122,6 +2188,7 @@ export default function App() {
                               if (files.length > 0) void addFilesToComposer(conversation.id, files)
                             }}
                           >
+                            {renderSendQueue(conversation.id)}
                             {renderPendingAttachments(conversation.id)}
                             {currentPinned.length > 0 && (
                               <div className="pinned-artifacts-bar">
@@ -2232,13 +2299,13 @@ export default function App() {
                               </div>
                               <div className="composer-actions">
                                 <button
-                                  className="send-btn"
+                                  className={`send-btn ${activeGroupStreams.length ? 'is-queue' : ''}`}
                                   onClick={() => void handleSend()}
                                   disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length)}
                                   title="发送消息"
                                 >
                                   <Send size={17} />
-                                  <span>发送</span>
+                                  <span>{activeGroupStreams.length ? '加入队列' : '发送'}</span>
                                 </button>
                               </div>
                             </div>
@@ -2309,12 +2376,11 @@ export default function App() {
                           )
                         const content = (
                           <>
-                            <span className="group-member-avatar">
-                              <Avatar id={id} size="small" />
-                              {isStreaming && <span className="item-stream-dot" aria-hidden="true" />}
-                            </span>
+                            <Avatar id={id} size="small" />
                             <div className="group-member-info">
-                              <strong>{p?.name ?? (isMe ? '我' : '已移除')}</strong>
+                              <span className="group-member-name-row">
+                                <strong>{p?.name ?? (isMe ? '我' : '已移除')}</strong>
+                              </span>
                               <small>
                                 {isMe
                                   ? activeHost.kind === 'remote'
@@ -2323,6 +2389,7 @@ export default function App() {
                                   : (p?.role ?? '')}
                               </small>
                             </div>
+                            {isStreaming && <ActivityWave size={11} className="member-stream-wave" />}
                             {isMe ? (
                               <span className="member-tag-host">主机</span>
                             ) : (

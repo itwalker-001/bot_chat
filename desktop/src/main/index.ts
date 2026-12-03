@@ -158,12 +158,11 @@ app.whenReady().then(() => {
           synced.push(att)
           continue
         }
-        const baseName = (path.basename(att.path) || `${att.id}-${att.name || 'file'}`).replace(
-          /[^\w.\-\u4e00-\u9fa5]/g,
-          '_',
-        )
+        const rawBase = att.path.split(/[\\/]/).pop() || `${att.id}-${att.name || 'file'}`
+        const baseName = rawBase.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_')
         const remoteAbsPath = path.posix.join(remoteAttachDir, baseName)
-        await sshPool.uploadFile(execHostId, remoteAbsPath, fs.readFileSync(att.path))
+        const fileBuf = await fs.promises.readFile(att.path)
+        await sshPool.uploadFile(execHostId, remoteAbsPath, fileBuf)
         synced.push({ ...att, remotePath: remoteAbsPath })
       }
       return synced
@@ -214,27 +213,7 @@ app.whenReady().then(() => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
-    mainWindow?.minimize()
-  })
-  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, () => {
-    if (!mainWindow) return { maximized: false }
-    if (mainWindow.isMaximized()) {
-      mainWindow.unmaximize()
-    } else {
-      mainWindow.maximize()
-    }
-    return { maximized: mainWindow.isMaximized() }
-  })
-  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, () => {
-    mainWindow?.close()
-  })
-  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_STATE, () => ({
-    maximized: mainWindow?.isMaximized() ?? false,
-    platform: process.platform,
-  }))
-
-  mainWindow = createWindow()
+      mainWindow = createWindow()
     }
   })
 

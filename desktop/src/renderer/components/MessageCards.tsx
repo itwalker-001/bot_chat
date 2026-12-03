@@ -3,6 +3,7 @@ import {
   cloneElement,
   isValidElement,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentPropsWithoutRef,
@@ -254,33 +255,45 @@ function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }
           />
         </svg>
       </span>
-      <span className="stream-shimmer-text">{hasRunningTool ? '处理中' : '思考中'}</span>
-      {elapsedSec > 0 && <span className="stream-elapsed">{elapsedSec}s</span>}
+      <span className="stream-thinking-label">
+        <span className="stream-shimmer-text">{hasRunningTool ? '处理中' : '思考中'}</span>
+        {elapsedSec > 0 && <span className="stream-elapsed">{elapsedSec}s</span>}
+      </span>
     </div>
   )
 }
 
+const renderMarkdownPre: Components['pre'] = ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />
+
 const BOT_MARKDOWN_COMPONENTS: Components = {
-  pre: ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />,
+  pre: renderMarkdownPre,
 }
 
 export function MessageBubble({ message, people }: { message: Message; people: Record<string, Person> }) {
-  if (message.sender === 'me') {
+  const isMine = message.sender === 'me'
+  const mineComponents = useMemo<Components>(
+    () =>
+      isMine
+        ? {
+            pre: renderMarkdownPre,
+            p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
+            li: ({ node: _node, children, ...props }) => <li {...props}>{highlightMentionsInNode(children, people)}</li>,
+            blockquote: ({ node: _node, children, ...props }) => (
+              <blockquote {...props}>{highlightMentionsInNode(children, people)}</blockquote>
+            ),
+            h1: ({ node: _node, children, ...props }) => <h1 {...props}>{highlightMentionsInNode(children, people)}</h1>,
+            h2: ({ node: _node, children, ...props }) => <h2 {...props}>{highlightMentionsInNode(children, people)}</h2>,
+            h3: ({ node: _node, children, ...props }) => <h3 {...props}>{highlightMentionsInNode(children, people)}</h3>,
+            h4: ({ node: _node, children, ...props }) => <h4 {...props}>{highlightMentionsInNode(children, people)}</h4>,
+            td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
+            th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
+          }
+        : BOT_MARKDOWN_COMPONENTS,
+    [isMine, people],
+  )
+
+  if (isMine) {
     const hasText = Boolean(message.text.trim())
-    const mineComponents: Components = {
-      pre: ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />,
-      p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
-      li: ({ node: _node, children, ...props }) => <li {...props}>{highlightMentionsInNode(children, people)}</li>,
-      blockquote: ({ node: _node, children, ...props }) => (
-        <blockquote {...props}>{highlightMentionsInNode(children, people)}</blockquote>
-      ),
-      h1: ({ node: _node, children, ...props }) => <h1 {...props}>{highlightMentionsInNode(children, people)}</h1>,
-      h2: ({ node: _node, children, ...props }) => <h2 {...props}>{highlightMentionsInNode(children, people)}</h2>,
-      h3: ({ node: _node, children, ...props }) => <h3 {...props}>{highlightMentionsInNode(children, people)}</h3>,
-      h4: ({ node: _node, children, ...props }) => <h4 {...props}>{highlightMentionsInNode(children, people)}</h4>,
-      td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
-      th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
-    }
     return (
       <div className="bubble-wrap">
         <div className="bubble bubble-md">

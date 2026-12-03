@@ -96,6 +96,40 @@ export function HostAvatar({ host, size = 'small' }: { host: HostConfig; size?: 
   )
 }
 
+export function ActivitySpinner({ size = 13, className = '' }: { size?: number; className?: string }) {
+  return (
+    <span
+      className={`activity-spinner ${className}`.trim()}
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 16 16" width={size} height={size} fill="none">
+        <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.9" />
+        <path
+          d="M14 8a6 6 0 0 0-6-6"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  )
+}
+
+export function ActivityWave({ size = 13, className = '' }: { size?: number; className?: string }) {
+  return (
+    <span
+      className={`activity-wave ${className}`.trim()}
+      style={{ height: size }}
+      aria-hidden="true"
+    >
+      <i />
+      <i />
+      <i />
+    </span>
+  )
+}
+
 export function AvatarChoices({
   selected,
   onSelect,
