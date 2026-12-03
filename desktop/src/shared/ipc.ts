@@ -187,6 +187,12 @@ export interface RemoteCreateDirResult {
 }
 
 export const IPC_CHANNELS = {
+  WINDOW_MINIMIZE: 'window:minimize',
+  WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
+  WINDOW_CLOSE: 'window:close',
+  WINDOW_GET_STATE: 'window:getState',
+  WINDOW_STATE_CHANGED: 'window:stateChanged',
+
   STORAGE_GET_INFO: 'storage:getInfo',
   STORAGE_PICK_DIR: 'storage:pickDir',
   STORAGE_CHANGE_DIR: 'storage:changeDir',
@@ -255,6 +261,13 @@ export const IPC_CHANNELS = {
 } as const
 
 export interface DesktopApi {
+  window: {
+    minimize(): Promise<void>
+    toggleMaximize(): Promise<{ maximized: boolean }>
+    close(): Promise<void>
+    getState(): Promise<{ maximized: boolean; platform: string }>
+    onStateChange(cb: (state: { maximized: boolean }) => void): () => void
+  }
   storage: {
     getInfo(): Promise<StorageInfo>
     pickDirectory(): Promise<string | null>

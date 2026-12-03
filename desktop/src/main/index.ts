@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
@@ -43,12 +43,20 @@ function resolveAppIcon(): string | undefined {
 }
 
 function createWindow(): BrowserWindow {
+  const isMac = process.platform === 'darwin'
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 920,
     minHeight: 560,
     show: false,
+    frame: isMac,
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 14, y: 10 },
+        }
+      : {}),
     autoHideMenuBar: true,
     title: 'Bot Chat',
     icon: resolveAppIcon(),
@@ -59,6 +67,14 @@ function createWindow(): BrowserWindow {
       sandbox: true,
     },
   })
+
+  const notifyWindowState = () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.WINDOW_STATE_CHANGED, { maximized: win.isMaximized() })
+    }
+  }
+  win.on('maximize', notifyWindowState)
+  win.on('unmaximize', notifyWindowState)
 
   win.on('ready-to-show', () => {
     win.show()
@@ -151,11 +167,51 @@ app.whenReady().then(() => {
     getMainWindow: () => mainWindow,
   })
 
+  ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
+    mainWindow?.minimize()
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, () => {
+    if (!mainWindow) return { maximized: false }
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize()
+    } else {
+      mainWindow.maximize()
+    }
+    return { maximized: mainWindow.isMaximized() }
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, () => {
+    mainWindow?.close()
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_STATE, () => ({
+    maximized: mainWindow?.isMaximized() ?? false,
+    platform: process.platform,
+  }))
+
   mainWindow = createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow()
+      ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, () => {
+    mainWindow?.minimize()
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, () => {
+    if (!mainWindow) return { maximized: false }
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize()
+    } else {
+      mainWindow.maximize()
+    }
+    return { maximized: mainWindow.isMaximized() }
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, () => {
+    mainWindow?.close()
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_GET_STATE, () => ({
+    maximized: mainWindow?.isMaximized() ?? false,
+    platform: process.platform,
+  }))
+
+  mainWindow = createWindow()
     }
   })
 

@@ -9,6 +9,17 @@ import {
 } from '../shared/ipc'
 
 const desktopApi: DesktopApi = {
+  window: {
+    minimize: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
+    toggleMaximize: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
+    close: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_GET_STATE),
+    onStateChange: (cb) => {
+      const listener = (_: unknown, state: { maximized: boolean }) => cb(state)
+      ipcRenderer.on(IPC_CHANNELS.WINDOW_STATE_CHANGED, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_STATE_CHANGED, listener)
+    },
+  },
   storage: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),
     pickDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_PICK_DIR),

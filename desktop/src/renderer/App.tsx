@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Code2,
   Columns2,
+  Copy,
   Eye,
   EyeOff,
   FileText,
@@ -24,6 +25,7 @@ import {
   Layers,
   LockKeyhole,
   MessageCircle,
+  Minus,
   Moon,
   Paperclip,
   Pencil,
@@ -173,11 +175,18 @@ export default function App() {
 
   useEffect(() => {
     void store.init()
+    void window.desktopApi.window.getState().then((st) => {
+      setWinMaximized(st.maximized)
+      setWinPlatform(st.platform)
+    })
+    return window.desktopApi.window.onStateChange((st) => setWinMaximized(st.maximized))
   }, [])
 
   // UI transient states
   const [query, setQuery] = useState('')
   const [sessionHistoryOpen, setSessionHistoryOpen] = useState(false)
+  const [winMaximized, setWinMaximized] = useState(false)
+  const [winPlatform, setWinPlatform] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
@@ -462,12 +471,60 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activeStreams, conversation, focusedPane, isSplit, primaryTab?.id, secondaryTab?.id, sessionHistoryOpen, store])
 
+  const isMac = winPlatform === 'darwin'
+  const renderTitlebar = (projectLabel?: string) => (
+    <div
+      className={`window-titlebar ${isMac ? 'is-mac' : ''}`}
+      onDoubleClick={() => void window.desktopApi.window.toggleMaximize()}
+    >
+      <div className="window-titlebar-brand">
+        <img src="./bot-chat-logo.svg" alt="" className="window-titlebar-logo" />
+        <span className="window-titlebar-name">Bot Chat</span>
+        {projectLabel && <span className="window-titlebar-context">· {projectLabel}</span>}
+      </div>
+      {!isMac && (
+        <div className="window-controls">
+          <button
+            type="button"
+            className="window-ctrl-btn"
+            title="最小化"
+            aria-label="最小化"
+            onClick={() => void window.desktopApi.window.minimize()}
+          >
+            <Minus size={14} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            className="window-ctrl-btn"
+            title={winMaximized ? '还原窗口' : '最大化'}
+            aria-label={winMaximized ? '还原窗口' : '最大化'}
+            onClick={() => void window.desktopApi.window.toggleMaximize()}
+          >
+            {winMaximized ? <Copy size={12} strokeWidth={1.75} /> : <Square size={12} strokeWidth={1.75} />}
+          </button>
+          <button
+            type="button"
+            className="window-ctrl-btn is-close"
+            title="关闭"
+            aria-label="关闭"
+            onClick={() => void window.desktopApi.window.close()}
+          >
+            <X size={15} strokeWidth={1.75} />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+
   if (!ready || !activeHost) {
     return (
-      <div className="app" style={{ alignItems: 'center', justifyContent: 'center' }}>
-        <div className="empty-chat" style={{ paddingTop: 0 }}>
-          <Sparkles size={24} />
-          <p>正在加载 Bot Chat 工作空间…</p>
+      <div className="app-shell">
+        {renderTitlebar()}
+        <div className="app" style={{ alignItems: 'center', justifyContent: 'center' }}>
+          <div className="empty-chat" style={{ paddingTop: 0 }}>
+            <Sparkles size={24} />
+            <p>正在加载 Bot Chat 工作空间…</p>
+          </div>
         </div>
       </div>
     )
@@ -1353,7 +1410,9 @@ export default function App() {
 
   return (
     <PeopleContext.Provider value={people}>
-      <div className="app">
+      <div className="app-shell">
+        {renderTitlebar(activeProject?.name)}
+        <div className="app">
         <aside className="rail">
           {projects
             .filter((p) => p.kind === 'general')
@@ -3730,6 +3789,7 @@ export default function App() {
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
+        </div>
       </div>
     </PeopleContext.Provider>
   )
