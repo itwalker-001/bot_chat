@@ -391,16 +391,20 @@ export class ChatOrchestrator {
           })
           break
         }
-        case 'error':
+        case 'error': {
+          const formatted = `⚠️ ${event.message}`
           if (!tracker.text.trim()) {
-            tracker.text = `⚠️ ${event.message}`
-          } else {
-            tracker.text += `\n\n⚠️ ${event.message}`
+            tracker.text = formatted
+          } else if (!tracker.text.includes(event.message)) {
+            tracker.text += `\n\n${formatted}`
           }
           break
+        }
         case 'turn_end':
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
-            text: tracker.text || '（无文本输出）',
+            text:
+              tracker.text.trim() ||
+              '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
             tools: tracker.tools.length ? tracker.tools : undefined,
             approval: tracker.approval,
           })
@@ -419,6 +423,15 @@ export class ChatOrchestrator {
         sessionKey,
         event,
       })
+    }
+
+    if (!model?.trim()) {
+      onEvent({
+        type: 'error',
+        message: '当前 Bot 尚未选择模型，请先在对话输入框右下角选择适配器与模型后再试。',
+      })
+      onEvent({ type: 'turn_end', runId: 'missing-model', aborted: true })
+      return
     }
 
     let adapter

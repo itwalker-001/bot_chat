@@ -25,8 +25,8 @@ const DEFAULT_HOSTS: StoredHostRecord[] = [
     name: '本机',
     kind: 'local',
     status: 'connected',
-    profileName: '我（本机）',
-    profileInitials: '本',
+    profileName: '我',
+    profileInitials: '我',
     profileAvatarSeed: '',
   },
 ]

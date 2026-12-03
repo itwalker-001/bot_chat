@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { Bot, Check, ChevronDown, Code2, Eye, RefreshCw } from 'lucide-react'
 import {
   engineNames,
@@ -236,7 +237,7 @@ export function MarkdownEditor({
       ) : (
         <div className="markdown-preview" aria-label={`${label} 内容`}>
           {value.trim() ? (
-            <ReactMarkdown skipHtml>{value}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{value}</ReactMarkdown>
           ) : (
             <span className="markdown-empty">暂无内容</span>
           )}
@@ -246,13 +247,12 @@ export function MarkdownEditor({
   )
 }
 
-const ACTIVE_ENGINES: EngineId[] = ['pi', 'agy', 'claude-code', 'codex']
-
 export function ModelFields({
   prefix,
   engine,
   model,
   thinkingLevel = '',
+  availableEngines,
   dynamicModels,
   onEngine,
   onModel,
@@ -264,6 +264,7 @@ export function ModelFields({
   engine: EngineId
   model: string
   thinkingLevel?: ThinkingLevel
+  availableEngines?: EngineId[]
   dynamicModels?: ModelOption[]
   onEngine: (engine: EngineId) => void
   onModel: (model: string) => void
@@ -280,6 +281,10 @@ export function ModelFields({
       void onRefreshModels(engine).finally(() => setRefreshing(false))
     }
   }, [engine])
+
+  const detected = availableEngines ?? []
+  const visibleEngines: EngineId[] = detected
+  const engineAvailable = detected.length === 0 || detected.includes(engine)
 
   const options: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
     dynamicModels && dynamicModels.length > 0
@@ -301,14 +306,17 @@ export function ModelFields({
     <div className="model-picker">
       <div className="model-picker-top">
         <div className="model-adapter-tabs" role="tablist" aria-label="适配器">
-          {ACTIVE_ENGINES.map((id) => {
+          {visibleEngines.map((id) => {
             const active = engine === id
+            const name = engineNames[id] ?? id
             return (
               <button
                 key={id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-label={name}
+                title={name}
                 className={`model-adapter-tab ${active ? 'active' : ''}`}
                 onClick={() => {
                   if (engine !== id) {
@@ -320,12 +328,14 @@ export function ModelFields({
                 }}
               >
                 <EngineIcon engine={id} />
-                <span>{engineNames[id] ?? id}</span>
               </button>
             )
           })}
         </div>
-        {onRefreshModels && (
+        <span className="model-active-engine-name" title={engineNames[engine] ?? engine}>
+          {engineAvailable ? (engineNames[engine] ?? engine) : '请选择适配器'}
+        </span>
+        {onRefreshModels && engineAvailable && (
           <button
             type="button"
             className="runtime-refresh-btn"
@@ -341,89 +351,97 @@ export function ModelFields({
         )}
       </div>
 
-      <div className="model-option-list" role="listbox" aria-label="模型列表">
-        {options.map((option) => {
-          const selected = activeOptionId === option.id && !customEditing
-          return (
-            <button
-              type="button"
-              role="option"
-              aria-selected={selected}
-              key={option.id}
-              className={`model-option-row ${selected ? 'selected' : ''}`}
-              onClick={() => {
-                onModel(option.id)
-                if (onThinkingLevel && thinkingLevel) {
-                  const nextEfforts = getSupportedEfforts(engine, option.id, dynamicModels)
-                  if (!nextEfforts.includes(thinkingLevel)) {
-                    onThinkingLevel('')
-                  }
-                }
-                setCustomEditing(false)
-                onSelectDone?.()
-              }}
-            >
-              <span className="model-option-name">{option.label}</span>
-              {option.sub && <span className="model-option-provider">{option.sub}</span>}
-              {selected && <Check size={14} className="runtime-selected" />}
-            </button>
-          )
-        })}
-      </div>
-
-      {onThinkingLevel && supportedEfforts.length > 0 && (
-        <div className="model-effort-section">
-          <div className="model-effort-head">
-            <EffortBars level={activeEffort} />
-            <span>思考等级</span>
-          </div>
-          <div className="model-effort-segment" role="radiogroup" aria-label="思考等级">
-            {supportedEfforts.map((lvl) => {
-              const selected = activeEffort === lvl
+      {!engineAvailable ? (
+        <p className="detail-empty-hint" style={{ padding: '10px 6px', margin: 0 }}>
+          原适配器「{engineNames[engine] ?? engine}」在当前环境未安装，请点击上方图标切换。
+        </p>
+      ) : (
+        <>
+          <div className="model-option-list" role="listbox" aria-label="模型列表">
+            {options.map((option) => {
+              const selected = activeOptionId === option.id && !customEditing
               return (
                 <button
-                  key={lvl || 'default'}
                   type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className={selected ? 'active' : ''}
-                  onClick={() => onThinkingLevel(lvl)}
+                  role="option"
+                  aria-selected={selected}
+                  key={option.id}
+                  className={`model-option-row ${selected ? 'selected' : ''}`}
+                  onClick={() => {
+                    onModel(option.id)
+                    if (onThinkingLevel && thinkingLevel) {
+                      const nextEfforts = getSupportedEfforts(engine, option.id, dynamicModels)
+                      if (!nextEfforts.includes(thinkingLevel)) {
+                        onThinkingLevel('')
+                      }
+                    }
+                    setCustomEditing(false)
+                    onSelectDone?.()
+                  }}
                 >
-                  {thinkingLevelLabels[lvl]}
+                  <span className="model-option-name">{option.label}</span>
+                  {option.sub && <span className="model-option-provider">{option.sub}</span>}
+                  {selected && <Check size={14} className="runtime-selected" />}
                 </button>
               )
             })}
           </div>
-        </div>
-      )}
 
-      <div className="model-picker-foot">
-        {custom ? (
-          <input
-            id={`${prefix}-custom`}
-            aria-label="自定义模型 ID"
-            className="field-input model-custom-input"
-            placeholder="输入自定义模型 ID，回车确认"
-            value={model}
-            autoFocus
-            onChange={(e) => onModel(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && model.trim()) {
-                setCustomEditing(false)
-                onSelectDone?.()
-              }
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            className="model-custom-trigger"
-            onClick={() => setCustomEditing(true)}
-          >
-            自定义模型 ID…
-          </button>
-        )}
-      </div>
+          {onThinkingLevel && supportedEfforts.length > 0 && (
+            <div className="model-effort-section">
+              <div className="model-effort-head">
+                <EffortBars level={activeEffort} />
+                <span>思考等级</span>
+              </div>
+              <div className="model-effort-segment" role="radiogroup" aria-label="思考等级">
+                {supportedEfforts.map((lvl) => {
+                  const selected = activeEffort === lvl
+                  return (
+                    <button
+                      key={lvl || 'default'}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={selected ? 'active' : ''}
+                      onClick={() => onThinkingLevel(lvl)}
+                    >
+                      {thinkingLevelLabels[lvl]}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="model-picker-foot">
+            {custom ? (
+              <input
+                id={`${prefix}-custom`}
+                aria-label="自定义模型 ID"
+                className="field-input model-custom-input"
+                placeholder="输入自定义模型 ID，回车确认"
+                value={model}
+                autoFocus
+                onChange={(e) => onModel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && model.trim()) {
+                    setCustomEditing(false)
+                    onSelectDone?.()
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="model-custom-trigger"
+                onClick={() => setCustomEditing(true)}
+              >
+                自定义模型 ID…
+              </button>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }

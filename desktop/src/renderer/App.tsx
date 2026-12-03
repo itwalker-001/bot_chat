@@ -79,7 +79,7 @@ import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './co
 import { BotDocDialog } from './components/BotDocDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
-import { MessageBubble, MessageExtras } from './components/MessageCards'
+import { MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
 import { TerminalView } from './components/TerminalView'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
@@ -146,6 +146,7 @@ export default function App() {
     selectedConversationId,
     activeBotId,
     modelsByEngine,
+    availableEngines,
     activeStreams,
   } = store
 
@@ -275,6 +276,8 @@ export default function App() {
   const [logoError, setLogoError] = useState('')
 
   const bottomRef = useRef<HTMLDivElement>(null)
+  const groupScrollRef = useRef<HTMLDivElement>(null)
+  const directScrollRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const groupInputRef = useRef<HTMLTextAreaElement>(null)
   const groupLogoInputRef = useRef<HTMLInputElement>(null)
 
@@ -360,9 +363,43 @@ export default function App() {
     : undefined
   const isSplit = Boolean(secondaryTab)
 
+  // Instant jump to bottom when opening a conversation, switching tabs, or sending/receiving a new message
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [conversation?.id, visible.length])
+    const raf = requestAnimationFrame(() => {
+      if (conversation?.kind === 'direct') {
+        for (const tid of [primaryTab?.id, secondaryTab?.id]) {
+          if (!tid) continue
+          const el = directScrollRefs.current[tid]
+          if (el) el.scrollTop = el.scrollHeight
+        }
+      } else if (groupScrollRef.current) {
+        groupScrollRef.current.scrollTop = groupScrollRef.current.scrollHeight
+      } else {
+        bottomRef.current?.scrollIntoView({ behavior: 'auto' })
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [conversation?.id, primaryTab?.id, secondaryTab?.id, visible.length])
+
+  // Follow streaming output smoothly when user is already near the bottom
+  const lastVisibleMsg = visible.at(-1)
+  const streamingTick = lastVisibleMsg ? `${lastVisibleMsg.id}:${lastVisibleMsg.text.length}:${lastVisibleMsg.tools?.length ?? 0}` : ''
+  useEffect(() => {
+    if (!streamingTick) return
+    const followIfNearBottom = (el: HTMLDivElement | null | undefined) => {
+      if (!el) return
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      if (distanceFromBottom < 140) {
+        el.scrollTop = el.scrollHeight
+      }
+    }
+    if (conversation?.kind === 'direct') {
+      followIfNearBottom(primaryTab?.id ? directScrollRefs.current[primaryTab.id] : null)
+      followIfNearBottom(secondaryTab?.id ? directScrollRefs.current[secondaryTab.id] : null)
+    } else {
+      followIfNearBottom(groupScrollRef.current)
+    }
+  }, [streamingTick, conversation?.kind, primaryTab?.id, secondaryTab?.id])
 
   if (!ready || !activeHost) {
     return (
@@ -502,12 +539,11 @@ export default function App() {
     const inheritedCwd =
       overrides?.cwd ?? (sourceTab?.cwd?.trim() || activeProject?.rootPath?.trim() || people[botId]?.cwd?.trim() || undefined)
     const inheritedBranch = overrides?.branch ?? (sourceTab?.branch?.trim() || undefined)
-    const count = existing.filter((t) => t.kind === kind).length + 1
     const newTab: DirectTab = {
       id: crypto.randomUUID(),
       botId,
       projectId: effectiveProjectId,
-      title: overrides?.title ?? (kind === 'chat' ? `AI 对话 ${count}` : `CLI ${count}`),
+      title: overrides?.title ?? (kind === 'chat' ? 'AI 对话' : 'CLI'),
       kind,
       ...(inheritedCwd ? { cwd: inheritedCwd } : {}),
       ...(inheritedBranch ? { branch: inheritedBranch } : {}),
@@ -847,7 +883,12 @@ export default function App() {
           />
         ) : (
           <>
-            <div className="messages">
+            <div
+              className="messages"
+              ref={(el) => {
+                directScrollRefs.current[tab.id] = el
+              }}
+            >
               <div className="timeline">
                 <div className="date-divider">
                   <span>{tab.title}</span>
@@ -970,6 +1011,11 @@ export default function App() {
                             ))}
                         </div>
                         <MessageBubble message={m} people={people} />
+                        <MessageToolTrace
+                          message={m}
+                          expandedToolIds={expandedToolIds}
+                          onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
+                        />
                         <MessageExtras
                           message={m}
                           conversation={conversation}
@@ -1042,6 +1088,7 @@ export default function App() {
                             engine={bot.engine ?? 'pi'}
                             model={bot.model ?? ''}
                             thinkingLevel={bot.thinkingLevel ?? ''}
+                            availableEngines={availableEngines}
                             dynamicModels={modelsByEngine[bot.engine ?? 'pi']}
                             onEngine={(engine) => {
                               void store.updateBot(botId, { engine, model: '' })
@@ -1345,26 +1392,14 @@ export default function App() {
                 </div>
                 <div className="header-actions">
                   {conversation.kind === 'direct' && directBotId ? (
-                    <>
-                      <button
-                        type="button"
-                        className={isSplit ? 'icon-btn selected-tool' : 'icon-btn'}
-                        title={isSplit ? '关闭分屏' : '分屏并排查看'}
-                        aria-label={isSplit ? '关闭分屏' : '分屏并排查看'}
-                        aria-pressed={isSplit}
-                        onClick={() => void toggleSplit(directBotId)}
-                      >
-                        <Columns2 size={18} />
-                      </button>
-                      <button
-                        className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
-                        title="Bot 详情"
-                        aria-label="Bot 详情"
-                        onClick={() => setShowMembers((x) => !x)}
-                      >
-                        <Settings2 size={19} />
-                      </button>
-                    </>
+                    <button
+                      className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
+                      title="Bot 详情"
+                      aria-label="Bot 详情"
+                      onClick={() => setShowMembers((x) => !x)}
+                    >
+                      <Settings2 size={19} />
+                    </button>
                   ) : (
                     <>
                       <button
@@ -1468,6 +1503,18 @@ export default function App() {
                     })}
                   </div>
                   <div className="direct-tab-actions">
+                    {currentBotTabs.length > 1 && (
+                      <button
+                        type="button"
+                        className={isSplit ? 'icon-btn selected-tool' : 'icon-btn'}
+                        title={isSplit ? '关闭分屏' : '分屏并排查看'}
+                        aria-label={isSplit ? '关闭分屏' : '分屏并排查看'}
+                        aria-pressed={isSplit}
+                        onClick={() => void toggleSplit(directBotId)}
+                      >
+                        <Columns2 size={15} />
+                      </button>
+                    )}
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger asChild>
                         <button type="button" className="tab-add-btn" title="新建 AI 对话或 CLI 会话" aria-label="新建会话">
@@ -1531,7 +1578,7 @@ export default function App() {
 
                     return (
                       <>
-                        <div className="messages">
+                        <div className="messages" ref={groupScrollRef}>
                           <div className="timeline">
                             <div className="date-divider">
                               <span>今天</span>
@@ -1556,6 +1603,11 @@ export default function App() {
                                     <span>{m.time}</span>
                                   </div>
                                   <MessageBubble message={m} people={people} />
+                                  <MessageToolTrace
+                                    message={m}
+                                    expandedToolIds={expandedToolIds}
+                                    onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
+                                  />
                                   <MessageExtras
                                     message={m}
                                     conversation={conversation}
@@ -2341,6 +2393,15 @@ export default function App() {
           globalBots={globalBots}
           onPickLocalDir={() => store.pickDataDir()}
           onAddRemoteHost={openConnectModal}
+          onEditRemoteHost={openEditHostModal}
+          onRemoveRemoteHost={(h) =>
+            setConfirmDialog({
+              title: `删除远程主机「${h.name}」`,
+              description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
+              confirmLabel: '删除主机',
+              onConfirm: () => store.removeHost(h.id),
+            })
+          }
           onConnectHost={(id) => store.toggleHostConnection(id)}
           onCreate={(input) => store.createProject(input)}
         />
@@ -2361,6 +2422,15 @@ export default function App() {
           globalBots={globalBots}
           onPickLocalDir={() => store.pickDataDir()}
           onAddRemoteHost={openConnectModal}
+          onEditRemoteHost={openEditHostModal}
+          onRemoveRemoteHost={(h) =>
+            setConfirmDialog({
+              title: `删除远程主机「${h.name}」`,
+              description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
+              confirmLabel: '删除主机',
+              onConfirm: () => store.removeHost(h.id),
+            })
+          }
           onConnectHost={(id) => store.toggleHostConnection(id)}
           onUpdateProject={(patch) =>
             activeProject ? store.updateProject(activeProject.id, patch) : Promise.resolve()
@@ -2704,37 +2774,35 @@ export default function App() {
                                 type="button"
                                 className={`host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
                                 disabled={h.status === 'connecting'}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  void store.toggleHostConnection(h.id)
-                                }}
+                                onClick={() => void store.toggleHostConnection(h.id)}
                               >
                                 <Plug size={12} />
                                 {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中' : '连接'}
                               </button>
                               <button
                                 type="button"
-                                className="icon-btn"
+                                className="host-mini-btn"
                                 title="编辑连接配置"
                                 aria-label={`编辑 ${h.name}`}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  openEditHostModal(h)
-                                }}
+                                onClick={() => openEditHostModal(h)}
                               >
-                                <Pencil size={13} />
+                                <Pencil size={11} /> 编辑
                               </button>
                               <button
                                 type="button"
-                                className="icon-btn host-del-btn"
-                                title="移除远程主机"
-                                aria-label={`移除 ${h.name}`}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  void store.removeHost(h.id)
-                                }}
+                                className="host-mini-btn is-danger"
+                                title="删除远程主机"
+                                aria-label={`删除 ${h.name}`}
+                                onClick={() =>
+                                  setConfirmDialog({
+                                    title: `删除远程主机「${h.name}」`,
+                                    description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
+                                    confirmLabel: '删除主机',
+                                    onConfirm: () => store.removeHost(h.id),
+                                  })
+                                }
                               >
-                                <Trash2 size={14} />
+                                <Trash2 size={11} /> 删除
                               </button>
                             </div>
                           </div>
@@ -2993,7 +3061,7 @@ export default function App() {
                     <input
                       id="conn-host"
                       className="field-input mono-input"
-                      placeholder="172.16.10.137 或 hostname"
+                      placeholder="192.168.1.10 或 hostname"
                       value={connHost}
                       onChange={(e) => setConnHost(e.target.value)}
                     />
@@ -3242,6 +3310,7 @@ export default function App() {
                 prefix="new-bot"
                 engine={newBotEngine}
                 model={newBotModel}
+                availableEngines={availableEngines}
                 dynamicModels={modelsByEngine[newBotEngine]}
                 onEngine={(engine) => {
                   setNewBotEngine(engine)

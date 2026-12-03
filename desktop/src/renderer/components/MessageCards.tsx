@@ -1,12 +1,20 @@
+import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   FileText,
+  FolderOpen,
   GitCommitHorizontal,
+  Loader2,
   Paperclip,
+  Pencil,
+  Search,
   ShieldAlert,
+  Terminal,
   Wrench,
 } from 'lucide-react'
 import type { ArtifactRef, Conversation, Message, Person } from '@shared/types'
@@ -30,7 +38,11 @@ export function MessageBubble({ message, people }: { message: Message; people: R
   const hasText = Boolean(message.text.trim())
   return (
     <div className="bubble bubble-md">
-      {hasText ? <ReactMarkdown skipHtml>{message.text}</ReactMarkdown> : null}
+      {hasText ? (
+        <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>
+          {message.text}
+        </ReactMarkdown>
+      ) : null}
       {message.streaming && (
         <div className={`stream-indicator ${hasText ? 'after-text' : ''}`} aria-label="思考与生成中">
           <span className="stream-dots" aria-hidden="true">
@@ -45,13 +57,135 @@ export function MessageBubble({ message, people }: { message: Message; people: R
   )
 }
 
+function ToolSemanticIcon({ name }: { name: string }) {
+  const n = name.toLowerCase()
+  if (n.includes('bash') || n.includes('shell') || n.includes('exec') || n.includes('command')) {
+    return <Terminal size={12} />
+  }
+  if (n.includes('read') || n.includes('cat') || n.includes('view')) {
+    return <FileText size={12} />
+  }
+  if (n.includes('edit') || n.includes('write') || n.includes('patch') || n.includes('replace')) {
+    return <Pencil size={12} />
+  }
+  if (n.includes('grep') || n.includes('find') || n.includes('search') || n.includes('web')) {
+    return <Search size={12} />
+  }
+  if (n === 'ls' || n.includes('dir') || n.includes('list')) {
+    return <FolderOpen size={12} />
+  }
+  if (n.includes('code') || n.includes('mcp')) {
+    return <Code2 size={12} />
+  }
+  return <Wrench size={12} />
+}
+
+export function MessageToolTrace({
+  message,
+  expandedToolIds,
+  onToggleTool,
+}: {
+  message: Message
+  expandedToolIds: Record<string, boolean>
+  onToggleTool: (toolId: string) => void
+}) {
+  const tools = message.tools
+  const isRunning = Boolean(message.streaming)
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const prevRunningRef = useRef(isRunning)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (prevRunningRef.current && !isRunning) {
+      setManualOpen(null)
+    }
+    prevRunningRef.current = isRunning
+  }, [isRunning])
+
+  const expanded = manualOpen ?? isRunning
+
+  useEffect(() => {
+    if (isRunning && expanded && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight
+    }
+  }, [isRunning, expanded, tools?.length])
+
+  if (!tools?.length) return null
+
+  const counts = new Map<string, number>()
+  for (const t of tools) {
+    counts.set(t.name, (counts.get(t.name) ?? 0) + 1)
+  }
+  const breakdown = Array.from(counts.entries())
+    .slice(0, 3)
+    .map(([name, cnt]) => (cnt > 1 ? `${name} ×${cnt}` : name))
+    .join(' · ')
+  const activeTool = [...tools].reverse().find((t) => t.status === 'running') ?? tools[tools.length - 1]
+
+  return (
+    <div className={`trace-root ${isRunning ? 'is-running' : 'is-done'}`}>
+      <button
+        type="button"
+        className="trace-trigger"
+        aria-expanded={expanded}
+        onClick={() => setManualOpen((prev) => !(prev ?? isRunning))}
+      >
+        <span className="trace-trigger-icon">
+          {isRunning ? <Loader2 size={12} className="spin-icon" /> : <Check size={12} />}
+        </span>
+        <span className="trace-trigger-label">
+          {isRunning ? (
+            <>
+              <span className="trace-shimmer">正在执行第 {tools.length} 步</span>
+              <span className="trace-trigger-meta">
+                <code>{activeTool.name}</code>
+                {activeTool.target}
+              </span>
+            </>
+          ) : (
+            <>
+              <span>已执行 {tools.length} 个步骤</span>
+              {breakdown && <span className="trace-trigger-meta">{breakdown}</span>}
+            </>
+          )}
+        </span>
+        <span className="trace-trigger-chevron">
+          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
+      </button>
+
+      {expanded && (
+        <div ref={listRef} className={`trace-timeline ${isRunning ? 'is-capped' : ''}`}>
+          {tools.map((tool) => {
+            const isOpen = Boolean(expandedToolIds[tool.id])
+            const stepRunning = isRunning && tool.status === 'running'
+            return (
+              <div className={`trace-step ${stepRunning ? 'is-running' : ''} ${isOpen ? 'is-open' : ''}`} key={tool.id}>
+                <button type="button" className="trace-step-head" onClick={() => onToggleTool(tool.id)}>
+                  <span className="trace-step-icon">
+                    {stepRunning ? <Loader2 size={11} className="spin-icon" /> : <ToolSemanticIcon name={tool.name} />}
+                  </span>
+                  <code className="trace-step-name">{tool.name}</code>
+                  <span className="trace-step-target">{tool.target}</span>
+                  <span className="trace-step-chevron">
+                    {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  </span>
+                </button>
+                {isOpen && <pre className="trace-step-output">{tool.output || '（无输出）'}</pre>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function MessageExtras({
   message,
   conversation,
-  expandedToolIds,
   expandedArtifactIds,
   pinnedArtifacts,
-  onToggleTool,
   onToggleArtifact,
   onPinArtifact,
   onUnpinArtifact,
@@ -59,10 +193,10 @@ export function MessageExtras({
 }: {
   message: Message
   conversation?: Conversation
-  expandedToolIds: Record<string, boolean>
+  expandedToolIds?: Record<string, boolean>
   expandedArtifactIds: Record<string, boolean>
   pinnedArtifacts: ArtifactRef[]
-  onToggleTool: (toolId: string) => void
+  onToggleTool?: (toolId: string) => void
   onToggleArtifact: (artifactId: string) => void
   onPinArtifact: (artifact: ArtifactRef) => void
   onUnpinArtifact: (artifactId: string) => void
@@ -70,27 +204,6 @@ export function MessageExtras({
 }) {
   return (
     <>
-      {message.tools?.length ? (
-        <div className="tool-list">
-          {message.tools.map((tool) => {
-            const isOpen = Boolean(expandedToolIds[tool.id])
-            return (
-              <div className={`tool-block ${tool.status === 'running' ? 'tool-running' : ''}`} key={tool.id}>
-                <button type="button" className="tool-head" onClick={() => onToggleTool(tool.id)}>
-                  <Wrench size={12} />
-                  <code>{tool.name}</code>
-                  <span className="tool-target">{tool.target}</span>
-                  <span className={`tool-state ${tool.status}`}>
-                    {tool.status === 'running' ? '执行中…' : '已完成'}
-                  </span>
-                  {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                </button>
-                {isOpen && <div className="tool-output">{tool.output}</div>}
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
 
       {message.artifacts?.length ? (
         <div className="artifact-list">

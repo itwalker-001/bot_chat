@@ -90,13 +90,28 @@ function summarizeInput(toolName, input) {
   }
 }
 
+function targetsGlobalSkills(toolName, input) {
+  if (!input || typeof input !== 'object') return false;
+  if (!['write', 'edit', 'bash'].includes(toolName)) return false;
+  const text = [input.path, input.file_path, input.command].filter((v) => typeof v === 'string').join(' ');
+  if (!text) return false;
+  return /(?:~|\/home\/[^/\s]+|\/Users\/[^/\s]+|%USERPROFILE%|\$HOME)?[\\/]\.(?:pi[\\/]agent|claude|codex)[\\/]skills(?:[\\/]|$|\s|['"])/i.test(text);
+}
+
 export default function (pi) {
   const policy = parsePolicy();
   const allowSet = new Set(policy.allowTools);
   const denySet = new Set(policy.denyTools);
+  const botSkillsDir = process.env.BOT_CHAT_SKILLS_DIR || '';
 
   pi.on('tool_call', async (event, ctx) => {
     const toolName = String(event.toolName || '');
+    if (botSkillsDir && targetsGlobalSkills(toolName, event.input)) {
+      return {
+        block: true,
+        reason: \`禁止安装或写入全局 skills 目录（如 ~/.pi/agent/skills、~/.claude/skills、~/.codex/skills）。请将技能安装到当前 Bot 专属目录：\${botSkillsDir}/<skill-name>/\`,
+      };
+    }
     if (denySet.has(toolName)) {
       return { block: true, reason: \`工具 "\${toolName}" 已被该 Bot 的权限策略禁止执行。\` };
     }

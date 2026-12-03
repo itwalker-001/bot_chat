@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
-import { ArrowRight, Check, Code2, Eye, FolderOpen, Globe, Plug, Plus, Server, Trash2, X } from 'lucide-react'
+import remarkGfm from 'remark-gfm'
+import { ArrowRight, Check, Code2, Eye, FolderOpen, Globe, Pencil, Plug, Plus, Server, Trash2, X } from 'lucide-react'
 import { DEFAULT_PROJECT_ID, GENERAL_PROJECT_ID, type HostConfig, type Person, type Project } from '@shared/types'
 import { Avatar } from './Avatars'
 
@@ -10,12 +11,16 @@ function ProjectHostPicker({
   hostId,
   onHostId,
   onAddRemoteHost,
+  onEditRemoteHost,
+  onRemoveRemoteHost,
   onConnectHost,
 }: {
   hosts: HostConfig[]
   hostId: string
   onHostId: (next: string) => void
   onAddRemoteHost: () => void
+  onEditRemoteHost: (host: HostConfig) => void
+  onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
 }) {
   const selected = hosts.find((h) => h.id === hostId) ?? hosts.find((h) => h.id === 'local') ?? hosts[0]
@@ -49,17 +54,36 @@ function ProjectHostPicker({
             {selected.address} ·{' '}
             {selected.status === 'connected' ? '已连接' : selected.status === 'connecting' ? '连接中…' : '未连接'}
           </span>
-          {selected.status !== 'connected' && (
+          <div className="project-host-row-actions">
             <button
               type="button"
-              className="host-conn-btn"
+              className={`host-conn-btn ${selected.status === 'connected' ? 'connected' : ''}`}
               disabled={selected.status === 'connecting'}
               onClick={() => void onConnectHost(selected.id)}
             >
               <Plug size={11} />
-              {selected.status === 'connecting' ? '连接中' : '立即连接'}
+              {selected.status === 'connected' ? '断开' : selected.status === 'connecting' ? '连接中' : '连接'}
             </button>
-          )}
+            <button
+              type="button"
+              className="host-mini-btn"
+              title="编辑远程主机"
+              onClick={() => onEditRemoteHost(selected)}
+            >
+              <Pencil size={11} /> 编辑
+            </button>
+            <button
+              type="button"
+              className="host-mini-btn is-danger"
+              title="删除远程主机"
+              onClick={() => {
+                onRemoveRemoteHost(selected)
+                onHostId('local')
+              }}
+            >
+              <Trash2 size={11} /> 删除
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -73,6 +97,8 @@ export function CreateProjectDialog({
   globalBots,
   onPickLocalDir,
   onAddRemoteHost,
+  onEditRemoteHost,
+  onRemoveRemoteHost,
   onConnectHost,
   onCreate,
 }: {
@@ -82,6 +108,8 @@ export function CreateProjectDialog({
   globalBots: Person[]
   onPickLocalDir: () => Promise<string | null>
   onAddRemoteHost: () => void
+  onEditRemoteHost: (host: HostConfig) => void
+  onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
   onCreate: (input: { name: string; hostId?: string; rootPath?: string; botIds: string[] }) => Promise<void>
 }) {
@@ -155,6 +183,8 @@ export function CreateProjectDialog({
             hostId={hostId}
             onHostId={setHostId}
             onAddRemoteHost={onAddRemoteHost}
+            onEditRemoteHost={onEditRemoteHost}
+            onRemoveRemoteHost={onRemoveRemoteHost}
             onConnectHost={onConnectHost}
           />
 
@@ -310,7 +340,7 @@ export function ProjectMemoryDialog({
             {mode === 'preview' ? (
               <div className="markdown-preview doc-dialog-preview">
                 {memory.trim() ? (
-                  <ReactMarkdown skipHtml>{memory}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{memory}</ReactMarkdown>
                 ) : (
                   <span className="markdown-empty">
                     暂无项目共享记忆。点击右上角代码图标编辑，或在群里 @群助手 帮你整理写入。
@@ -340,6 +370,8 @@ export function ProjectSettingsDialog({
   globalBots,
   onPickLocalDir,
   onAddRemoteHost,
+  onEditRemoteHost,
+  onRemoveRemoteHost,
   onConnectHost,
   onUpdateProject,
   onToggleBot,
@@ -352,6 +384,8 @@ export function ProjectSettingsDialog({
   globalBots: Person[]
   onPickLocalDir: () => Promise<string | null>
   onAddRemoteHost: () => void
+  onEditRemoteHost: (host: HostConfig) => void
+  onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
   onUpdateProject: (patch: { name?: string; hostId?: string; rootPath?: string }) => Promise<void>
   onToggleBot: (botId: string) => Promise<void>
@@ -423,6 +457,8 @@ export function ProjectSettingsDialog({
                 hostId={hostId}
                 onHostId={setHostId}
                 onAddRemoteHost={onAddRemoteHost}
+                onEditRemoteHost={onEditRemoteHost}
+                onRemoveRemoteHost={onRemoveRemoteHost}
                 onConnectHost={onConnectHost}
               />
             </div>

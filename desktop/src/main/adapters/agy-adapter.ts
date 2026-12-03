@@ -377,8 +377,12 @@ export class AgyAdapter extends BaseAgentAdapter {
         session.externalSessionId = convId
         session.emit({ type: 'session_ready', externalSessionId: convId })
       }
-      if (result.status === 'ERROR' && typeof result.error === 'string' && result.error) {
-        session.emit({ type: 'error', runId, message: result.error })
+      if (result.status && result.status !== 'SUCCESS' && result.status !== 'COMPLETED') {
+        const errMsg =
+          (typeof result.error === 'string' && result.error.trim()) ||
+          session.stderrTail.join('').trim().slice(-300) ||
+          `Antigravity 执行失败 (${String(result.status)})`
+        session.emit({ type: 'error', runId, message: errMsg })
       }
       session.busy = false
       session.activeRunId = null

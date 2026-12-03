@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { Code2, Eye, FileText, X } from 'lucide-react'
 
 export function BotDocDialog({
@@ -101,7 +102,7 @@ export function BotDocDialog({
             {mode === 'preview' ? (
               <div className="markdown-preview doc-dialog-preview">
                 {value.trim() ? (
-                  <ReactMarkdown skipHtml>{value}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{value}</ReactMarkdown>
                 ) : (
                   <span className="markdown-empty">暂无内容，点击右上角 &lt;/&gt; 编辑，或在对话中让 Bot 写入记忆。</span>
                 )}

@@ -351,8 +351,17 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
         session.externalSessionId = sid
         session.emit({ type: 'session_ready', externalSessionId: sid })
       }
-      if (msg.is_error && typeof msg.result === 'string' && msg.result) {
-        session.emit({ type: 'error', runId, message: msg.result })
+      const subtype = String(msg.subtype ?? '')
+      if (msg.is_error || subtype.startsWith('error')) {
+        const errorsArr = Array.isArray(msg.errors)
+          ? msg.errors.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).filter(Boolean)
+          : []
+        const errMsg =
+          (typeof msg.result === 'string' && msg.result.trim()) ||
+          errorsArr.join('\n') ||
+          session.stderrTail.join('').trim().slice(-300) ||
+          `Claude Code 执行失败 (${subtype || 'error'})`
+        session.emit({ type: 'error', runId, message: errMsg })
       }
       this.streamedTextThisTurn.delete(session.sessionKey)
       session.busy = false

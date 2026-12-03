@@ -208,10 +208,11 @@ export class PiAdapter extends BaseAgentAdapter {
 
     if (input.skillsDir) {
       fs.mkdirSync(input.skillsDir, { recursive: true })
-      args.push('--skill', input.skillsDir)
+      args.push('--no-skills', '--skill', input.skillsDir)
+      env.BOT_CHAT_SKILLS_DIR = input.skillsDir
     }
 
-    if (input.guardExtensionPath && fs.existsSync(input.guardExtensionPath) && policy.mode !== 'allow-all') {
+    if (input.guardExtensionPath && fs.existsSync(input.guardExtensionPath)) {
       args.push('--extension', input.guardExtensionPath)
     }
 
@@ -323,9 +324,28 @@ export class PiAdapter extends BaseAgentAdapter {
             session.emit({ type: 'text_delta', runId, delta: ame.delta })
           } else if (sub === 'thinking_delta' && typeof ame.delta === 'string') {
             session.emit({ type: 'thinking_delta', runId, delta: ame.delta })
+          } else if (sub === 'error') {
+            const errObj = ame.error as Record<string, unknown> | undefined
+            const errMsg =
+              (typeof errObj?.errorMessage === 'string' && errObj.errorMessage) ||
+              (typeof ame.message === 'string' && ame.message) ||
+              (typeof ame.reason === 'string' && `模型调用失败 (${ame.reason})`) ||
+              '模型调用失败'
+            session.emit({ type: 'error', runId, message: errMsg })
           }
         } else if (typeof msg.delta === 'string') {
           session.emit({ type: 'text_delta', runId, delta: msg.delta })
+        }
+        break
+      }
+
+      case 'message_end': {
+        const m = msg.message as Record<string, unknown> | undefined
+        if (m && m.role === 'assistant' && m.stopReason === 'error') {
+          const errMsg =
+            (typeof m.errorMessage === 'string' && m.errorMessage.trim()) ||
+            '模型调用返回错误'
+          session.emit({ type: 'error', runId, message: errMsg })
         }
         break
       }
@@ -385,7 +405,31 @@ export class PiAdapter extends BaseAgentAdapter {
         break
       }
 
+      case 'auto_retry_end': {
+        if (msg.success === false && typeof msg.finalError === 'string' && msg.finalError.trim()) {
+          session.emit({ type: 'error', runId, message: `重试失败：${msg.finalError.trim()}` })
+        }
+        break
+      }
+
+      case 'error': {
+        const errMsg =
+          (typeof msg.error === 'string' && msg.error.trim()) ||
+          (typeof msg.message === 'string' && msg.message.trim()) ||
+          'Pi CLI 执行异常'
+        session.emit({ type: 'error', runId, message: errMsg })
+        break
+      }
+
       case 'agent_end': {
+        const messages = Array.isArray(msg.messages) ? (msg.messages as Array<Record<string, unknown>>) : []
+        const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
+        if (lastAssistant && lastAssistant.stopReason === 'error') {
+          const errMsg =
+            (typeof lastAssistant.errorMessage === 'string' && lastAssistant.errorMessage.trim()) ||
+            '模型调用失败'
+          session.emit({ type: 'error', runId, message: errMsg })
+        }
         session.busy = false
         session.activeRunId = null
         session.emit({ type: 'turn_end', runId })

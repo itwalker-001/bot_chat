@@ -11,6 +11,7 @@ import {
   type ContextScope,
   type Conversation,
   type DirectTab,
+  type EngineId,
   type GroupDraft,
   type HostConfig,
   type HostDbSnapshot,
@@ -48,10 +49,12 @@ interface WorkspaceState {
   selectedConversationId: string
   activeBotId: string
   modelsByEngine: Record<string, ModelOption[]>
+  availableEngines: EngineId[]
   /** Map<sessionKey, { messageId, conversationId, tabId?, botId }> */
   activeStreams: Record<string, { messageId: string; conversationId: string; tabId?: string; botId: string }>
 
   init(): Promise<void>
+  refreshAvailableEngines(): Promise<EngineId[]>
   refreshModels(engine?: string): Promise<void>
   applySnapshot(snapshot: HostDbSnapshot): void
   switchHost(hostId: string): Promise<void>
@@ -115,7 +118,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectedConversationId: '',
   activeBotId: '',
   modelsByEngine: {},
+  availableEngines: [],
   activeStreams: {},
+
+  async refreshAvailableEngines() {
+    const candidates: EngineId[] = ['pi', 'agy', 'claude-code', 'codex']
+    const checks = await Promise.all(
+      candidates.map(async (eng) => {
+        try {
+          const res = await window.desktopApi.chat.checkHealth(eng)
+          return res.available ? eng : null
+        } catch {
+          return null
+        }
+      }),
+    )
+    const available = checks.filter((e): e is EngineId => e !== null)
+    set({ availableEngines: available })
+    return available
+  },
 
   async refreshModels(engine = 'pi') {
     const list = await window.desktopApi.chat.listModels(engine)
@@ -150,11 +171,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async init() {
     const api = window.desktopApi
-    const [storageInfo, proxyConfig, hostList, piModels] = await Promise.all([
+    const [storageInfo, proxyConfig, hostList] = await Promise.all([
       api.storage.getInfo(),
       api.proxy.get(),
       api.hosts.list(),
-      api.chat.listModels('pi'),
     ])
     const snapshot = await api.workspace.load('local')
     set({
@@ -163,14 +183,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       proxy: proxyConfig,
       hosts: hostList.hosts,
       activeHostId: 'local',
-      modelsByEngine: { pi: piModels },
       ready: true,
     })
     get().applySnapshot(snapshot)
-    // Fetch CLI models asynchronously so startup is never blocked
-    void get().refreshModels('agy')
-    void get().refreshModels('claude-code')
-    void get().refreshModels('codex')
+    // Detect actually installed CLI adapters and prefetch models only for available ones
+    void get()
+      .refreshAvailableEngines()
+      .then((available) => {
+        for (const eng of available) {
+          void get().refreshModels(eng)
+        }
+      })
 
     // Clean up any prior IPC listeners (prevents duplicate events under React StrictMode)
     for (const off of ipcCleanups) off()
@@ -183,10 +206,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }))
         const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
         if (ev.hostId === (activeProj?.hostId ?? 'local') && ev.status === 'connected') {
-          void get().refreshModels('pi')
-          void get().refreshModels('agy')
-          void get().refreshModels('claude-code')
-          void get().refreshModels('codex')
+          void get()
+            .refreshAvailableEngines()
+            .then((available) => {
+              for (const eng of available) {
+                void get().refreshModels(eng)
+              }
+            })
         }
       }),
     )
@@ -287,16 +313,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               )
               break
             case 'error':
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId
-                  ? { ...m, text: m.text ? `${m.text}\n\n⚠️ ${event.message}` : `⚠️ ${event.message}` }
-                  : m,
-              )
+              nextMessages = s.messages.map((m) => {
+                if (m.id !== messageId) return m
+                if (m.text.includes(event.message)) return m
+                return { ...m, text: m.text ? `${m.text}\n\n⚠️ ${event.message}` : `⚠️ ${event.message}` }
+              })
               break
             case 'turn_end':
               delete nextStreams[sessionKey]
               nextMessages = s.messages.map((m) =>
-                m.id === messageId ? { ...m, streaming: false, text: m.text || '（无文本输出）' } : m,
+                m.id === messageId
+                  ? {
+                      ...m,
+                      streaming: false,
+                      text:
+                        m.text.trim() ||
+                        '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
+                    }
+                  : m,
               )
               break
             default:
@@ -359,10 +393,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async saveProxy(config) {
     const saved = await window.desktopApi.proxy.set(config)
     set({ proxy: saved })
-    void get().refreshModels('pi')
-    void get().refreshModels('agy')
-    void get().refreshModels('claude-code')
-    void get().refreshModels('codex')
+    const available = get().availableEngines
+    for (const eng of available.length ? available : (['pi', 'agy', 'claude-code', 'codex'] as EngineId[])) {
+      void get().refreshModels(eng)
+    }
     return saved
   },
 
@@ -395,6 +429,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeBotId: firstBotId || s.activeBotId,
     })
     await window.desktopApi.workspace.setActiveProject(projectId)
+    void get()
+      .refreshAvailableEngines()
+      .then((available) => {
+        for (const eng of available) {
+          void get().refreshModels(eng)
+        }
+      })
   },
 
   async createProject(input) {
