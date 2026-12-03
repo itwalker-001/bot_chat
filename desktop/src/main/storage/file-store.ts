@@ -5,6 +5,57 @@ import type { MessageAttachment } from '../../shared/types'
 
 export type BotDocKind = 'soul' | 'memory'
 
+const BUILTIN_FIND_SKILLS_MD = `---
+name: find-skills
+description: Helps users discover and install agent skills from the open skills ecosystem (skills.sh / npx skills) into the current Bot's isolated skills directory.
+---
+
+# Find Skills
+
+This skill helps you discover and install skills from the open agent skills ecosystem (\`skills.sh\` / \`npx skills\`) directly into the current Bot's isolated skills directory.
+
+## When to Use This Skill
+
+Use this skill when the user:
+- Asks "how do I do X" where X is a common task that might have an existing skill
+- Says "find a skill for X", "is there a skill for X", or "install <skill-name>"
+- Expresses interest in extending this Bot's capabilities
+
+## Step 1: Search for Skills
+
+Use the \`skills\` CLI in non-interactive mode to search by keyword:
+
+\`\`\`bash
+npx -y skills find <query>
+\`\`\`
+
+Examples:
+- \`npx -y skills find react performance\`
+- \`npx -y skills find pr review\`
+- \`npx -y skills find ui design\`
+
+The command returns matching skills in the format \`<owner/repo@skill>\` along with their \`skills.sh\` URLs.
+
+## Step 2: Install into This Bot's Isolated Skills Directory
+
+**IMPORTANT**: Never install into global directories (\`~/.pi/agent/skills\`, \`~/.claude/skills\`, \`~/.codex/skills\`) and never pass \`-g\` / \`--global\`. Always install into the current Bot's dedicated skills directory (\`$BOT_CHAT_SKILLS_DIR\`, or the Bot skills path given in your system prompt).
+
+Recommended installation flow:
+
+1. Create a temporary working directory and download the skill using \`npx -y skills add <owner/repo@skill> -y\` (or \`git clone --depth 1 https://github.com/<owner>/<repo>.git\`).
+2. Locate the target skill folder containing \`SKILL.md\` (and any companion \`references/\`, \`scripts/\`, or asset files).
+3. Copy that entire skill folder into \`<BOT_SKILLS_DIR>/<skill-name>/\` so that \`<BOT_SKILLS_DIR>/<skill-name>/SKILL.md\` exists.
+4. Clean up the temporary directory.
+5. Verify \`<BOT_SKILLS_DIR>/<skill-name>/SKILL.md\` is readable and contains valid YAML frontmatter (\`name\` and \`description\`).
+
+## Step 3: Report to the User
+
+After installing (or when presenting search candidates):
+- List the skill name, brief description, and source repository
+- Confirm the exact installed path inside this Bot's dedicated skills directory
+- Note that the skill is isolated to this Bot and ready to use
+`
+
 export class BotFileStore {
   private dataDir: string
   private watchers = new Map<string, fs.FSWatcher>()
@@ -53,9 +104,27 @@ export class BotFileStore {
   }
 
   getBotSkillsDir(hostId: string, botId: string): string {
-    const dir = path.join(this.getBotDir(hostId, botId), 'skills')
+    const botDir = this.getBotDir(hostId, botId)
+    const dir = path.join(botDir, 'skills')
     fs.mkdirSync(dir, { recursive: true })
+    this.ensureBuiltinBotSkills(botDir, dir)
     return dir
+  }
+
+  private ensureBuiltinBotSkills(botDir: string, skillsDir: string): void {
+    const markerPath = path.join(botDir, '.builtin-skills-seeded')
+    if (fs.existsSync(markerPath)) return
+    try {
+      const targetDir = path.join(skillsDir, 'find-skills')
+      const targetFile = path.join(targetDir, 'SKILL.md')
+      if (!fs.existsSync(targetFile)) {
+        fs.mkdirSync(targetDir, { recursive: true })
+        fs.writeFileSync(targetFile, BUILTIN_FIND_SKILLS_MD, 'utf-8')
+      }
+      fs.writeFileSync(markerPath, 'find-skills\n', 'utf-8')
+    } catch {
+      // Non-fatal: continue if filesystem is read-only
+    }
   }
 
   ensurePiGuardExtension(): string {
