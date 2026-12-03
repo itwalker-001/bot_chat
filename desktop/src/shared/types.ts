@@ -205,6 +205,18 @@ export interface GroupDraft {
   members: string[]
 }
 
+export interface MessageAttachment {
+  id: string
+  kind: 'image' | 'file'
+  name: string
+  mimeType: string
+  size: number
+  /** Local absolute path inside <dataDir>/attachments/ */
+  path: string
+  /** Optional inline data URL hydrated for image thumbnails in renderer */
+  previewDataUrl?: string
+}
+
 export interface Message {
   id: string
   conversationId: string
@@ -217,6 +229,7 @@ export interface Message {
   tools?: ToolCallItem[]
   approval?: ApprovalCard
   artifacts?: ArtifactRef[]
+  attachments?: MessageAttachment[]
   streaming?: boolean
 }
 

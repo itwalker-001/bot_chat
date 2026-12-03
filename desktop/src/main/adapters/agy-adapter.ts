@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
-import { expandTilde, resolveExecutable, resolveLoginShellPath } from '../runtime/path-resolver'
+import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
 import { BaseAgentAdapter, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -154,11 +154,14 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (!bin) return []
 
     return new Promise((resolve) => {
+      const cmd = unwrapWindowsCmdShim(bin, ['models'])
       execFile(
-        bin,
-        ['models'],
+        cmd.command,
+        cmd.args,
         {
           timeout: 25_000,
+          shell: cmd.shell,
+          windowsHide: true,
           env: { ...process.env, PATH: resolveLoginShellPath() },
         },
         (err, stdout) => {

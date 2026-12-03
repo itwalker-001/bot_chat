@@ -2194,6 +2194,162 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   padding: 5px 10px 9px 15px;
 }
 
+.composer.is-drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.composer-left-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.composer-attach-btn {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.composer-attach-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px 2px;
+}
+.composer-attach-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+.composer-attach-item.is-image {
+  width: 56px;
+  height: 56px;
+  overflow: visible;
+  padding: 0;
+}
+.composer-attach-item.is-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+}
+.composer-attach-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 24px 6px 9px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  max-width: 180px;
+}
+.composer-attach-file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-attach-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+}
+.composer-attach-remove:hover {
+  color: var(--danger-text);
+  border-color: var(--danger-text);
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.msg-attachments:last-child {
+  margin-bottom: 0;
+}
+.msg-attach-img-btn {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  overflow: hidden;
+  cursor: zoom-in;
+  display: block;
+}
+.msg-attach-img {
+  display: block;
+  max-width: 220px;
+  max-height: 180px;
+  object-fit: cover;
+}
+.msg-attach-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  max-width: 240px;
+}
+.msg-attach-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg-attach-file small {
+  color: var(--text-faint);
+  font-size: 10px;
+  flex: none;
+}
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(9, 9, 11, 0.82);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  cursor: zoom-out;
+}
+.image-lightbox img {
+  max-width: 92vw;
+  max-height: 90vh;
+  border-radius: 10px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  cursor: default;
+}
+
 .composer-hint { font-size: 10.5px; color: var(--text-faint); }
 .composer-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
@@ -4391,4 +4547,345 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   background: var(--danger);
   border-color: var(--danger);
   color: #ffffff;
+}
+
+
+/* Remote Directory Browser (Orca-style SSH folder picker) */
+.remote-browse-trigger {
+  flex: none;
+  white-space: nowrap;
+  gap: 5px;
+  padding: 0 11px;
+}
+.remote-browser-overlay {
+  z-index: 60;
+}
+.remote-browser-dialog {
+  z-index: 61;
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(640px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.remote-browser-subtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+.remote-browser-subtitle code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+.remote-browser-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.remote-browser-nav-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.remote-browser-nav .host-mini-btn {
+  height: 30px;
+  min-width: 30px;
+  justify-content: center;
+}
+.remote-browser-nav .host-mini-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.remote-browser-path-form {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.remote-browser-path-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px !important;
+  font-size: 12px !important;
+  padding: 0 9px !important;
+}
+.remote-browser-breadcrumbs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  min-height: 30px;
+}
+.remote-browser-crumb-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.remote-browser-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.remote-browser-crumb-sep {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+.remote-browser-crumb-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.remote-browser-crumb-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.remote-browser-crumb-btn.is-current {
+  color: var(--text-primary);
+  font-weight: 600;
+  cursor: default;
+}
+.remote-browser-git-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.remote-browser-mkdir-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border-strong);
+}
+.remote-browser-mkdir-bar input {
+  flex: 1;
+  min-width: 180px;
+  height: 30px;
+  font-size: 12px;
+}
+.remote-browser-mkdir-btn {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: 11.5px;
+}
+.remote-browser-mkdir-err {
+  width: 100%;
+  font-size: 11px;
+  color: var(--danger-text);
+}
+.remote-browser-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.remote-browser-filter-icon {
+  color: var(--text-muted);
+  flex: none;
+}
+.remote-browser-filter-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.remote-browser-filter-clear {
+  width: 20px;
+  height: 20px;
+}
+.remote-browser-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex: none;
+}
+.remote-browser-list {
+  flex: 1;
+  min-height: 220px;
+  max-height: 310px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  padding: 4px;
+}
+.remote-browser-state {
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.remote-browser-state.is-error {
+  color: var(--danger-text);
+}
+.remote-browser-state p {
+  margin: 0;
+  max-width: 420px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.remote-browser-state-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.remote-browser-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+.remote-browser-row:hover,
+.remote-browser-row:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.remote-browser-row-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex: none;
+}
+.remote-browser-row-icon.is-git {
+  color: var(--accent-text);
+}
+.remote-browser-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+.remote-browser-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.remote-browser-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+.remote-browser-tag.is-git {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.remote-browser-pick-btn {
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.1s ease, background 0.12s ease;
+}
+.remote-browser-row:hover .remote-browser-pick-btn,
+.remote-browser-row:focus-within .remote-browser-pick-btn {
+  opacity: 1;
+}
+.remote-browser-pick-btn:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+.remote-browser-row-chevron {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+.remote-browser-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.remote-browser-selected-path {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.remote-browser-selected-path span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.remote-browser-selected-path code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remote-browser-footer-actions {
+  margin-top: 0;
+  flex: none;
 }

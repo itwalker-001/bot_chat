@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { GitRepoInfo } from '@shared/ipc'
 import type { DirectTab, HostConfig } from '@shared/types'
+import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
 
 export function WorkspacePopover({
   tab,
@@ -34,6 +35,7 @@ export function WorkspacePopover({
   const [creating, setCreating] = useState(false)
   const [wtError, setWtError] = useState('')
   const [removingPath, setRemovingPath] = useState<string | null>(null)
+  const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false)
 
   const inspectRepo = async (cwd: string) => {
     if (!cwd.trim()) {
@@ -116,6 +118,7 @@ export function WorkspacePopover({
   const isCurrentManagedWorktree = Boolean(boundCwd && boundCwd.includes('.bot-chat-worktrees'))
 
   return (
+    <>
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <button type="button" className="workspace-pill" title="按需为当前会话绑定项目工作目录与 Git Worktree">
@@ -148,7 +151,16 @@ export function WorkspacePopover({
               value={tab.cwd ?? ''}
               onChange={(e) => void onUpdateTab({ ...tab, cwd: e.target.value })}
             />
-            {activeHost.kind === 'local' && (
+            {activeHost.kind === 'remote' ? (
+              <button
+                type="button"
+                className="button-secondary remote-browse-trigger"
+                title="浏览远程主机目录"
+                onClick={() => setRemoteBrowserOpen(true)}
+              >
+                <FolderOpen size={14} /> 浏览
+              </button>
+            ) : (
               <button
                 type="button"
                 className="button-secondary"
@@ -267,5 +279,18 @@ export function WorkspacePopover({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+    <RemoteDirectoryDialog
+      open={remoteBrowserOpen}
+      onOpenChange={setRemoteBrowserOpen}
+      host={activeHost}
+      initialPath={tab.cwd ?? ''}
+      onSelect={(picked) => {
+        void (async () => {
+          await onUpdateTab({ ...tab, cwd: picked })
+          await inspectRepo(picked)
+        })()
+      }}
+    />
+    </>
   )
 }

@@ -5,7 +5,7 @@ import path from 'path'
 import { promisify } from 'util'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
-import { expandTilde, resolveExecutable, resolveLoginShellPath } from '../runtime/path-resolver'
+import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
 import { BaseAgentAdapter, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -149,8 +149,11 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       return { available: false, reason: '未在 PATH 中找到 claude 可执行文件' }
     }
     try {
-      const { stdout } = await execFileAsync(bin, ['--version'], {
+      const cmd = unwrapWindowsCmdShim(bin, ['--version'])
+      const { stdout } = await execFileAsync(cmd.command, cmd.args, {
         timeout: 5000,
+        shell: cmd.shell,
+        windowsHide: true,
         env: { ...process.env, PATH: resolveLoginShellPath() },
       })
       return { available: true, binaryPath: bin, version: stdout.trim() }
@@ -238,12 +241,29 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     this.streamedTextThisTurn.delete(session.sessionKey)
     this.startedTools.set(session.sessionKey, new Set())
     session.emit({ type: 'turn_start', runId })
+
+    const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
+    const content: unknown =
+      imageAtts.length > 0
+        ? [
+            ...imageAtts.map((a) => ({
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: a.mimeType || 'image/png',
+                data: fs.readFileSync(a.path).toString('base64'),
+              },
+            })),
+            { type: 'text', text: input.promptText || '请查看附件图片。' },
+          ]
+        : input.promptText
+
     session.transport.writeLine(
       JSON.stringify({
         type: 'user',
         message: {
           role: 'user',
-          content: input.promptText,
+          content,
         },
       }),
     )

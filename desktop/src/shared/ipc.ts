@@ -13,6 +13,7 @@ import type {
   HostDbSnapshot,
   HostStatus,
   Message,
+  MessageAttachment,
   Person,
   Project,
   ProxyConfig,
@@ -83,6 +84,13 @@ export interface SendMessageInput {
   text: string
   scope?: ContextScope
   pinnedArtifacts?: ArtifactRef[]
+  attachments?: MessageAttachment[]
+}
+
+export interface SaveAttachmentInput {
+  name: string
+  mimeType: string
+  base64: string
 }
 
 export interface BotDocChangedEvent {
@@ -131,6 +139,30 @@ export interface HostStatusChangedEvent {
   reason?: string
 }
 
+export interface RemoteDirEntry {
+  name: string
+  path: string
+  isHidden: boolean
+  isSymlink: boolean
+  isGitRepo: boolean
+}
+
+export interface RemoteDirListResult {
+  ok: boolean
+  cwd: string
+  homeDir: string
+  parentDir: string | null
+  isGitRepo: boolean
+  entries: RemoteDirEntry[]
+  error?: string
+}
+
+export interface RemoteCreateDirResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
 export const IPC_CHANNELS = {
   STORAGE_GET_INFO: 'storage:getInfo',
   STORAGE_PICK_DIR: 'storage:pickDir',
@@ -147,6 +179,8 @@ export const IPC_CHANNELS = {
   HOSTS_CONNECT: 'hosts:connect',
   HOSTS_DISCONNECT: 'hosts:disconnect',
   HOSTS_STATUS_CHANGED: 'hosts:statusChanged',
+  HOSTS_BROWSE_DIR: 'hosts:browseDir',
+  HOSTS_CREATE_DIR: 'hosts:createDir',
 
   WORKSPACE_LOAD: 'workspace:load',
   WORKSPACE_CREATE_BOT: 'workspace:createBot',
@@ -174,6 +208,8 @@ export const IPC_CHANNELS = {
   WORKSPACE_WRITE_PROJECT_MEMORY: 'workspace:writeProjectMemory',
   WORKSPACE_PROJECT_MEMORY_CHANGED: 'workspace:projectMemoryChanged',
   WORKSPACE_DELETE_ARTIFACT: 'workspace:deleteArtifact',
+  WORKSPACE_PICK_ATTACHMENTS: 'workspace:pickAttachments',
+  WORKSPACE_SAVE_ATTACHMENT: 'workspace:saveAttachment',
 
   GIT_INSPECT: 'git:inspect',
   GIT_CREATE_WORKTREE: 'git:createWorktree',
@@ -214,6 +250,8 @@ export interface DesktopApi {
     connect(hostId: string): Promise<{ status: HostStatus; error?: string }>
     disconnect(hostId: string): Promise<{ status: HostStatus }>
     onStatusChange(cb: (ev: HostStatusChangedEvent) => void): () => void
+    browseDir(hostId: string, dirPath?: string): Promise<RemoteDirListResult>
+    createDir(hostId: string, parentDir: string, name: string): Promise<RemoteCreateDirResult>
   }
   workspace: {
     load(hostId: string): Promise<HostDbSnapshot>
@@ -242,6 +280,8 @@ export interface DesktopApi {
     writeProjectMemory(projectId: string, content: string): Promise<void>
     onProjectMemoryChanged(cb: (ev: ProjectMemoryChangedEvent) => void): () => void
     deleteArtifact(artifactId: string): Promise<void>
+    pickAttachments(): Promise<MessageAttachment[]>
+    saveAttachment(input: SaveAttachmentInput): Promise<MessageAttachment>
   }
   git: {
     inspect(cwd: string): Promise<GitRepoInfo>

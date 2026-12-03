@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
-import { resolveLoginShellPath } from '../runtime/path-resolver'
+import { resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
 
 export interface SpawnSpec {
   command: string
@@ -31,11 +31,12 @@ export class LocalProcessTransport implements ProcessTransport {
   private alive = true
 
   constructor(spec: SpawnSpec) {
-    const needsWinShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(spec.command)
-    this.child = spawn(spec.command, spec.args, {
+    const resolved = unwrapWindowsCmdShim(spec.command, spec.args)
+    this.child = spawn(resolved.command, resolved.args, {
       cwd: spec.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
-      shell: needsWinShell,
+      shell: resolved.shell,
+      windowsHide: true,
       env: {
         ...process.env,
         PATH: resolveLoginShellPath(),

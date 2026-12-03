@@ -19,6 +19,7 @@ import {
   type HostConfig,
   type HostDbSnapshot,
   type Message,
+  type MessageAttachment,
   type Person,
   type Project,
   type RoutePreview,
@@ -423,6 +424,15 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)').run(new Date().toISOString())
     }
 
+    const migratedV8 = db.prepare('SELECT version FROM schema_migrations WHERE version = 8').get()
+    if (!migratedV8) {
+      const msgCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+      if (!msgCols.some((c) => c.name === 'attachments_json')) {
+        db.exec('ALTER TABLE messages ADD COLUMN attachments_json TEXT')
+      }
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?)').run(new Date().toISOString())
+    }
+
     this.dbs.set(host.id, db)
     return db
   }
@@ -576,6 +586,10 @@ export class LocalSqliteHostStore implements HostStore {
     const messages: Message[] = msgRows.map((r) => {
       const id = String(r.id)
       const arts = artifactsByMsg.get(id)
+      const rawAttachments = safeJson<MessageAttachment[]>(r.attachments_json as string | null)
+      const attachments = rawAttachments?.length
+        ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
+        : undefined
       return {
         id,
         conversationId: String(r.conversation_id),
@@ -588,6 +602,7 @@ export class LocalSqliteHostStore implements HostStore {
         tools: safeJson(r.tools_json as string | null),
         approval: safeJson(r.approval_json as string | null),
         ...(arts?.length ? { artifacts: arts } : {}),
+        ...(attachments?.length ? { attachments } : {}),
       }
     })
 
@@ -1168,10 +1183,22 @@ export class LocalSqliteHostStore implements HostStore {
     const id = crypto.randomUUID()
     const time = nowTimeLabel()
     const now = new Date().toISOString()
+    const storedAttachments = input.attachments?.length
+      ? input.attachments.map(({ previewDataUrl: _p, ...rest }) => rest)
+      : undefined
     db.prepare(`
-      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, created_at)
-      VALUES (?, ?, ?, 'me', ?, ?, NULL, ?, NULL, NULL, ?)
-    `).run(id, input.conversationId, input.tabId ?? null, input.text, time, routes ? JSON.stringify(routes) : null, now)
+      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, attachments_json, created_at)
+      VALUES (?, ?, ?, 'me', ?, ?, NULL, ?, NULL, NULL, ?, ?)
+    `).run(
+      id,
+      input.conversationId,
+      input.tabId ?? null,
+      input.text,
+      time,
+      routes ? JSON.stringify(routes) : null,
+      storedAttachments ? JSON.stringify(storedAttachments) : null,
+      now,
+    )
 
     return {
       id,
@@ -1181,6 +1208,7 @@ export class LocalSqliteHostStore implements HostStore {
       text: input.text,
       time,
       routes,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     }
   }
 

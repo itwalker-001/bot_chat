@@ -81,3 +81,33 @@ export function expandTilde(inputPath: string): string {
   }
   return inputPath
 }
+
+/**
+ * On Windows, npm-installed CLIs (pi.cmd, claude.cmd, codex.cmd) are .cmd shims.
+ * Spawning .cmd with `shell: true` passes args through cmd.exe, which breaks multi-line
+ * system prompts containing quotes, pipes, `&`, `<`, `>`, or newlines.
+ * Unwrapping the npm .cmd shim to invoke `node.exe <entry.js> ...args` directly with
+ * `shell: false` avoids cmd.exe completely and preserves all arguments verbatim.
+ */
+export function unwrapWindowsCmdShim(
+  command: string,
+  args: string[],
+): { command: string; args: string[]; shell: boolean } {
+  if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) {
+    return { command, args, shell: false }
+  }
+  try {
+    const content = fs.readFileSync(command, 'utf-8')
+    const match = content.match(/"%(?:dp0|~dp0)%(?:\\|\/)([^"]+\.(?:m?js|cjs))"/i)
+    if (match?.[1]) {
+      const scriptPath = path.resolve(path.dirname(command), match[1])
+      if (fs.existsSync(scriptPath)) {
+        const nodeBin = resolveExecutable('node') || 'node'
+        return { command: nodeBin, args: [scriptPath, ...args], shell: false }
+      }
+    }
+  } catch {
+    // Fall back to shell: true below
+  }
+  return { command, args, shell: true }
+}

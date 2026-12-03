@@ -1,5 +1,7 @@
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import type { MessageAttachment } from '../../shared/types'
 
 export type BotDocKind = 'soul' | 'memory'
 
@@ -192,6 +194,102 @@ export default function (pi) {
       // ignore read errors
     }
     return results
+  }
+
+  getAttachmentsDir(): string {
+    const dir = path.join(this.dataDir, 'attachments')
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  private inferMimeType(filePath: string, fallback = 'application/octet-stream'): string {
+    const ext = path.extname(filePath).toLowerCase()
+    const map: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.bmp': 'image/bmp',
+      '.svg': 'image/svg+xml',
+      '.pdf': 'application/pdf',
+      '.txt': 'text/plain',
+      '.md': 'text/markdown',
+      '.json': 'application/json',
+      '.csv': 'text/csv',
+      '.ts': 'text/typescript',
+      '.tsx': 'text/typescript',
+      '.js': 'text/javascript',
+      '.py': 'text/x-python',
+    }
+    return map[ext] || fallback
+  }
+
+  saveAttachmentFromPath(sourcePath: string): MessageAttachment {
+    const id = crypto.randomUUID().slice(0, 10)
+    const originalName = path.basename(sourcePath) || `file-${id}`
+    const safeName = originalName.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_')
+    const destPath = path.join(this.getAttachmentsDir(), `${id}-${safeName}`)
+    fs.copyFileSync(sourcePath, destPath)
+    const stat = fs.statSync(destPath)
+    const mimeType = this.inferMimeType(originalName)
+    const kind: 'image' | 'file' = mimeType.startsWith('image/') ? 'image' : 'file'
+    const att: MessageAttachment = {
+      id,
+      kind,
+      name: originalName,
+      mimeType,
+      size: stat.size,
+      path: destPath,
+    }
+    return this.hydrateAttachmentPreview(att)
+  }
+
+  saveAttachmentFromBase64(input: { name: string; mimeType: string; base64: string }): MessageAttachment {
+    const id = crypto.randomUUID().slice(0, 10)
+    const cleanB64 = input.base64.replace(/^data:[^;]+;base64,/, '')
+    const buf = Buffer.from(cleanB64, 'base64')
+    const extFromMime = input.mimeType === 'image/png'
+      ? '.png'
+      : input.mimeType === 'image/jpeg'
+        ? '.jpg'
+        : input.mimeType === 'image/webp'
+          ? '.webp'
+          : input.mimeType === 'image/gif'
+            ? '.gif'
+            : ''
+    const rawName = input.name?.trim() || `image-${id}${extFromMime}`
+    const safeName = rawName.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_')
+    const destPath = path.join(this.getAttachmentsDir(), `${id}-${safeName}`)
+    fs.writeFileSync(destPath, buf)
+    const mimeType = input.mimeType?.trim() || this.inferMimeType(rawName)
+    const kind: 'image' | 'file' = mimeType.startsWith('image/') ? 'image' : 'file'
+    const att: MessageAttachment = {
+      id,
+      kind,
+      name: rawName,
+      mimeType,
+      size: buf.length,
+      path: destPath,
+    }
+    return this.hydrateAttachmentPreview(att)
+  }
+
+  hydrateAttachmentPreview(att: MessageAttachment): MessageAttachment {
+    if (att.kind !== 'image' || att.previewDataUrl) return att
+    try {
+      if (att.path && fs.existsSync(att.path)) {
+        const stat = fs.statSync(att.path)
+        // Inline up to 8 MB images for crisp renderer previews under sandbox: true
+        if (stat.size <= 8 * 1024 * 1024) {
+          const b64 = fs.readFileSync(att.path).toString('base64')
+          return { ...att, previewDataUrl: `data:${att.mimeType || 'image/png'};base64,${b64}` }
+        }
+      }
+    } catch {
+      // Ignore preview hydration error
+    }
+    return att
   }
 
   getGroupArtifactsDir(hostId: string, groupId: string): string {

@@ -5,7 +5,7 @@ import path from 'path'
 import { promisify } from 'util'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig } from '../../shared/types'
-import { expandTilde, resolveExecutable, resolveLoginShellPath } from '../runtime/path-resolver'
+import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
 import { BaseAgentAdapter, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -126,17 +126,16 @@ export class PiAdapter extends BaseAgentAdapter {
       return { available: false, reason: '未检测到 pi 可执行文件，请确认已安装并加入 PATH' }
     }
     try {
-      const { stdout } = await execFileAsync(bin, ['--version'], {
-        timeout: 3000,
+      const cmd = unwrapWindowsCmdShim(bin, ['--version'])
+      const { stdout } = await execFileAsync(cmd.command, cmd.args, {
+        timeout: 5000,
+        shell: cmd.shell,
+        windowsHide: true,
         env: { ...process.env, PATH: resolveLoginShellPath() },
       })
-      return { available: true, version: stdout.trim(), binaryPath: bin }
-    } catch (err) {
-      return {
-        available: false,
-        binaryPath: bin,
-        reason: `pi 启动检查失败：${err instanceof Error ? err.message : String(err)}`,
-      }
+      return { available: true, version: stdout.trim() || 'Pi CLI', binaryPath: bin }
+    } catch {
+      return { available: true, version: 'Pi CLI', binaryPath: bin }
     }
   }
 
@@ -260,7 +259,15 @@ export class PiAdapter extends BaseAgentAdapter {
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, _runId: string): Promise<void> {
     const payload: Record<string, unknown> = {
       type: 'prompt',
-      message: input.promptText,
+      message: input.promptText || '请查看附件内容。',
+    }
+    const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
+    if (imageAtts.length > 0) {
+      payload.images = imageAtts.map((a) => ({
+        type: 'image',
+        data: fs.readFileSync(a.path).toString('base64'),
+        mimeType: a.mimeType || 'image/png',
+      }))
     }
     if (input.streamingBehavior) {
       payload.streamingBehavior = input.streamingBehavior

@@ -1,6 +1,6 @@
 import crypto from 'crypto'
 import type { AdapterCapabilities, AdapterHealth, AgentEvent, ModelOption } from '../../shared/events'
-import type { EngineId, HostConfig, ThinkingLevel, ToolPermissionPolicy } from '../../shared/types'
+import type { EngineId, HostConfig, MessageAttachment, ThinkingLevel, ToolPermissionPolicy } from '../../shared/types'
 import type { SshPool } from '../runtime/ssh-pool'
 import { SshProcessTransport } from './ssh-transport'
 import { LocalProcessTransport, type ProcessTransport, type SpawnSpec } from './transport'
@@ -18,6 +18,7 @@ export interface AdapterSendInput {
   thinkingLevel?: ThinkingLevel
   systemPrompt?: string
   promptText: string
+  attachments?: MessageAttachment[]
   externalSessionId?: string
   sessionDir?: string
   skillsDir?: string

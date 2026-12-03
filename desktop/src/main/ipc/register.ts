@@ -5,6 +5,7 @@ import type {
   CreateGroupInput,
   CreateProjectInput,
   HostProfilePatch,
+  SaveAttachmentInput,
   SendMessageInput,
   UpdateProjectPatch,
   UpsertHostInput,
@@ -16,6 +17,7 @@ import type { ChatOrchestrator } from '../router/chat-orchestrator'
 import type { GitWorktreeService } from '../runtime/git-worktree'
 import type { PtyManager } from '../runtime/pty-manager'
 import type { SshPool } from '../runtime/ssh-pool'
+import { browseRemoteDirectory, createRemoteDirectory } from '../runtime/ssh-remote-browse'
 import type { BootstrapStorage } from '../storage/bootstrap'
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
@@ -170,6 +172,33 @@ export function registerIpcHandlers(services: MainServices): void {
     return { status: 'disconnected' as const }
   })
 
+  ipcMain.handle(IPC_CHANNELS.HOSTS_BROWSE_DIR, async (_ev, hostId: string, dirPath?: string) => {
+    const target = hostsRegistry.getHost(hostId)
+    if (!target || target.kind !== 'remote') {
+      return {
+        ok: false,
+        cwd: dirPath ?? '',
+        homeDir: '',
+        parentDir: null,
+        isGitRepo: false,
+        entries: [],
+        error: '目标不是有效的远程 SSH 主机',
+      }
+    }
+    return browseRemoteDirectory(sshPool, hostId, dirPath)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.HOSTS_CREATE_DIR,
+    async (_ev, hostId: string, parentDir: string, name: string) => {
+      const target = hostsRegistry.getHost(hostId)
+      if (!target || target.kind !== 'remote') {
+        return { ok: false, error: '目标不是有效的远程 SSH 主机' }
+      }
+      return createRemoteDirectory(sshPool, hostId, parentDir, name)
+    },
+  )
+
   // 3. Workspace CRUD (SQLite + Markdown)
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_LOAD, async (_ev, hostId: string) => {
     const host = hostsRegistry.getHost(hostId) ?? hostsRegistry.getActiveHost()
@@ -252,6 +281,7 @@ export function registerIpcHandlers(services: MainServices): void {
         botId,
         tabId: input.tabId,
         userText: input.text,
+        attachments: input.attachments,
       })
       return {
         userMessage,
@@ -268,6 +298,7 @@ export function registerIpcHandlers(services: MainServices): void {
         groupName,
         triggerText: input.text,
         routes: userMessage.routes,
+        attachments: input.attachments,
       })
       return { userMessage, assistantMessages, sessionKeys }
     }
@@ -350,6 +381,21 @@ export function registerIpcHandlers(services: MainServices): void {
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_ARTIFACT, async (_ev, artifactId: string) => {
     await hostStore.deleteArtifact(hostsRegistry.getActiveHost(), artifactId)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_PICK_ATTACHMENTS, async () => {
+    const win = getMainWindow()
+    const opts = {
+      title: '选择照片或文件',
+      properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || res.filePaths.length === 0) return []
+    return res.filePaths.map((p) => fileStore.saveAttachmentFromPath(p))
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_SAVE_ATTACHMENT, async (_ev, input: SaveAttachmentInput) => {
+    return fileStore.saveAttachmentFromBase64(input)
   })
 
   // Git Worktree automation (executes on active project's bound host)

@@ -5,6 +5,14 @@ import remarkGfm from 'remark-gfm'
 import { ArrowRight, Check, Code2, Eye, FolderOpen, Globe, Pencil, Plug, Plus, Server, Trash2, X } from 'lucide-react'
 import { DEFAULT_PROJECT_ID, GENERAL_PROJECT_ID, type HostConfig, type Person, type Project } from '@shared/types'
 import { Avatar } from './Avatars'
+import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
+
+function pathBasename(input: string): string {
+  const cleaned = input.trim().replace(/[\\/]+$/, '')
+  if (!cleaned) return ''
+  const parts = cleaned.split(/[\\/]/)
+  return parts[parts.length - 1] ?? ''
+}
 
 function ProjectHostPicker({
   hosts,
@@ -118,6 +126,7 @@ export function CreateProjectDialog({
   const [rootPath, setRootPath] = useState('')
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false)
 
   useEffect(() => {
     if (open) {
@@ -125,6 +134,7 @@ export function CreateProjectDialog({
       setHostId('local')
       setRootPath('')
       setSelectedBotIds(globalBots.map((b) => b.id))
+      setRemoteBrowserOpen(false)
     }
   }, [open])
 
@@ -201,14 +211,29 @@ export function CreateProjectDialog({
               value={rootPath}
               onChange={(e) => setRootPath(e.target.value)}
             />
-            {selectedHost?.kind !== 'remote' && (
+            {selectedHost?.kind === 'remote' ? (
+              <button
+                type="button"
+                className="button-secondary remote-browse-trigger"
+                title="浏览远程主机目录"
+                onClick={() => setRemoteBrowserOpen(true)}
+              >
+                <FolderOpen size={14} /> 浏览
+              </button>
+            ) : (
               <button
                 type="button"
                 className="button-secondary"
                 title="选择本地目录"
                 onClick={async () => {
                   const picked = await onPickLocalDir()
-                  if (picked) setRootPath(picked)
+                  if (picked) {
+                    setRootPath(picked)
+                    if (!name.trim()) {
+                      const base = pathBasename(picked)
+                      if (base) setName(base)
+                    }
+                  }
                 }}
               >
                 <FolderOpen size={14} />
@@ -266,6 +291,19 @@ export function CreateProjectDialog({
           </div>
         </Dialog.Content>
       </Dialog.Portal>
+      <RemoteDirectoryDialog
+        open={remoteBrowserOpen}
+        onOpenChange={setRemoteBrowserOpen}
+        host={selectedHost}
+        initialPath={rootPath}
+        onSelect={(picked) => {
+          setRootPath(picked)
+          if (!name.trim()) {
+            const base = pathBasename(picked)
+            if (base) setName(base)
+          }
+        }}
+      />
     </Dialog.Root>
   )
 }
@@ -395,12 +433,14 @@ export function ProjectSettingsDialog({
   const [hostId, setHostId] = useState('local')
   const [rootPath, setRootPath] = useState('')
   const [saving, setSaving] = useState(false)
+  const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false)
 
   useEffect(() => {
     if (open && project) {
       setName(project.name)
       setHostId(project.hostId ?? 'local')
       setRootPath(project.rootPath ?? '')
+      setRemoteBrowserOpen(false)
     }
   }, [open, project?.id])
 
@@ -472,7 +512,16 @@ export function ProjectSettingsDialog({
                   value={rootPath}
                   onChange={(e) => setRootPath(e.target.value)}
                 />
-                {selectedHost?.kind !== 'remote' && (
+                {selectedHost?.kind === 'remote' ? (
+                  <button
+                    type="button"
+                    className="button-secondary remote-browse-trigger"
+                    title="浏览远程主机目录"
+                    onClick={() => setRemoteBrowserOpen(true)}
+                  >
+                    <FolderOpen size={14} /> 浏览
+                  </button>
+                ) : (
                   <button
                     type="button"
                     className="button-secondary"
@@ -563,6 +612,13 @@ export function ProjectSettingsDialog({
           </div>
         </Dialog.Content>
       </Dialog.Portal>
+      <RemoteDirectoryDialog
+        open={remoteBrowserOpen}
+        onOpenChange={setRemoteBrowserOpen}
+        host={selectedHost}
+        initialPath={rootPath}
+        onSelect={(picked) => setRootPath(picked)}
+      />
     </Dialog.Root>
   )
 }

@@ -6,6 +6,7 @@ import {
   type ApprovalCard,
   type HostConfig,
   type Message,
+  type MessageAttachment,
   type RoutePreview,
   type ToolCallItem,
 } from '../../shared/types'
@@ -64,6 +65,19 @@ function formatGroupHandoffPrompt(
   return lines.join('\n')
 }
 
+function appendAttachmentHint(text: string, attachments: MessageAttachment[] | undefined, engineId: string): string {
+  if (!attachments?.length) return text
+  const needsAllPaths = engineId === 'agy'
+  const listed = needsAllPaths ? attachments : attachments.filter((a) => a.kind !== 'image')
+  if (!listed.length) return text
+  const lines = [
+    text.trim() ? `${text.trim()}\n` : '',
+    '[用户附加文件（可直接读取）]',
+    ...listed.map((a) => `- [${a.kind === 'image' ? '图片' : '文件'}] ${a.name} -> ${a.path}`),
+  ]
+  return lines.filter(Boolean).join('\n')
+}
+
 export class ChatOrchestrator {
   private readonly hostStore: HostStore
   private readonly fileStore: BotFileStore
@@ -97,8 +111,9 @@ export class ChatOrchestrator {
     botId: string
     tabId: string
     userText: string
+    attachments?: MessageAttachment[]
   }): Promise<{ assistantMessage: Message; sessionKey: string }> {
-    const { host: storageHost, conversationId, projectId, botId, tabId, userText } = input
+    const { host: storageHost, conversationId, projectId, botId, tabId, userText, attachments } = input
     const snapshot = await this.hostStore.loadSnapshot(storageHost)
     const bot = snapshot.people[botId]
     if (!bot) throw new Error(`Bot not found: ${botId}`)
@@ -161,7 +176,8 @@ export class ChatOrchestrator {
         skillsDir,
         installedSkills,
       }),
-      promptText: userText,
+      promptText: appendAttachmentHint(userText, attachments, engineId),
+      attachments,
       externalSessionId: tab?.externalSessionId,
       sessionDir,
       skillsDir,
@@ -180,8 +196,9 @@ export class ChatOrchestrator {
     groupName: string
     triggerText: string
     routes: RoutePreview[]
+    attachments?: MessageAttachment[]
   }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
-    const { host: storageHost, groupId, groupName, triggerText, routes } = input
+    const { host: storageHost, groupId, groupName, triggerText, routes, attachments } = input
     const snapshot = await this.hostStore.loadSnapshot(storageHost)
     const groupConv = snapshot.conversations.find((c) => c.id === groupId)
     const project = snapshot.projects.find((p) => p.id === (groupConv?.projectId ?? snapshot.activeProjectId))
@@ -273,7 +290,12 @@ export class ChatOrchestrator {
           skillsDir,
           installedSkills,
         }),
-        promptText: formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
+        promptText: appendAttachmentHint(
+          formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
+          attachments,
+          engineId,
+        ),
+        attachments,
         sessionDir,
         skillsDir,
         toolPolicy: bot.toolPolicy,
@@ -298,6 +320,7 @@ export class ChatOrchestrator {
     cwd: string
     systemPrompt: string
     promptText: string
+    attachments?: MessageAttachment[]
     externalSessionId?: string
     sessionDir: string
     skillsDir?: string
@@ -318,6 +341,7 @@ export class ChatOrchestrator {
       cwd,
       systemPrompt,
       promptText,
+      attachments,
       externalSessionId,
       sessionDir,
       skillsDir,
@@ -458,6 +482,7 @@ export class ChatOrchestrator {
           thinkingLevel,
           systemPrompt,
           promptText,
+          attachments,
           externalSessionId,
           sessionDir,
           skillsDir,

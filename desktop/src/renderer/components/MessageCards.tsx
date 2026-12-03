@@ -17,7 +17,48 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react'
-import type { ArtifactRef, Conversation, Message, Person } from '@shared/types'
+import type { ArtifactRef, Conversation, Message, MessageAttachment, Person } from '@shared/types'
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachment[] }) {
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
+  if (!attachments?.length) return null
+  return (
+    <>
+      <div className="msg-attachments">
+        {attachments.map((att) =>
+          att.kind === 'image' && att.previewDataUrl ? (
+            <button
+              key={att.id}
+              type="button"
+              className="msg-attach-img-btn"
+              title={`点击查看大图：${att.name}`}
+              onClick={() => setLightboxSrc(att.previewDataUrl!)}
+            >
+              <img className="msg-attach-img" src={att.previewDataUrl} alt={att.name} />
+            </button>
+          ) : (
+            <span className="msg-attach-file" key={att.id} title={att.path}>
+              <FileText size={13} />
+              <span className="msg-attach-file-name">{att.name}</span>
+              <small>{formatFileSize(att.size)}</small>
+            </span>
+          ),
+        )}
+      </div>
+      {lightboxSrc && (
+        <div className="image-lightbox" role="dialog" aria-modal="true" onClick={() => setLightboxSrc(null)}>
+          <img src={lightboxSrc} alt="图片预览" onClick={(e) => e.stopPropagation()} />
+        </div>
+      )}
+    </>
+  )
+}
 
 export function renderMentionText(text: string, people: Record<string, Person>) {
   return text.split(/(@[^\s@，。！、]+)/g).map((part, i) =>
@@ -33,7 +74,13 @@ export function renderMentionText(text: string, people: Record<string, Person>) 
 
 export function MessageBubble({ message, people }: { message: Message; people: Record<string, Person> }) {
   if (message.sender === 'me') {
-    return <div className="bubble">{renderMentionText(message.text, people)}</div>
+    const hasText = Boolean(message.text.trim())
+    return (
+      <div className="bubble">
+        <MessageAttachmentsView attachments={message.attachments} />
+        {hasText ? <div>{renderMentionText(message.text, people)}</div> : null}
+      </div>
+    )
   }
   const hasText = Boolean(message.text.trim())
   return (

@@ -31,6 +31,9 @@ const desktopApi: DesktopApi = {
       ipcRenderer.on(IPC_CHANNELS.HOSTS_STATUS_CHANGED, listener)
       return () => ipcRenderer.removeListener(IPC_CHANNELS.HOSTS_STATUS_CHANGED, listener)
     },
+    browseDir: (hostId, dirPath) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_BROWSE_DIR, hostId, dirPath),
+    createDir: (hostId, parentDir, name) =>
+      ipcRenderer.invoke(IPC_CHANNELS.HOSTS_CREATE_DIR, hostId, parentDir, name),
   },
   workspace: {
     load: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LOAD, hostId),
@@ -67,6 +70,8 @@ const desktopApi: DesktopApi = {
       return () => ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_PROJECT_MEMORY_CHANGED, listener)
     },
     deleteArtifact: (artifactId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_ARTIFACT, artifactId),
+    pickAttachments: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_PICK_ATTACHMENTS),
+    saveAttachment: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SAVE_ATTACHMENT, input),
   },
   git: {
     inspect: (cwd) => ipcRenderer.invoke(IPC_CHANNELS.GIT_INSPECT, cwd),

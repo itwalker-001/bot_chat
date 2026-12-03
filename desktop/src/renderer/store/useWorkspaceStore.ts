@@ -16,6 +16,7 @@ import {
   type HostConfig,
   type HostDbSnapshot,
   type Message,
+  type MessageAttachment,
   type Person,
   type Project,
   type ProxyConfig,
@@ -26,6 +27,7 @@ import type {
   CreateGroupInput,
   CreateProjectInput,
   HostProfilePatch,
+  SaveAttachmentInput,
   UpdateProjectPatch,
   UpsertHostInput,
 } from '@shared/ipc'
@@ -91,7 +93,10 @@ interface WorkspaceState {
     text: string
     scope?: ContextScope
     pinnedArtifacts?: ArtifactRef[]
+    attachments?: MessageAttachment[]
   }): Promise<Message>
+  pickAttachments(): Promise<MessageAttachment[]>
+  saveAttachment(input: SaveAttachmentInput): Promise<MessageAttachment>
   abortStream(sessionKey: string): Promise<void>
   resolveApproval(messageId: string, decision: 'approved' | 'rejected'): Promise<void>
   writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
@@ -675,6 +680,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     })
     return res.userMessage
+  },
+
+  async pickAttachments() {
+    return window.desktopApi.workspace.pickAttachments()
+  },
+
+  async saveAttachment(input) {
+    return window.desktopApi.workspace.saveAttachment(input)
   },
 
   async abortStream(sessionKey) {

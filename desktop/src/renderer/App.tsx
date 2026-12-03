@@ -64,6 +64,7 @@ import {
   type GroupHandoff,
   type HostConfig,
   type Message,
+  type MessageAttachment,
   type RoutePreview,
 } from '@shared/types'
 import {
@@ -174,6 +175,8 @@ export default function App() {
   // UI transient states
   const [query, setQuery] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null)
   const [showMembers, setShowMembers] = useState(true)
   const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance'>('info')
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
@@ -675,11 +678,103 @@ export default function App() {
     }))
   }
 
+  function readFileAsBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result ?? ''))
+      reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+      reader.readAsDataURL(file)
+    })
+  }
+
+  async function addFilesToComposer(key: string, files: File[]) {
+    const saved: MessageAttachment[] = []
+    for (const file of files) {
+      if (file.size > 20 * 1024 * 1024) continue
+      try {
+        const base64 = await readFileAsBase64(file)
+        const att = await store.saveAttachment({
+          name: file.name || (file.type.startsWith('image/') ? `screenshot-${Date.now()}.png` : `file-${Date.now()}`),
+          mimeType: file.type || 'application/octet-stream',
+          base64,
+        })
+        saved.push(att)
+      } catch {
+        // ignore individual file read errors
+      }
+    }
+    if (saved.length > 0) {
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [key]: [...(prev[key] ?? []), ...saved],
+      }))
+    }
+  }
+
+  async function handlePickComposerAttachments(key: string) {
+    const picked = await store.pickAttachments()
+    if (picked.length > 0) {
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [key]: [...(prev[key] ?? []), ...picked],
+      }))
+    }
+  }
+
+  function removePendingAttachment(key: string, attachmentId: string) {
+    setPendingAttachments((prev) => ({
+      ...prev,
+      [key]: (prev[key] ?? []).filter((a) => a.id !== attachmentId),
+    }))
+  }
+
+  function handleComposerPaste(key: string, e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const files = items
+      .filter((it) => it.kind === 'file')
+      .map((it) => it.getAsFile())
+      .filter((f): f is File => Boolean(f))
+    if (files.length > 0) {
+      e.preventDefault()
+      void addFilesToComposer(key, files)
+    }
+  }
+
+  function renderPendingAttachments(key: string) {
+    const list = pendingAttachments[key]
+    if (!list?.length) return null
+    return (
+      <div className="composer-attachments">
+        {list.map((att) => (
+          <div className={`composer-attach-item ${att.kind === 'image' ? 'is-image' : ''}`} key={att.id}>
+            {att.kind === 'image' && att.previewDataUrl ? (
+              <img src={att.previewDataUrl} alt={att.name} title={att.name} />
+            ) : (
+              <span className="composer-attach-file" title={att.name}>
+                <FileText size={13} />
+                <span>{att.name}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              className="composer-attach-remove"
+              aria-label={`移除附件 ${att.name}`}
+              onClick={() => removePendingAttachment(key, att.id)}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
   async function handleSend(tabId?: string) {
     if (!conversation) return
     const key = tabId ?? conversation.id
     const text = (drafts[key] ?? '').trim()
-    if (!text) return
+    const attachments = pendingAttachments[key] ?? []
+    if (!text && attachments.length === 0) return
 
     if (conversation.kind === 'direct' && directBotId) {
       const targetBot = people[directBotId]
@@ -706,12 +801,14 @@ export default function App() {
       text,
       scope: conversation.kind === 'group' ? contextScope : undefined,
       pinnedArtifacts: conversation.kind === 'group' ? pinnedArtifacts[conversation.id] : undefined,
+      attachments: attachments.length ? attachments : undefined,
     })
     if (saved.routes?.length) {
       setExpandedRouteMsgId(saved.id)
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
     }
     setDrafts((ds) => ({ ...ds, [key]: '' }))
+    setPendingAttachments((prev) => ({ ...prev, [key]: [] }))
     setMentionOpen(false)
     setMentionIndex(0)
     if (!tabId) groupInputRef.current?.focus()
@@ -1049,22 +1146,48 @@ export default function App() {
                   </button>
                 </div>
               )}
-              <div className="composer">
+              <div
+                className={`composer ${dragOverKey === tab.id ? 'is-drag-over' : ''}`}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  if (dragOverKey !== tab.id) setDragOverKey(tab.id)
+                }}
+                onDragLeave={() => setDragOverKey((k) => (k === tab.id ? null : k))}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDragOverKey(null)
+                  const files = Array.from(e.dataTransfer?.files ?? [])
+                  if (files.length > 0) void addFilesToComposer(tab.id, files)
+                }}
+              >
+                {renderPendingAttachments(tab.id)}
                 <textarea
                   aria-label={`在 ${tab.title} 输入消息`}
                   rows={2}
                   value={tabDraft}
                   onChange={(e) => setDrafts((ds) => ({ ...ds, [tab.id]: e.target.value }))}
+                  onPaste={(e) => handleComposerPaste(tab.id, e)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault()
                       void handleSend(tab.id)
                     }
                   }}
-                  placeholder={`在「${tab.title}」发送消息给${bot.name}...`}
+                  placeholder={`在「${tab.title}」发送消息给${bot.name}...（支持粘贴截图或拖入文件）`}
                 />
                 <div className="composer-bottom">
-                  <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
+                  <div className="composer-left-tools">
+                    <button
+                      type="button"
+                      className="composer-attach-btn"
+                      title="添加照片或文件"
+                      aria-label="添加照片或文件"
+                      onClick={() => void handlePickComposerAttachments(tab.id)}
+                    >
+                      <Paperclip size={15} />
+                    </button>
+                    <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
+                  </div>
                   <div className="composer-actions">
                     <Popover.Root key={`${botId}-${tab.id}`}>
                       <Popover.Trigger asChild>
@@ -1125,7 +1248,7 @@ export default function App() {
                       <button
                         className="send-btn"
                         onClick={() => void handleSend(tab.id)}
-                        disabled={!tabDraft.trim()}
+                        disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length)}
                         title="发送消息"
                       >
                         <Send size={17} />
@@ -1733,7 +1856,21 @@ export default function App() {
                               ))}
                             </div>
                           )}
-                          <div className="composer">
+                          <div
+                            className={`composer ${dragOverKey === conversation.id ? 'is-drag-over' : ''}`}
+                            onDragOver={(e) => {
+                              e.preventDefault()
+                              if (dragOverKey !== conversation.id) setDragOverKey(conversation.id)
+                            }}
+                            onDragLeave={() => setDragOverKey((k) => (k === conversation.id ? null : k))}
+                            onDrop={(e) => {
+                              e.preventDefault()
+                              setDragOverKey(null)
+                              const files = Array.from(e.dataTransfer?.files ?? [])
+                              if (files.length > 0) void addFilesToComposer(conversation.id, files)
+                            }}
+                          >
+                            {renderPendingAttachments(conversation.id)}
                             {currentPinned.length > 0 && (
                               <div className="pinned-artifacts-bar">
                                 <span className="pinned-label">
@@ -1758,6 +1895,7 @@ export default function App() {
                               aria-label="输入消息"
                               rows={2}
                               value={groupDraftText}
+                              onPaste={(e) => handleComposerPaste(conversation.id, e)}
                               onChange={(e) => {
                                 const val = e.target.value
                                 setDrafts((ds) => ({ ...ds, [conversation.id]: val }))
@@ -1828,12 +1966,23 @@ export default function App() {
                               </div>
                             )}
                             <div className="composer-bottom">
-                              <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
+                              <div className="composer-left-tools">
+                                <button
+                                  type="button"
+                                  className="composer-attach-btn"
+                                  title="添加照片或文件"
+                                  aria-label="添加照片或文件"
+                                  onClick={() => void handlePickComposerAttachments(conversation.id)}
+                                >
+                                  <Paperclip size={15} />
+                                </button>
+                                <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
+                              </div>
                               <div className="composer-actions">
                                 <button
                                   className="send-btn"
                                   onClick={() => void handleSend()}
-                                  disabled={!groupDraftText.trim()}
+                                  disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length)}
                                   title="发送消息"
                                 >
                                   <Send size={17} />
