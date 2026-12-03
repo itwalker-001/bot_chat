@@ -1911,7 +1911,7 @@ body.is-dragging-project * {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 }
 
 .message-content { min-width: 0; max-width: min(82%, 560px); }
@@ -1932,6 +1932,53 @@ body.is-dragging-project * {
   padding: 1px 6px;
   border-radius: 4px;
   font-size: 9.5px;
+}
+
+.bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+}
+.mine .bubble-wrap {
+  align-items: flex-end;
+}
+.bubble-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  min-height: 20px;
+}
+.msg-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0.65;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.message-row:hover .msg-copy-btn,
+.msg-copy-btn:focus-visible,
+.msg-copy-btn.is-copied {
+  opacity: 1;
+}
+.msg-copy-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.msg-copy-btn.is-copied {
+  color: var(--success-text);
+  background: var(--success-soft);
+  border-color: var(--success-border);
 }
 
 .bubble {
@@ -2057,6 +2104,48 @@ body.is-dragging-project * {
   color: var(--code-inline-fg);
   padding: 1px 5px;
   border-radius: 4px;
+}
+.md-code-block {
+  position: relative;
+  margin: 7px 0;
+}
+.bubble-md .md-code-block pre {
+  margin: 0;
+  padding: 10px 68px 10px 12px;
+}
+.md-code-copy-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(24, 24, 27, 0.78);
+  color: #d4d4d8;
+  font-size: 10.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0.65;
+  backdrop-filter: blur(4px);
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.md-code-block:hover .md-code-copy-btn,
+.md-code-copy-btn:focus-visible,
+.md-code-copy-btn.is-copied {
+  opacity: 1;
+}
+.md-code-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+.md-code-copy-btn.is-copied {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
 }
 .bubble-md pre {
   margin: 7px 0;
@@ -4194,6 +4283,9 @@ body.is-dragging-project * {
 .upload-button input,
 .visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
 .logo-error { color: var(--danger-text); font-size: 11px; margin: 5px 0; }
+.field-error { color: var(--danger-text); font-size: 11px; margin: 5px 0 0; line-height: 1.4; }
+.field-input.is-invalid { border-color: var(--danger); }
+.field-input.is-invalid:focus { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger-soft); }
 
 .avatar-library { margin: 10px 0 18px; }
 .avatar-family { margin-bottom: 14px; }

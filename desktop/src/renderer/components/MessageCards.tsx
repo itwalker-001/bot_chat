@@ -1,4 +1,13 @@
-import { Fragment, cloneElement, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  cloneElement,
+  isValidElement,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+} from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -7,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   FileText,
   FolderOpen,
   GitCommitHorizontal,
@@ -114,10 +124,124 @@ function highlightMentionsInNode(node: ReactNode, people: Record<string, Person>
   return node
 }
 
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fallback to execCommand below
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    textarea.style.pointerEvents = 'none'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function extractTextContent(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(extractTextContent).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractTextContent(node.props.children)
+  }
+  return ''
+}
+
+function useCopyState() {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const triggerCopy = async (text: string) => {
+    if (!text) return
+    const ok = await copyToClipboard(text)
+    if (!ok) return
+    setCopied(true)
+    if (timerRef.current) window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => setCopied(false), 1800)
+  }
+
+  return { copied, triggerCopy }
+}
+
+function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
+  const { copied, triggerCopy } = useCopyState()
+  return (
+    <div className="md-code-block">
+      <button
+        type="button"
+        className={`md-code-copy-btn ${copied ? 'is-copied' : ''}`}
+        title={copied ? '已复制代码' : '复制代码'}
+        aria-label={copied ? '已复制代码' : '复制代码'}
+        onClick={() => void triggerCopy(extractTextContent(children).replace(/\n$/, ''))}
+      >
+        {copied ? (
+          <>
+            <Check size={11} />
+            <span>已复制</span>
+          </>
+        ) : (
+          <>
+            <Copy size={11} />
+            <span>复制</span>
+          </>
+        )}
+      </button>
+      <pre {...props}>{children}</pre>
+    </div>
+  )
+}
+
+function MessageCopyButton({ text }: { text: string }) {
+  const { copied, triggerCopy } = useCopyState()
+  return (
+    <button
+      type="button"
+      className={`msg-copy-btn ${copied ? 'is-copied' : ''}`}
+      title={copied ? '已复制消息' : '复制消息'}
+      aria-label={copied ? '已复制消息' : '复制消息'}
+      onClick={() => void triggerCopy(text)}
+    >
+      {copied ? (
+        <>
+          <Check size={12} />
+          <span>已复制</span>
+        </>
+      ) : (
+        <>
+          <Copy size={12} />
+          <span>复制</span>
+        </>
+      )}
+    </button>
+  )
+}
+
+const BOT_MARKDOWN_COMPONENTS: Components = {
+  pre: ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />,
+}
+
 export function MessageBubble({ message, people }: { message: Message; people: Record<string, Person> }) {
   if (message.sender === 'me') {
     const hasText = Boolean(message.text.trim())
     const mineComponents: Components = {
+      pre: ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />,
       p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
       li: ({ node: _node, children, ...props }) => <li {...props}>{highlightMentionsInNode(children, people)}</li>,
       blockquote: ({ node: _node, children, ...props }) => (
@@ -131,32 +255,46 @@ export function MessageBubble({ message, people }: { message: Message; people: R
       th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
     }
     return (
-      <div className="bubble bubble-md">
-        <MessageAttachmentsView attachments={message.attachments} />
-        {hasText ? (
-          <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml components={mineComponents}>
-            {message.text}
-          </ReactMarkdown>
-        ) : null}
+      <div className="bubble-wrap">
+        <div className="bubble bubble-md">
+          <MessageAttachmentsView attachments={message.attachments} />
+          {hasText ? (
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml components={mineComponents}>
+              {message.text}
+            </ReactMarkdown>
+          ) : null}
+        </div>
+        {hasText && (
+          <div className="bubble-actions">
+            <MessageCopyButton text={message.text} />
+          </div>
+        )}
       </div>
     )
   }
   const hasText = Boolean(message.text.trim())
   return (
-    <div className="bubble bubble-md">
-      {hasText ? (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>
-          {message.text}
-        </ReactMarkdown>
-      ) : null}
-      {message.streaming && (
-        <div className={`stream-indicator ${hasText ? 'after-text' : ''}`} aria-label="思考与生成中">
-          <span className="stream-dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          <span className="stream-label">{hasText ? '继续处理中' : '思考中'}</span>
+    <div className="bubble-wrap">
+      <div className="bubble bubble-md">
+        {hasText ? (
+          <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={BOT_MARKDOWN_COMPONENTS}>
+            {message.text}
+          </ReactMarkdown>
+        ) : null}
+        {message.streaming && (
+          <div className={`stream-indicator ${hasText ? 'after-text' : ''}`} aria-label="思考与生成中">
+            <span className="stream-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="stream-label">{hasText ? '继续处理中' : '思考中'}</span>
+          </div>
+        )}
+      </div>
+      {hasText && !message.streaming && (
+        <div className="bubble-actions">
+          <MessageCopyButton text={message.text} />
         </div>
       )}
     </div>

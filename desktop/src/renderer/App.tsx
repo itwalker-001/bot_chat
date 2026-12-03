@@ -305,6 +305,35 @@ export default function App() {
     () => Object.values(people).filter((p) => p.id !== 'me' && (p.scope ?? 'global') === 'global'),
     [people],
   )
+  const effectiveNewBotScope: BotScope = activeProject?.kind === 'general' ? 'global' : newBotScope
+  const newBotNameError = useMemo(() => {
+    const trimmed = newBotName.trim()
+    if (!trimmed) return ''
+    if (people.me?.name === trimmed) {
+      return `名称不能与当前用户「${trimmed}」重名`
+    }
+    if (trimmed === '群助手') {
+      return '「群助手」为群聊内置助手保留名称，请换一个名称'
+    }
+    const currentProjectBotSet = new Set(activeProject?.botIds ?? [])
+    const projectConflict = Object.values(people).find(
+      (p) =>
+        p.id !== 'me' &&
+        !p.id.startsWith('ga-') &&
+        (currentProjectBotSet.has(p.id) || p.ownerProjectId === activeProject?.id) &&
+        p.name === trimmed,
+    )
+    if (projectConflict) {
+      return `当前项目已存在名为「${trimmed}」的 Bot，请换一个名称`
+    }
+    if (effectiveNewBotScope === 'global') {
+      const globalConflict = globalBots.find((p) => !p.id.startsWith('ga-') && p.name === trimmed)
+      if (globalConflict) {
+        return `全局 Bot 中已存在「${trimmed}」，请换一个名称`
+      }
+    }
+    return ''
+  }, [newBotName, people, activeProject, effectiveNewBotScope, globalBots])
   const projectBotIds = useMemo(() => {
     if (!activeProject) return Object.keys(people).filter((id) => id !== 'me')
     if (activeProject.kind === 'general') return globalBots.map((b) => b.id)
@@ -997,7 +1026,7 @@ export default function App() {
 
   async function handleCreateBot() {
     const name = newBotName.trim()
-    if (!name || Object.values(people).some((p) => p.name === name)) return
+    if (!name || newBotNameError) return
     await store.createBot({
       name,
       role: newBotRole.trim() || '自定义 Bot',
@@ -1007,7 +1036,7 @@ export default function App() {
       accessory: newBotAccessory,
       engine: newBotEngine,
       model: newBotModel.trim(),
-      scope: activeProject?.kind === 'general' ? 'global' : newBotScope,
+      scope: effectiveNewBotScope,
       projectId: effectiveProjectId,
     })
     setBotOpen(false)
@@ -3595,12 +3624,13 @@ export default function App() {
                 名称
               </label>
               <input
-                className="field-input"
+                className={`field-input ${newBotNameError ? 'is-invalid' : ''}`}
                 id="new-bot-name"
                 placeholder="例如：文档助手"
                 value={newBotName}
                 onChange={(e) => setNewBotName(e.target.value)}
               />
+              {newBotNameError && <p className="field-error">{newBotNameError}</p>}
               <label className="field-label choose-label" htmlFor="new-bot-role">
                 职责
               </label>
@@ -3718,7 +3748,7 @@ export default function App() {
                 </Dialog.Close>
                 <button
                   className="button-primary"
-                  disabled={!newBotName.trim() || Object.values(people).some((p) => p.name === newBotName.trim())}
+                  disabled={!newBotName.trim() || Boolean(newBotNameError)}
                   onClick={() => void handleCreateBot()}
                 >
                   创建并私聊 <ArrowRight size={16} />
