@@ -29,7 +29,7 @@ win:
     - target: nsis
       arch:
         - x64
-  signAndEditExecutable: false
+  signExecutable: false
   artifactName: "${productName}-Setup-${version}-x64.${ext}"
 linux:
   icon: build/icon.png

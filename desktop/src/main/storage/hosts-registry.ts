@@ -29,21 +29,6 @@ const DEFAULT_HOSTS: StoredHostRecord[] = [
     profileInitials: '本',
     profileAvatarSeed: '',
   },
-  {
-    id: 'remote-dev',
-    name: '远端开发机',
-    kind: 'remote',
-    address: 'root@172.16.10.137:22',
-    host: '172.16.10.137',
-    port: '22',
-    username: 'root',
-    authMethod: 'key',
-    keyPath: '~/.ssh/id_ed25519',
-    status: 'disconnected',
-    profileName: '远端开发机',
-    profileInitials: '远',
-    profileAvatarSeed: 'beam:sky',
-  },
 ]
 
 function sanitizeHost(record: StoredHostRecord): HostConfig {

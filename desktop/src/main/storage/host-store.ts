@@ -284,38 +284,15 @@ export class LocalSqliteHostStore implements HostStore {
         db.exec('ALTER TABLE direct_tabs ADD COLUMN project_id TEXT')
       }
 
-      const defaultProjName = host.id === 'local' ? 'Guardian 平台' : `${host.name} 项目`
-      const defaultProjLogo = host.id === 'local' ? '/guardian-logo.png' : null
-      const defaultProjInitials = host.id === 'local' ? 'G' : (Array.from(host.name)[0] ?? 'P')
-
+      // Seed only the general workspace as the active project (no demo project preset)
       db.prepare(`
         INSERT OR IGNORE INTO projects(id, name, kind, initials, logo, color, root_path, is_active, sort_order, created_at, updated_at)
-        VALUES (?, '通用空间', 'general', '通', NULL, 'zinc', NULL, 0, 0, ?, ?)
+        VALUES (?, '通用空间', 'general', '通', NULL, 'zinc', NULL, 1, 0, ?, ?)
       `).run(GENERAL_PROJECT_ID, now, now)
 
-      db.prepare(`
-        INSERT OR IGNORE INTO projects(id, name, kind, initials, logo, color, root_path, is_active, sort_order, created_at, updated_at)
-        VALUES (?, ?, 'project', ?, ?, 'indigo', NULL, 1, 1, ?, ?)
-      `).run(DEFAULT_PROJECT_ID, defaultProjName, defaultProjInitials, defaultProjLogo, now, now)
-
-      // Associate all existing bots & conversations & tabs with the default project without data loss
-      const existingBots = db.prepare('SELECT id FROM bots ORDER BY created_at ASC').all() as Array<{ id: string }>
-      const globalDefaults = new Set(['design', 'audit'])
-      existingBots.forEach((b, idx) => {
-        const scope: BotScope = globalDefaults.has(b.id) ? 'global' : 'project'
-        db.prepare('UPDATE bots SET scope = ?, owner_project_id = ? WHERE id = ?').run(
-          scope,
-          scope === 'project' ? DEFAULT_PROJECT_ID : null,
-          b.id,
-        )
-        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(
-          DEFAULT_PROJECT_ID,
-          b.id,
-          idx,
-        )
-      })
-      db.prepare('UPDATE conversations SET project_id = ? WHERE project_id IS NULL').run(DEFAULT_PROJECT_ID)
-      db.prepare('UPDATE direct_tabs SET project_id = ? WHERE project_id IS NULL').run(DEFAULT_PROJECT_ID)
+      // Rows created before projects existed land in the general workspace
+      db.prepare('UPDATE conversations SET project_id = ? WHERE project_id IS NULL').run(GENERAL_PROJECT_ID)
+      db.prepare('UPDATE direct_tabs SET project_id = ? WHERE project_id IS NULL').run(GENERAL_PROJECT_ID)
       db.exec(`
         INSERT OR IGNORE INTO project_bot_panes(pane_key, active_tab_id, split_tab_id)
         SELECT bot_id, active_tab_id, split_tab_id FROM bot_panes
@@ -456,54 +433,20 @@ export class LocalSqliteHostStore implements HostStore {
       INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, created_at, updated_at)
       VALUES (@id, @name, @role, @color, @initials, @online, @logo, @avatarSeed, @accessory, @engine, @model, @cwd, @now, @now)
     `)
-    const insertConv = db.prepare(`
-      INSERT INTO conversations(id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
-      VALUES (@id, @kind, @name, @subtitle, @logo, @pinned, @unread, @now, @now)
-    `)
-    const insertMember = db.prepare(`
-      INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)
-    `)
-    const insertTab = db.prepare(`
-      INSERT INTO direct_tabs(id, bot_id, title, kind, cwd, branch, sort_order, created_at)
-      VALUES (@id, @botId, @title, @kind, @cwd, @branch, @sortOrder, @now)
-    `)
 
     const tx = db.transaction(() => {
       const bots =
         host.id === 'local'
           ? [
               { id: 'design', name: '设计', role: '产品与交互', color: 'coral', initials: '设', online: 1, logo: null, avatarSeed: 'beam:coral', accessory: 'palette', engine: 'pi', model: '', cwd: null, soul: '负责产品体验与交互设计，明确需求和验收标准。' },
-              { id: 'dev', name: '开发', role: '实现与测试', color: 'blue', initials: '开', online: 1, logo: null, avatarSeed: 'beam:sky', accessory: 'code', engine: 'pi', model: '', cwd: null, soul: '负责实现、测试与技术交接。' },
               { id: 'audit', name: '安全审计', role: '审查与风险', color: 'green', initials: '审', online: 1, logo: null, avatarSeed: 'beam:mint', accessory: 'shield', engine: 'pi', model: '', cwd: null, soul: '负责安全审查和风险评估。' },
             ]
-          : [
-              { id: 'dev', name: '开发', role: '实现与测试', color: 'blue', initials: '开', online: 1, logo: null, avatarSeed: 'beam:sky', accessory: 'code', engine: 'pi', model: '', cwd: null, soul: `运行在 ${host.name}（${host.address ?? '远程主机'}）上的开发助手。` },
-            ]
+          : []
 
+      // Direct conversations & "主会话" tabs are provisioned on demand by the renderer,
+      // so only the bot identities and their SOUL.md workspaces need seeding here.
       for (const b of bots) {
         insertBot.run({ ...b, now })
-        insertTab.run({
-          id: defaultTabId(b.id),
-          botId: b.id,
-          title: '主会话',
-          kind: 'chat',
-          cwd: null,
-          branch: null,
-          sortOrder: 0,
-          now,
-        })
-        insertConv.run({
-          id: b.id,
-          kind: 'direct',
-          name: b.name,
-          subtitle: b.role,
-          logo: null,
-          pinned: 0,
-          unread: 0,
-          now,
-        })
-        insertMember.run(b.id, 'me', 0)
-        insertMember.run(b.id, b.id, 1)
         this.fileStore.ensureBotWorkspace(host.id, b.id, b.soul, '')
       }
     })
