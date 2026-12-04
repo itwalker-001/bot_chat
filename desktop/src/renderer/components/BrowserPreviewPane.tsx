@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
+  ChevronDown,
   ExternalLink,
   Globe,
   Loader2,
   PanelRightClose,
+  MousePointer2,
   Plus,
   RotateCw,
   X,
 } from 'lucide-react'
 import type { ElectronWebviewElement } from '../env'
+import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
 
 export interface BrowserPreviewTab {
   id: string
@@ -42,16 +47,37 @@ export function fallbackTabTitle(url: string): string {
   }
 }
 
+const viewportPresets = {
+  desktop: { label: '桌面', width: 1920, height: 1080 },
+  tablet: { label: '平板', width: 768, height: 1024 },
+  mobile: { label: '手机', width: 390, height: 844 },
+} as const
+
+type ViewportPreset = 'auto' | 'custom' | keyof typeof viewportPresets
+const zoomLevels = [50, 75, 100, 125] as const
+const dimensionLimits = { min: 240, max: 3840 }
+
+function clampDimension(value: string, fallback: number): number {
+  const parsed = Number(value)
+  return value.trim() && Number.isFinite(parsed)
+    ? Math.min(dimensionLimits.max, Math.max(dimensionLimits.min, Math.round(parsed)))
+    : fallback
+}
+
 function PreviewWebview({
   tab,
   active,
   isResizing,
+  dimensions,
+  zoom,
   registerRef,
   onUpdateTab,
 }: {
   tab: BrowserPreviewTab
   active: boolean
   isResizing: boolean
+  dimensions: { width: number; height: number } | null
+  zoom: number
   registerRef: (tabId: string, el: ElectronWebviewElement | null) => void
   onUpdateTab: (tabId: string, patch: Partial<BrowserPreviewTab>) => void
 }) {
@@ -130,6 +156,11 @@ function PreviewWebview({
     <div
       className={`browser-webview-slot ${active ? 'is-active' : ''} ${isResizing ? 'is-resizing' : ''}`}
       aria-hidden={!active}
+      style={dimensions === null ? undefined : {
+        width: dimensions.width,
+        height: dimensions.height,
+        transform: `scale(${zoom / 100})`,
+      }}
     >
       <webview
         ref={webviewRef}
@@ -169,6 +200,7 @@ export function BrowserPreviewPane({
   onUpdateTab,
   onNavigateTab,
   onClosePane,
+  onPickElement,
 }: {
   visible: boolean
   tabs: BrowserPreviewTab[]
@@ -182,9 +214,33 @@ export function BrowserPreviewPane({
   onUpdateTab: (tabId: string, patch: Partial<BrowserPreviewTab>) => void
   onNavigateTab: (tabId: string, url: string) => void
   onClosePane: () => void
+  onPickElement: (element: PickedWebElement) => void
 }) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
   const [urlDraft, setUrlDraft] = useState(activeTab?.url ?? '')
+  const [viewport, setViewport] = useState<ViewportPreset>('auto')
+  const [zoom, setZoom] = useState(75)
+  const [customSize, setCustomSize] = useState({ width: 393, height: 852 })
+  const [widthDraft, setWidthDraft] = useState('393')
+  const [heightDraft, setHeightDraft] = useState('852')
+  const [pickingTabId, setPickingTabId] = useState<string | null>(null)
+  const dimensions = viewport === 'auto' ? null : viewport === 'custom' ? customSize : viewportPresets[viewport]
+
+  const selectViewport = (next: ViewportPreset) => {
+    if (next === 'custom' && viewport !== 'custom') {
+      const size = dimensions ?? customSize
+      setCustomSize({ width: size.width, height: size.height })
+      setWidthDraft(String(size.width))
+      setHeightDraft(String(size.height))
+    }
+    setViewport(next)
+  }
+  const commitDimension = (axis: 'width' | 'height') => {
+    const next = clampDimension(axis === 'width' ? widthDraft : heightDraft, customSize[axis])
+    setCustomSize((size) => ({ ...size, [axis]: next }))
+    if (axis === 'width') setWidthDraft(String(next))
+    else setHeightDraft(String(next))
+  }
   const urlInputRef = useRef<HTMLInputElement>(null)
   const webviewsRef = useRef<Record<string, ElectronWebviewElement | null>>({})
 
@@ -223,6 +279,45 @@ export function BrowserPreviewPane({
   }
 
   const activeWebview = activeTab ? webviewsRef.current[activeTab.id] : null
+  const onPickRef = useRef(onPickElement)
+  onPickRef.current = onPickElement
+
+  useEffect(() => {
+    if (pickingTabId && (!visible || activeTab?.id !== pickingTabId || !activeTab?.url || activeTab.loading)) {
+      setPickingTabId(null)
+    }
+  }, [visible, activeTab?.id, activeTab?.url, activeTab?.loading, pickingTabId])
+
+  useEffect(() => {
+    if (!pickingTabId) return
+    const webview = webviewsRef.current[pickingTabId]
+    if (!webview) { setPickingTabId(null); return }
+    let cancelled = false
+    void webview.executeJavaScript(buildElementPickerScript()).then((result: unknown) => {
+      if (cancelled) {
+        void webview.executeJavaScript(cancelElementPickerScript).catch(() => {})
+        return
+      }
+      const picked = result as { status?: unknown; element?: unknown } | null
+      if (picked?.status === 'selected' && isPickedWebElement(picked.element)) {
+        onPickRef.current(picked.element)
+      }
+      setPickingTabId(null)
+    }).catch(() => { if (!cancelled) setPickingTabId(null) })
+    return () => {
+      cancelled = true
+      void webview.executeJavaScript(cancelElementPickerScript).catch(() => {})
+    }
+  }, [pickingTabId])
+
+  useEffect(() => {
+    if (!pickingTabId) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); setPickingTabId(null) }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [pickingTabId])
 
   return (
     <aside
@@ -354,6 +449,17 @@ export function BrowserPreviewPane({
 
         <button
           type="button"
+          className={`browser-tool-btn ${pickingTabId === activeTab?.id ? 'is-picking' : ''}`}
+          title={pickingTabId ? '取消选取元素（Esc）' : '选取页面元素到聊天框'}
+          aria-label={pickingTabId ? '取消选取元素' : '选取页面元素到聊天框'}
+          aria-pressed={pickingTabId === activeTab?.id}
+          disabled={!activeTab?.url || activeTab.loading}
+          onClick={() => setPickingTabId((id) => id === activeTab?.id ? null : activeTab?.id ?? null)}
+        >
+          <MousePointer2 size={15} />
+        </button>
+        <button
+          type="button"
           className="browser-tool-btn"
           title="在系统浏览器中打开"
           aria-label="在系统浏览器中打开"
@@ -368,26 +474,83 @@ export function BrowserPreviewPane({
         </button>
       </div>
 
-      <div className="browser-stage">
-        {tabs.map((tab) =>
-          tab.url ? (
-            <PreviewWebview
-              key={tab.id}
-              tab={tab}
-              active={tab.id === activeTab?.id}
-              isResizing={isResizing}
-              registerRef={registerRef}
-              onUpdateTab={onUpdateTab}
-            />
-          ) : null,
-        )}
-        {(!activeTab || !activeTab.url) && (
-          <div className="browser-empty">
-            <Globe size={28} />
-            <strong>内置网页预览</strong>
-            <p>点击聊天中的链接，或在上方地址栏输入网址（如 localhost:3000）即可在此并排预览。</p>
+      <div className="browser-viewport-toolbar" aria-label="网页预览尺寸">
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button type="button" className="browser-viewport-trigger" aria-label="选择预览设备">
+              {viewport === 'auto' ? '自适应' : viewport === 'custom' ? '自定义' : viewportPresets[viewport].label}
+              <ChevronDown size={12} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="popup browser-viewport-menu" sideOffset={6} align="start">
+              {(['auto', 'desktop', 'tablet', 'mobile', 'custom'] as ViewportPreset[]).map((option) => (
+                <DropdownMenu.Item key={option} className="popup-item browser-viewport-option" onSelect={() => selectViewport(option)}>
+                  <span>{option === 'auto' ? '自适应' : option === 'custom' ? '自定义尺寸' : viewportPresets[option].label}</span>
+                  {viewport === option && <Check size={13} />}
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+        {viewport === 'custom' ? (
+          <div className="browser-viewport-dimensions">
+            <input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={widthDraft}
+              aria-label="预览宽度（像素）" title="宽度（像素）" onChange={(e) => setWidthDraft(e.target.value)}
+              onBlur={() => commitDimension('width')}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+            <span>×</span>
+            <input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={heightDraft}
+              aria-label="预览高度（像素）" title="高度（像素）" onChange={(e) => setHeightDraft(e.target.value)}
+              onBlur={() => commitDimension('height')}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} />
           </div>
-        )}
+        ) : <span className="browser-viewport-size">{dimensions ? `${dimensions.width} × ${dimensions.height}` : '跟随面板'}</span>}
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button type="button" className="browser-viewport-trigger" aria-label="预览缩放" disabled={!dimensions}>
+              {zoom}% <ChevronDown size={12} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="popup browser-viewport-menu browser-zoom-menu" sideOffset={6} align="end">
+              {zoomLevels.map((level) => (
+                <DropdownMenu.Item key={level} className="popup-item browser-viewport-option" onSelect={() => setZoom(level)}>
+                  <span>{level}%</span>{zoom === level && <Check size={13} />}
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      </div>
+
+      <div className={`browser-stage ${dimensions ? 'is-device-preview' : ''}`}>
+        <div
+          className="browser-viewport-frame"
+          style={dimensions ? { width: dimensions.width * zoom / 100, height: dimensions.height * zoom / 100 } : undefined}
+        >
+          {tabs.map((tab) =>
+            tab.url ? (
+              <PreviewWebview
+                key={tab.id}
+                tab={tab}
+                active={tab.id === activeTab?.id}
+                isResizing={isResizing}
+                dimensions={dimensions}
+                zoom={zoom}
+                registerRef={registerRef}
+                onUpdateTab={onUpdateTab}
+              />
+            ) : null,
+          )}
+          {(!activeTab || !activeTab.url) && (
+            <div className="browser-empty">
+              <Globe size={32} />
+              <strong>浏览器</strong>
+              <p>粘贴或输入 URL 以打开网页。</p>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   )

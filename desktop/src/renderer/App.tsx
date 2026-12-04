@@ -25,6 +25,7 @@ import {
   Layers,
   LockKeyhole,
   MessageCircle,
+  MousePointer2,
   Minus,
   Moon,
   Paperclip,
@@ -92,6 +93,7 @@ import {
   normalizeBrowserUrl,
   type BrowserPreviewTab,
 } from './components/BrowserPreviewPane'
+import { formatPickedWebElement, type PickedWebElement } from './components/browser-element-picker'
 import { SessionHistoryView } from './components/SessionHistoryView'
 import { TerminalView } from './components/TerminalView'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
@@ -194,6 +196,7 @@ export default function App() {
   const [winMaximized, setWinMaximized] = useState(false)
   const [winPlatform, setWinPlatform] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [pickedElements, setPickedElements] = useState<Record<string, Array<PickedWebElement & { id: string }>>>({})
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
   const [showMembers, setShowMembers] = useState(true)
@@ -582,6 +585,21 @@ export default function App() {
     ? currentBotTabs.find((t) => t.id === currentPane.splitTabId && t.id !== primaryTab?.id)
     : undefined
   const isSplit = Boolean(secondaryTab)
+
+  const handlePickBrowserElement = useCallback((element: PickedWebElement) => {
+    if (!conversation) return
+    const tab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
+    const key = conversation.kind === 'direct' ? tab?.kind === 'chat' ? tab.id : null : conversation.id
+    if (!key) return
+    setPickedElements((items) => ({
+      ...items,
+      [key]: [...(items[key] ?? []), { ...element, id: crypto.randomUUID() }],
+    }))
+    requestAnimationFrame(() => {
+      if (conversation.kind === 'direct') directInputRefs.current[key]?.focus()
+      else groupInputRef.current?.focus()
+    })
+  }, [conversation, focusedPane, isSplit, primaryTab, secondaryTab])
 
   // Instant jump to bottom when opening a conversation, switching tabs, or sending/receiving a new message
   useEffect(() => {
@@ -1099,6 +1117,25 @@ export default function App() {
     )
   }
 
+  function renderPickedElements(key: string) {
+    const elements = pickedElements[key]
+    if (!elements?.length) return null
+    return (
+      <div className="composer-elements" aria-label="待发送网页元素">
+        {elements.map((element) => (
+          <span className="composer-element-chip" key={element.id} title={`${element.pageUrl}\n${element.selector}`}>
+            <MousePointer2 size={12} />
+            <span>{element.tagName} · {element.text || element.selector}</span>
+            <button type="button" aria-label={`移除网页元素 ${element.tagName}`}
+              onClick={() => setPickedElements((items) => ({ ...items, [key]: (items[key] ?? []).filter((item) => item.id !== element.id) }))}>
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+      </div>
+    )
+  }
+
   function renderSendQueue(conversationId: string, tabId?: string) {
     const queue = sendQueue.filter((q) => q.hostId === activeHostId &&
       q.input.conversationId === conversationId && q.input.tabId === tabId)
@@ -1139,7 +1176,9 @@ export default function App() {
   async function handleSend(tabId?: string) {
     if (!conversation) return
     const key = tabId ?? conversation.id
-    const text = (drafts[key] ?? '').trim()
+    const draft = (drafts[key] ?? '').trim()
+    const elements = pickedElements[key] ?? []
+    const text = [draft, ...elements.map((element) => formatPickedWebElement(element).replace(/@/g, '@\u200b'))].filter(Boolean).join('\n\n')
     const attachments = pendingAttachments[key] ?? []
     if (!text && attachments.length === 0) return
 
@@ -1152,7 +1191,7 @@ export default function App() {
         return
       }
     } else if (conversation.kind === 'group') {
-      const mentionedNames = new Set(Array.from(text.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
+      const mentionedNames = new Set(Array.from(draft.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
       const missingModelBots = conversation.members
         .filter((id) => id !== 'me' && people[id] && mentionedNames.has(people[id].name) && !people[id].model?.trim())
         .map((id) => people[id].name)
@@ -1176,6 +1215,7 @@ export default function App() {
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
     }
     setDrafts((ds) => ({ ...ds, [key]: '' }))
+    setPickedElements((items) => ({ ...items, [key]: [] }))
     setPendingAttachments((prev) => ({ ...prev, [key]: [] }))
     setMentionOpen(false)
     setMentionIndex(0)
@@ -1546,6 +1586,7 @@ export default function App() {
               >
                 {renderSendQueue(convId, tab.id)}
                 {renderPendingAttachments(tab.id)}
+                {renderPickedElements(tab.id)}
                 <textarea
                   ref={(el) => { directInputRefs.current[tab.id] = el }}
                   aria-label={`在 ${tab.title} 输入消息`}
@@ -1673,7 +1714,7 @@ export default function App() {
                     <button
                       className={`send-btn ${isTabStreaming ? 'is-queue' : ''}`}
                       onClick={() => void handleSend(tab.id)}
-                      disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length)}
+                      disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length) && !(pickedElements[tab.id]?.length)}
                       title={isTabStreaming ? '加入队列，当前回复结束后自动发送' : '发送消息'}
                     >
                       <Send size={17} />
@@ -2377,6 +2418,7 @@ export default function App() {
                           >
                             {renderSendQueue(conversation.id)}
                             {renderPendingAttachments(conversation.id)}
+                            {renderPickedElements(conversation.id)}
                             {currentPinned.length > 0 && (
                               <div className="pinned-artifacts-bar">
                                 <span className="pinned-label">
@@ -2488,7 +2530,7 @@ export default function App() {
                                 <button
                                   className={`send-btn ${activeGroupStreams.length ? 'is-queue' : ''}`}
                                   onClick={() => void handleSend()}
-                                  disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length)}
+                                  disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length) && !(pickedElements[conversation.id]?.length)}
                                   title={activeGroupStreams.length ? '加入队列，当前回复结束后自动发送' : '发送消息'}
                                 >
                                   <Send size={17} />
@@ -2527,6 +2569,7 @@ export default function App() {
             onUpdateTab={handleUpdateBrowserTab}
             onNavigateTab={handleNavigateBrowserTab}
             onClosePane={() => setBrowserState((prev) => ({ ...prev, open: false }))}
+            onPickElement={handlePickBrowserElement}
           />
         )}
 
