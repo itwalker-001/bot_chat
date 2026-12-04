@@ -503,6 +503,34 @@ export default function (pi) {
     }
   }
 
+  cloneBotWorkspace(
+    hostId: string,
+    sourceBotId: string,
+    targetBotId: string,
+    fallbackSoul = '',
+    fallbackMemory = '',
+  ): { soul: string; memory: string } {
+    const soul = this.readDoc(hostId, sourceBotId, 'soul') || fallbackSoul
+    const memory = this.readDoc(hostId, sourceBotId, 'memory') || fallbackMemory
+    this.ensureBotWorkspace(hostId, targetBotId, soul, memory)
+    const srcBotDir = this.getBotDir(hostId, sourceBotId)
+    const dstBotDir = this.getBotDir(hostId, targetBotId)
+    const srcSkillsDir = path.join(srcBotDir, 'skills')
+    const dstSkillsDir = path.join(dstBotDir, 'skills')
+    try {
+      if (fs.existsSync(srcSkillsDir)) {
+        fs.cpSync(srcSkillsDir, dstSkillsDir, { recursive: true, force: true })
+      }
+      const srcMarker = path.join(srcBotDir, '.builtin-skills-seeded')
+      if (fs.existsSync(srcMarker)) {
+        fs.copyFileSync(srcMarker, path.join(dstBotDir, '.builtin-skills-seeded'))
+      }
+    } catch {
+      // Non-fatal: continue even if copying optional skills fails
+    }
+    return { soul, memory }
+  }
+
   readDoc(hostId: string, botId: string, kind: BotDocKind): string {
     const filePath = this.getDocPath(hostId, botId, kind)
     try {

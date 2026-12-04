@@ -75,6 +75,7 @@ interface WorkspaceState {
   deleteProject(projectId: string): Promise<void>
   reorderProjects(projectIds: string[]): Promise<void>
   toggleProjectBot(projectId: string, botId: string): Promise<void>
+  cloneTemplateBot(projectId: string, templateBotId: string): Promise<void>
   writeProjectMemory(projectId: string, content: string): Promise<void>
 
   selectConversation(id: string): void
@@ -445,7 +446,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     )
     const firstBotId =
       target.kind === 'general'
-        ? Object.values(s.people).find((p) => p.id !== 'me' && (p.scope ?? 'global') === 'global')?.id ?? ''
+        ? Object.values(s.people).find((p) => p.id !== 'me' && Boolean(p.isTemplate))?.id ?? ''
         : target.botIds.find((id) => Boolean(s.people[id])) ?? ''
     const nextSelected = firstGroup?.id ?? (firstBotId ? directConvId(projectId, firstBotId) : '')
     set({
@@ -465,17 +466,41 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async createProject(input) {
-    const { project, group, assistantBot } = await window.desktopApi.workspace.createProject(input)
-    set((s) => ({
-      people: assistantBot ? { ...s.people, [assistantBot.id]: assistantBot } : s.people,
-      projects: [...s.projects, project],
-      activeProjectId: project.id,
-      conversations: group ? [group, ...s.conversations] : s.conversations,
-      selectedConversationId: group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : ''),
-      activeBotId: project.botIds[0] ?? assistantBot?.id ?? s.activeBotId,
-      availableEngines: [],
-      modelsByEngine: {},
-    }))
+    const {
+      project,
+      group,
+      assistantBot,
+      clonedBots = [],
+      conversations: clonedConvs = [],
+      defaultTabs: clonedTabs = [],
+      soul: clonedSoul = {},
+      memory: clonedMemory = {},
+    } = await window.desktopApi.workspace.createProject(input)
+    set((s) => {
+      const nextPeople = { ...s.people }
+      if (assistantBot) nextPeople[assistantBot.id] = assistantBot
+      for (const b of clonedBots) {
+        nextPeople[b.id] = b
+      }
+      const addedConvs: Conversation[] = []
+      if (group) addedConvs.push(group)
+      for (const c of clonedConvs) {
+        addedConvs.push(c)
+      }
+      return {
+        people: nextPeople,
+        projects: [...s.projects, project],
+        activeProjectId: project.id,
+        conversations: [...addedConvs, ...s.conversations],
+        directTabs: [...s.directTabs, ...clonedTabs],
+        soul: { ...s.soul, ...clonedSoul },
+        memory: { ...s.memory, ...clonedMemory },
+        selectedConversationId: group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : ''),
+        activeBotId: project.botIds[0] ?? assistantBot?.id ?? s.activeBotId,
+        availableEngines: [],
+        modelsByEngine: {},
+      }
+    })
     void get()
       .refreshAvailableEngines()
       .then((available) => {
@@ -510,8 +535,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const nextProjects = s.projects.filter((p) => p.id !== projectId)
       const nextActive = s.activeProjectId === projectId ? DEFAULT_PROJECT_ID : s.activeProjectId
       const nextConvs = s.conversations.filter((c) => (c.projectId ?? DEFAULT_PROJECT_ID) !== projectId)
+      const nextPeople = { ...s.people }
+      for (const [bid, person] of Object.entries(nextPeople)) {
+        if (bid !== 'me' && person.ownerProjectId === projectId) {
+          delete nextPeople[bid]
+        }
+      }
       const firstGroup = nextConvs.find((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === nextActive)
       return {
+        people: nextPeople,
         projects: nextProjects,
         activeProjectId: nextActive,
         conversations: nextConvs,
@@ -556,6 +588,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }))
   },
 
+  async cloneTemplateBot(projectId, templateBotId) {
+    const { project, bot, conversation, defaultTab, soul, memory } =
+      await window.desktopApi.workspace.cloneTemplateBot(projectId, templateBotId)
+    set((s) => ({
+      people: { ...s.people, [bot.id]: bot },
+      projects: s.projects.map((p) => (p.id === projectId ? project : p)),
+      conversations: [conversation, ...s.conversations],
+      directTabs: [...s.directTabs, defaultTab],
+      soul: { ...s.soul, [bot.id]: soul },
+      memory: { ...s.memory, [bot.id]: memory },
+    }))
+  },
+
   async writeProjectMemory(projectId, content) {
     set((s) => ({
       projects: s.projects.map((p) => (p.id === projectId ? { ...p, memory: content } : p)),
@@ -591,7 +636,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         if (p.id === projId && p.kind === 'project') {
           return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
         }
-        if (p.id === GENERAL_PROJECT_ID && (bot.scope ?? 'global') === 'global') {
+        if (p.id === GENERAL_PROJECT_ID && bot.isTemplate) {
           return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
         }
         return p

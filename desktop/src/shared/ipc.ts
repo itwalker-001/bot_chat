@@ -3,7 +3,6 @@ import type {
   ArtifactRef,
   AuthMethod,
   BotPaneState,
-  BotScope,
   ContextScope,
   Conversation,
   DirectTab,
@@ -52,7 +51,6 @@ export interface CreateBotInput {
   accessory?: Person['accessory']
   engine?: EngineId
   model?: string
-  scope?: BotScope
   projectId?: string
 }
 
@@ -238,6 +236,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_DELETE_PROJECT: 'workspace:deleteProject',
   WORKSPACE_REORDER_PROJECTS: 'workspace:reorderProjects',
   WORKSPACE_TOGGLE_PROJECT_BOT: 'workspace:toggleProjectBot',
+  WORKSPACE_CLONE_TEMPLATE_BOT: 'workspace:cloneTemplateBot',
   WORKSPACE_SET_ACTIVE_PROJECT: 'workspace:setActiveProject',
   WORKSPACE_WRITE_PROJECT_MEMORY: 'workspace:writeProjectMemory',
   WORKSPACE_PROJECT_MEMORY_CHANGED: 'workspace:projectMemoryChanged',
@@ -317,11 +316,31 @@ export interface DesktopApi {
     listBotSkills(botId: string): Promise<BotSkillsResult>
     removeBotSkill(botId: string, skillPath: string): Promise<BotSkillsResult>
     openBotSkillsDir(botId: string): Promise<void>
-    createProject(input: CreateProjectInput): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }>
+    createProject(input: CreateProjectInput): Promise<{
+      project: Project
+      group?: Conversation
+      assistantBot?: Person
+      clonedBots: Person[]
+      conversations: Conversation[]
+      defaultTabs: DirectTab[]
+      soul: Record<string, string>
+      memory: Record<string, string>
+    }>
     updateProject(projectId: string, patch: UpdateProjectPatch): Promise<Project>
     deleteProject(projectId: string): Promise<void>
     reorderProjects(projectIds: string[]): Promise<void>
     toggleProjectBot(projectId: string, botId: string): Promise<Project>
+    cloneTemplateBot(
+      projectId: string,
+      templateBotId: string,
+    ): Promise<{
+      project: Project
+      bot: Person
+      conversation: Conversation
+      defaultTab: DirectTab
+      soul: string
+      memory: string
+    }>
     setActiveProject(projectId: string): Promise<void>
     writeProjectMemory(projectId: string, content: string): Promise<void>
     onProjectMemoryChanged(cb: (ev: ProjectMemoryChangedEvent) => void): () => void

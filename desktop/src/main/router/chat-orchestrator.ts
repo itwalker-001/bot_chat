@@ -64,45 +64,100 @@ function decodeExternalSessionId(stored: string | undefined, engineId: string, h
 const DIRECT_HANDOFF_MAX_MESSAGES = 16
 const DIRECT_HANDOFF_MAX_MSG_CHARS = 1200
 const DIRECT_HANDOFF_MAX_TOTAL_CHARS = 10_000
+const DIRECT_HANDOFF_MAX_ATTACHMENTS = 6
 
-function buildDirectAdapterHandoffPrompt(
+interface NormalizedHandoffMessage {
+  senderLabel: string
+  time: string
+  text: string
+  attachments: MessageAttachment[]
+}
+
+function selectDirectHandoffWindow(
   priorMessages: Message[],
   botName: string,
-  userText: string,
-): string {
-  const normalized = priorMessages
+): {
+  selected: NormalizedHandoffMessage[]
+  omittedCount: number
+  recentAttachments: MessageAttachment[]
+} {
+  const normalized: NormalizedHandoffMessage[] = priorMessages
     .map((m) => ({
       senderLabel: m.sender === 'me' ? '用户' : botName,
       time: m.time,
       text: m.text.trim(),
+      attachments: (m.attachments ?? []).filter((a) => Boolean(a.path || a.remotePath)),
     }))
-    .filter((m) => m.text.length > 0)
+    .filter((m) => m.text.length > 0 || m.attachments.length > 0)
 
-  if (!normalized.length) return userText
+  if (!normalized.length) {
+    return { selected: [], omittedCount: 0, recentAttachments: [] }
+  }
 
   const recentWindow = normalized.slice(-DIRECT_HANDOFF_MAX_MESSAGES)
-  const selectedLines: string[] = []
+  const selected: NormalizedHandoffMessage[] = []
   let totalChars = 0
 
   for (let i = recentWindow.length - 1; i >= 0; i--) {
     const item = recentWindow[i]
+    const clippedLen = Math.min(item.text.length, DIRECT_HANDOFF_MAX_MSG_CHARS)
+    const approxLen = clippedLen + item.attachments.length * 80 + 32
+    if (selected.length > 0 && totalChars + approxLen > DIRECT_HANDOFF_MAX_TOTAL_CHARS) {
+      break
+    }
+    selected.push(item)
+    totalChars += approxLen
+  }
+
+  selected.reverse()
+  const omittedCount = normalized.length - selected.length
+
+  // Pick the most recent attachments from the selected window (capped, chronological order)
+  const recentAttachmentsReversed: MessageAttachment[] = []
+  const seenAttKeys = new Set<string>()
+  for (let i = selected.length - 1; i >= 0 && recentAttachmentsReversed.length < DIRECT_HANDOFF_MAX_ATTACHMENTS; i--) {
+    const atts = selected[i].attachments
+    for (let j = atts.length - 1; j >= 0 && recentAttachmentsReversed.length < DIRECT_HANDOFF_MAX_ATTACHMENTS; j--) {
+      const att = atts[j]
+      const key = att.id || att.path || att.remotePath || `${i}:${j}`
+      if (seenAttKeys.has(key)) continue
+      seenAttKeys.add(key)
+      recentAttachmentsReversed.push(att)
+    }
+  }
+  recentAttachmentsReversed.reverse()
+
+  return { selected, omittedCount, recentAttachments: recentAttachmentsReversed }
+}
+
+function buildDirectAdapterHandoffPrompt(
+  selected: NormalizedHandoffMessage[],
+  omittedCount: number,
+  userText: string,
+  syncedByKey: Map<string, MessageAttachment>,
+  isRemoteExec: boolean,
+): string {
+  if (!selected.length) return userText
+
+  const selectedLines = selected.map((item) => {
     const clippedText =
       item.text.length > DIRECT_HANDOFF_MAX_MSG_CHARS
         ? `${item.text.slice(0, DIRECT_HANDOFF_MAX_MSG_CHARS)}…（已截断）`
         : item.text
-    const line = `- [${item.senderLabel} · ${item.time}] ${clippedText}`
-    if (selectedLines.length > 0 && totalChars + line.length > DIRECT_HANDOFF_MAX_TOTAL_CHARS) {
-      break
-    }
-    selectedLines.push(line)
-    totalChars += line.length
-  }
+    const attParts = item.attachments.map((raw) => {
+      const key = raw.id || raw.path || raw.remotePath || ''
+      const att = (key ? syncedByKey.get(key) : undefined) ?? raw
+      const targetPath = isRemoteExec ? (att.remotePath || att.path) : att.path
+      return `[${att.kind === 'image' ? '图片' : '文件'}] ${att.name} -> ${targetPath}`
+    })
+    const attSuffix = attParts.length > 0 ? `（附带文件，可直接读取：${attParts.join('；')}）` : ''
+    const body = clippedText ? (attSuffix ? `${clippedText} ${attSuffix}` : clippedText) : attSuffix
+    return `- [${item.senderLabel} · ${item.time}] ${body}`
+  })
 
-  selectedLines.reverse()
-  const omittedCount = normalized.length - selectedLines.length
   const headerLines = [
     '[跨适配器上下文交接 · 仅首轮提供]',
-    '该聊天标签页刚刚切换到了当前适配器，以下是切换前本聊天的最近历史记录。请自然承接上下文继续回答用户当前消息，无需复述或解释此次交接：',
+    '该聊天标签页刚刚切换到了当前适配器，以下是切换前本聊天的最近历史记录（含历史附带的图片/文件路径，按需可直接读取）。请自然承接上下文继续回答用户当前消息，无需复述或解释此次交接：',
   ]
   if (omittedCount > 0) {
     headerLines.push(`（更早的 ${omittedCount} 条消息已省略）`)
@@ -233,7 +288,7 @@ export class ChatOrchestrator {
     const externalSessionId = decodeExternalSessionId(tab?.externalSessionId, engineId, execHost)
     const engineHostScope = `${engineId}@${execHost.id}`
 
-    let effectivePromptText = userText
+    let directHandoff: { priorMessages: Message[]; botName: string } | undefined
     if (externalSessionId) {
       this.directHandoffInjected.set(tabId, engineHostScope)
     } else if (effectiveModel?.trim() && this.directHandoffInjected.get(tabId) !== engineHostScope) {
@@ -244,10 +299,10 @@ export class ChatOrchestrator {
           (m.tabId ?? defaultTid) === tabId &&
           m.id !== userMessageId &&
           !m.streaming &&
-          m.text.trim().length > 0,
+          (m.text.trim().length > 0 || Boolean(m.attachments?.length)),
       )
       if (priorMessages.length > 0) {
-        effectivePromptText = buildDirectAdapterHandoffPrompt(priorMessages, bot.name, userText)
+        directHandoff = { priorMessages, botName: bot.name }
       }
       this.directHandoffInjected.set(tabId, engineHostScope)
     }
@@ -304,7 +359,8 @@ export class ChatOrchestrator {
         skillsDir: promptSkillsDir,
         installedSkills,
       }),
-      promptText: effectivePromptText,
+      promptText: userText,
+      directHandoff,
       attachments,
       externalSessionId,
       sessionDir,
@@ -447,6 +503,7 @@ export class ChatOrchestrator {
     cwd: string
     systemPrompt: string
     promptText: string
+    directHandoff?: { priorMessages: Message[]; botName: string }
     attachments?: MessageAttachment[]
     externalSessionId?: string
     sessionDir: string
@@ -469,6 +526,7 @@ export class ChatOrchestrator {
       cwd,
       systemPrompt,
       promptText,
+      directHandoff,
       attachments,
       externalSessionId,
       sessionDir,
@@ -642,8 +700,45 @@ export class ChatOrchestrator {
       if (execHost.kind === 'remote' && attachments?.length && this.uploadRemoteAttachments) {
         effectiveAttachments = await this.uploadRemoteAttachments(execHost.id, attachments)
       }
+
+      let basePromptText = promptText
+      let mergedAttachments = effectiveAttachments
+      if (directHandoff) {
+        const { selected, omittedCount, recentAttachments } = selectDirectHandoffWindow(
+          directHandoff.priorMessages,
+          directHandoff.botName,
+        )
+        let syncedHandoffAttachments = recentAttachments
+        if (execHost.kind === 'remote' && recentAttachments.length && this.uploadRemoteAttachments) {
+          syncedHandoffAttachments = await this.uploadRemoteAttachments(execHost.id, recentAttachments)
+        }
+        const syncedByKey = new Map<string, MessageAttachment>()
+        for (const att of syncedHandoffAttachments) {
+          const key = att.id || att.path || att.remotePath
+          if (key) syncedByKey.set(key, att)
+        }
+        basePromptText = buildDirectAdapterHandoffPrompt(
+          selected,
+          omittedCount,
+          promptText,
+          syncedByKey,
+          execHost.kind === 'remote',
+        )
+        if (syncedHandoffAttachments.length > 0) {
+          const seen = new Set<string>()
+          const combined: MessageAttachment[] = []
+          for (const att of [...syncedHandoffAttachments, ...(effectiveAttachments ?? [])]) {
+            const key = att.id || att.path || att.remotePath || ''
+            if (key && seen.has(key)) continue
+            if (key) seen.add(key)
+            combined.push(att)
+          }
+          mergedAttachments = combined
+        }
+      }
+
       const finalPromptText = appendAttachmentHint(
-        promptText,
+        basePromptText,
         effectiveAttachments,
         engineId,
         execHost.kind === 'remote',
@@ -658,7 +753,7 @@ export class ChatOrchestrator {
           thinkingLevel,
           systemPrompt,
           promptText: finalPromptText,
-          attachments: effectiveAttachments,
+          attachments: mergedAttachments,
           externalSessionId,
           sessionDir,
           skillsDir,

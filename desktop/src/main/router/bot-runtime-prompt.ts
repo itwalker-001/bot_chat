@@ -39,40 +39,40 @@ function describeToolPolicyMode(bot: Person): string {
 export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): string {
   const sections: string[] = []
   const isGroupAssistant = ctx.bot.id.startsWith('ga-')
-  const isGlobalBot = !isGroupAssistant && (ctx.bot.scope ?? 'global') === 'global'
+  const isTemplateBot = !isGroupAssistant && Boolean(ctx.bot.isTemplate)
   const botKindLabel = isGroupAssistant
-    ? '群专属助手（协调官 / 记忆与汇报管家）'
-    : isGlobalBot
-      ? '跨项目全局 Bot（在多个项目间复用）'
-      : '项目专属 Bot（仅归属当前项目）'
+    ? '群助手（协调官 / 记忆与汇报管家）'
+    : isTemplateBot
+      ? 'Bot 库（新建项目时可作为基础模板复制）'
+      : '项目协作 Bot'
 
   const runtimeLines: string[] = [
     '# Bot Chat 运行时内置协议（系统级，对用户隐藏）',
     `- 你当前以协作 Bot 身份运行在 Bot Chat 桌面工作台中。`,
     `- 身份：名称「${ctx.bot.name}」，职责「${ctx.bot.role || '通用协作助手'}」，定位「${botKindLabel}」。`,
     `- 运行环境：${ctx.host.kind === 'remote' ? `远程主机 ${ctx.host.name} (${ctx.host.address ?? ''})` : '本地主机'}。`,
-    ...(ctx.projectName ? [`- 当前所属项目空间：「${ctx.projectName}」。`] : [`- 当前所属空间：通用空间（未绑定具体项目）。`]),
+    ...(ctx.projectName ? [`- 当前所属项目空间：「${ctx.projectName}」。`] : [`- 当前所属空间：Bot 库（未绑定具体项目）。`]),
     ctx.hasProjectRoot
       ? `- 项目工作目录：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`
-      : `- 工作目录边界：当前空间未绑定具体项目代码仓库，仅作通用交流、调研或文档整理；**严禁随意遍历、读取或修改用户主目录 \`~\` 下的无关文件**。`,
+      : `- 工作目录边界：当前空间未绑定具体项目代码仓库，仅作通用交流、模板调优或文档整理；**严禁随意遍历、读取或修改用户主目录 \`~\` 下的无关文件**。`,
     `- 当前场景：${ctx.scene === 'group' ? `多 Bot 协作群聊「${ctx.groupName ?? '群聊'}」` : '一对一私聊工作区'}。`,
   ]
 
-  // 1. Role-specific boundaries (Group Assistant vs Global Bot vs Project Bot)
+  // 1. Role-specific boundaries (Group Assistant vs Template Bot vs Project Bot)
   runtimeLines.push('', '## 1. 角色边界与双层记忆协议')
   if (isGroupAssistant) {
     runtimeLines.push(
       `- **群助手专属红线**：你是本群的协调官与记忆管家，**禁止直接修改业务源码或执行写代码/发布/破坏性 Shell 命令**。`,
       `- 你的核心职责：整理群聊讨论结论、生成每日/阶段汇报、追踪待办与风险、只读核对仓库或 Git 进展、维护当前项目的共享记忆与群产物文档。`,
     )
-  } else if (isGlobalBot) {
+  } else if (isTemplateBot) {
     runtimeLines.push(
-      `- **全局 Bot 隔离原则**：你同时服务于多个不同项目，你的个人记忆文件（\`MEMORY.md\`）是跨项目共享的。`,
-      `- 写入规则：仅将**跨项目通用的个人偏好、设计/审查方法论、长期通用规范**写入你的个人 \`MEMORY.md\`；**严禁将某个具体项目的私有目录、端口、环境变量或业务细节污染进你的个人全局记忆**，此类信息必须写入当前项目的共享记忆。`,
+      `- **Bot 模板原则**：你当前位于 Bot 库，新建项目时会将你的角色设定（\`SOUL.md\`）、个人记忆与技能复制一份到新项目中独立演进。`,
+      `- 写入规则：仅将跨项目通用的角色偏好、方法论与长期通用规范写入 \`MEMORY.md\`，避免混入单个具体项目的临时信息。`,
     )
   } else {
     runtimeLines.push(
-      `- **项目专属 Bot 原则**：你归属于当前项目，个人 \`MEMORY.md\` 用于记录你本角色在该项目中的职责细节与经验，全项目团队共识记录在项目共享记忆中。`,
+      `- **项目协作 Bot 原则**：你归属于当前项目，个人 \`MEMORY.md\` 用于记录你本角色在该项目中的职责细节与经验，全项目团队共识记录在项目共享记忆中。`,
     )
   }
 

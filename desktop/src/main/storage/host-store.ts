@@ -10,7 +10,6 @@ import {
   directConvId,
   type ArtifactRef,
   type BotPaneState,
-  type BotScope,
   type ContextScope,
   type ContextSnapshotItem,
   type Conversation,
@@ -136,12 +135,33 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_conv_created
 
 export interface HostStore {
   loadSnapshot(host: HostConfig): Promise<HostDbSnapshot>
-  createProject(host: HostConfig, input: CreateProjectInput): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }>
+  createProject(host: HostConfig, input: CreateProjectInput): Promise<{
+    project: Project
+    group?: Conversation
+    assistantBot?: Person
+    clonedBots: Person[]
+    conversations: Conversation[]
+    defaultTabs: DirectTab[]
+    soul: Record<string, string>
+    memory: Record<string, string>
+  }>
   updateProject(host: HostConfig, projectId: string, patch: UpdateProjectPatch): Promise<Project>
   resetProjectsHost(host: HostConfig, removedHostId: string): Promise<void>
   deleteProject(host: HostConfig, projectId: string): Promise<void>
   reorderProjects(host: HostConfig, projectIds: string[]): Promise<void>
   toggleProjectBot(host: HostConfig, projectId: string, botId: string): Promise<Project>
+  cloneTemplateBot(
+    host: HostConfig,
+    projectId: string,
+    templateBotId: string,
+  ): Promise<{
+    project: Project
+    bot: Person
+    conversation: Conversation
+    defaultTab: DirectTab
+    soul: string
+    memory: string
+  }>
   setActiveProject(host: HostConfig, projectId: string): Promise<void>
   createBot(host: HostConfig, input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }>
   updateBot(host: HostConfig, botId: string, patch: Partial<Person>): Promise<Person>
@@ -527,6 +547,78 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?)').run(new Date().toISOString())
     }
 
+    const migratedV11 = db.prepare('SELECT version FROM schema_migrations WHERE version = 11').get()
+    if (!migratedV11) {
+      const now = new Date().toISOString()
+      db.prepare(
+        "UPDATE projects SET name = 'Bot 库', initials = '库', updated_at = ? WHERE id = ? AND name = '通用空间'",
+      ).run(now, GENERAL_PROJECT_ID)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (11, ?)').run(now)
+    }
+
+    const migratedV12 = db.prepare('SELECT version FROM schema_migrations WHERE version = 12').get()
+    if (!migratedV12) {
+      const now = new Date().toISOString()
+      // Bot templates must no longer be shared by projects: unlink them from existing projects & project groups.
+      // Non-destructive: chat history rows are kept; template bots stay in the template library.
+      const templateIds = (
+        db
+          .prepare(
+            "SELECT id FROM bots WHERE id NOT LIKE 'ga-%' AND owner_project_id IS NULL AND COALESCE(scope, 'global') = 'global'",
+          )
+          .all() as Array<{ id: string }>
+      ).map((r) => r.id)
+      const linked = templateIds.length
+        ? (db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM project_bots WHERE bot_id IN (${templateIds.map(() => '?').join(',')})`,
+            )
+            .get(...templateIds) as { cnt: number }).cnt
+        : 0
+      if (linked > 0) {
+        try {
+          const backupPath = path.join(hostDir, `bot-chat.pre-v12-${Date.now()}.sqlite`)
+          db.exec(`VACUUM INTO '${backupPath.replace(/'/g, "''")}'`)
+        } catch {
+          // Non-fatal: continue migration even if backup fails
+        }
+      }
+      const tx = db.transaction(() => {
+        if (templateIds.length) {
+          const placeholders = templateIds.map(() => '?').join(',')
+          db.prepare(`DELETE FROM project_bots WHERE bot_id IN (${placeholders})`).run(...templateIds)
+          db.prepare(`
+            DELETE FROM conversation_members
+            WHERE member_id IN (${placeholders})
+              AND conversation_id IN (
+                SELECT id FROM conversations WHERE kind = 'group' AND COALESCE(project_id, '') != ?
+              )
+          `).run(...templateIds, GENERAL_PROJECT_ID)
+          const groups = db.prepare("SELECT id FROM conversations WHERE kind = 'group'").all() as Array<{ id: string }>
+          const countStmt = db.prepare(
+            "SELECT COUNT(*) AS cnt FROM conversation_members WHERE conversation_id = ? AND member_id != 'me'",
+          )
+          const updateSub = db.prepare('UPDATE conversations SET subtitle = ? WHERE id = ?')
+          for (const g of groups) {
+            const row = countStmt.get(g.id) as { cnt: number }
+            updateSub.run(`${row.cnt} 个 bot · 1 位成员`, g.id)
+          }
+        }
+        db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (12, ?)').run(now)
+      })
+      tx()
+    }
+
+    const migratedV13 = db.prepare('SELECT version FROM schema_migrations WHERE version = 13').get()
+    if (!migratedV13) {
+      const now = new Date().toISOString()
+      db.transaction(() => {
+        db.prepare("UPDATE projects SET name = 'Bot 库', initials = '库', updated_at = ? WHERE id = ? AND name = 'Bot 模板'")
+          .run(now, GENERAL_PROJECT_ID)
+        db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (13, ?)').run(now)
+      })()
+    }
+
     this.dbs.set(host.id, db)
     return db
   }
@@ -573,6 +665,8 @@ export class LocalSqliteHostStore implements HostStore {
           toolPolicy = { ...DEFAULT_TOOL_POLICY }
         }
       }
+      const ownerProjectId = r.owner_project_id ? String(r.owner_project_id) : undefined
+      const isTemplate = !id.startsWith('ga-') && !ownerProjectId && (r.scope === 'global' || !r.scope)
       people[id] = {
         id,
         name: String(r.name),
@@ -588,8 +682,8 @@ export class LocalSqliteHostStore implements HostStore {
         thinkingLevel: (String(r.thinking_level ?? '') as ThinkingLevel) || '',
         cwd: r.cwd ? String(r.cwd) : undefined,
         toolPolicy,
-        scope: (r.scope === 'project' ? 'project' : 'global') as BotScope,
-        ownerProjectId: r.owner_project_id ? String(r.owner_project_id) : undefined,
+        isTemplate,
+        ownerProjectId,
       }
     }
 
@@ -602,7 +696,7 @@ export class LocalSqliteHostStore implements HostStore {
       const kind = r.kind === 'general' ? 'general' : 'project'
       const pBotIds =
         kind === 'general'
-          ? botIds.filter((bid) => (people[bid]?.scope ?? 'global') === 'global')
+          ? botIds.filter((bid) => Boolean(people[bid]?.isTemplate))
           : (projBotStmt.all(pid) as Array<{ bot_id: string }>).map((b) => b.bot_id).filter((bid) => Boolean(people[bid]))
       return {
         id: pid,
@@ -723,10 +817,145 @@ export class LocalSqliteHostStore implements HostStore {
     return { projects, activeProjectId, people, conversations, messages, soul, memory, directTabs, paneState }
   }
 
+  private cloneTemplateRowInTx(
+    db: Database.Database,
+    templateRow: Record<string, unknown>,
+    projectId: string,
+    sortOrder: number,
+    now: string,
+  ): {
+    sourceBotId: string
+    bot: Person
+    conversation: Conversation
+    defaultTab: DirectTab
+  } {
+    const sourceBotId = String(templateRow.id)
+    const newId = crypto.randomUUID()
+    const name = String(templateRow.name)
+    const role = String(templateRow.role ?? '')
+    const color = String(templateRow.color ?? 'blue')
+    const initials = String(templateRow.initials ?? (Array.from(name)[0] ?? '?'))
+    const logo = templateRow.logo ? String(templateRow.logo) : undefined
+    const avatarSeed = templateRow.avatar_seed ? String(templateRow.avatar_seed) : undefined
+    const accessory = (templateRow.accessory as Person['accessory']) ?? 'none'
+    const engine = String(templateRow.engine ?? 'pi')
+    const model = String(templateRow.model ?? '')
+    const thinkingLevel = (String(templateRow.thinking_level ?? '') as ThinkingLevel) || ''
+    const cwd = templateRow.cwd ? String(templateRow.cwd) : undefined
+    const toolPolicyJson = templateRow.tool_policy_json ? String(templateRow.tool_policy_json) : null
+    let toolPolicy: ToolPermissionPolicy | undefined
+    if (toolPolicyJson) {
+      try {
+        toolPolicy = JSON.parse(toolPolicyJson) as ToolPermissionPolicy
+      } catch {
+        toolPolicy = undefined
+      }
+    }
+
+    const bot: Person = {
+      id: newId,
+      name,
+      role,
+      color,
+      initials,
+      online: true,
+      logo,
+      avatarSeed,
+      accessory,
+      engine,
+      model,
+      thinkingLevel,
+      cwd,
+      toolPolicy,
+      isTemplate: false,
+      ownerProjectId: projectId,
+    }
+    const convId = directConvId(projectId, newId)
+    const conversation: Conversation = {
+      id: convId,
+      projectId,
+      name,
+      kind: 'direct',
+      subtitle: role,
+      members: ['me', newId],
+      pinned: false,
+      unread: 0,
+    }
+    const defaultTab: DirectTab = {
+      id: defaultTabId(newId, projectId),
+      botId: newId,
+      projectId,
+      title: '主会话',
+      kind: 'chat',
+      engine,
+      model,
+      thinkingLevel,
+    }
+
+    db.prepare(`
+      INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, thinking_level, cwd, tool_policy_json, scope, owner_project_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'project', ?, ?, ?)
+    `).run(
+      newId,
+      name,
+      role,
+      color,
+      initials,
+      logo ?? null,
+      avatarSeed ?? null,
+      accessory,
+      engine,
+      model,
+      thinkingLevel,
+      cwd ?? null,
+      toolPolicyJson,
+      projectId,
+      now,
+      now,
+    )
+
+    db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(
+      projectId,
+      newId,
+      sortOrder,
+    )
+
+    db.prepare(`
+      INSERT OR IGNORE INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+      VALUES (?, ?, 'direct', ?, ?, NULL, 0, 0, ?, ?)
+    `).run(convId, projectId, name, role, now, now)
+    db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(
+      convId,
+      'me',
+      0,
+    )
+    db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(
+      convId,
+      newId,
+      1,
+    )
+
+    db.prepare(`
+      INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at)
+      VALUES (?, ?, ?, '主会话', 'chat', ?, ?, ?, 0, ?)
+    `).run(defaultTab.id, newId, projectId, engine, model, thinkingLevel, now)
+
+    return { sourceBotId, bot, conversation, defaultTab }
+  }
+
   async createProject(
     host: HostConfig,
     input: CreateProjectInput,
-  ): Promise<{ project: Project; group?: Conversation; assistantBot?: Person }> {
+  ): Promise<{
+    project: Project
+    group?: Conversation
+    assistantBot?: Person
+    clonedBots: Person[]
+    conversations: Conversation[]
+    defaultTabs: DirectTab[]
+    soul: Record<string, string>
+    memory: Record<string, string>
+  }> {
     const db = this.openDb(host)
     const id = `proj-${crypto.randomUUID().slice(0, 8)}`
     const now = new Date().toISOString()
@@ -734,7 +963,7 @@ export class LocalSqliteHostStore implements HostStore {
     const initials = Array.from(name.replace(/\s+/g, '')).slice(0, 2).join('').toUpperCase() || 'P'
     const hostId = input.hostId?.trim() || 'local'
     const rootPath = input.rootPath?.trim() || undefined
-    const botIds = Array.from(new Set(input.botIds))
+    const templateIds = Array.from(new Set(input.botIds))
     const maxSortOrder = (
       db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM projects').get() as { maxOrder: number }
     ).maxOrder
@@ -754,20 +983,16 @@ export class LocalSqliteHostStore implements HostStore {
       accessory: 'sparkle',
       engine: 'pi',
       model: '',
-      scope: 'project',
+      isTemplate: false,
       ownerProjectId: id,
     }
-    const groupMembers = ['me', gaId, ...botIds]
-    const group: Conversation = {
-      id: groupId,
-      projectId: id,
-      name: groupName,
-      kind: 'group',
-      subtitle: `${groupMembers.length - 1} 个 bot · 1 位成员`,
-      members: groupMembers,
-      pinned: true,
-      unread: 0,
-    }
+
+    const clonedEntries: Array<{
+      sourceBotId: string
+      bot: Person
+      conversation: Conversation
+      defaultTab: DirectTab
+    }> = []
 
     const tx = db.transaction(() => {
       db.prepare('UPDATE projects SET is_active = 0').run()
@@ -781,14 +1006,22 @@ export class LocalSqliteHostStore implements HostStore {
         VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?, 'pi', '', NULL, 'project', ?, ?, ?)
       `).run(gaId, assistantBot.name, assistantBot.role, assistantBot.color, assistantBot.initials, assistantBot.avatarSeed, assistantBot.accessory, id, now, now)
 
-      botIds.forEach((bid, idx) => {
-        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, ?)').run(id, bid, idx)
+      const selectBot = db.prepare('SELECT * FROM bots WHERE id = ?')
+      templateIds.forEach((tplId) => {
+        const tplRow = selectBot.get(tplId) as Record<string, unknown> | undefined
+        if (!tplRow) return
+        const entry = this.cloneTemplateRowInTx(db, tplRow, id, clonedEntries.length, now)
+        clonedEntries.push(entry)
       })
+
+      const clonedBotIds = clonedEntries.map((e) => e.bot.id)
+      const groupMembers = ['me', gaId, ...clonedBotIds]
+      const groupSubtitle = `${groupMembers.length - 1} 个 bot · 1 位成员`
 
       db.prepare(`
         INSERT INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
         VALUES (?, ?, 'group', ?, ?, NULL, 1, 0, ?, ?)
-      `).run(groupId, id, group.name, group.subtitle, now, now)
+      `).run(groupId, id, groupName, groupSubtitle, now, now)
 
       groupMembers.forEach((m, idx) => {
         db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)').run(groupId, m, idx)
@@ -796,14 +1029,37 @@ export class LocalSqliteHostStore implements HostStore {
     })
     tx()
 
+    const clonedBotIds = clonedEntries.map((e) => e.bot.id)
+    const groupMembers = ['me', gaId, ...clonedBotIds]
+    const group: Conversation = {
+      id: groupId,
+      projectId: id,
+      name: groupName,
+      kind: 'group',
+      subtitle: `${groupMembers.length - 1} 个 bot · 1 位成员`,
+      members: groupMembers,
+      pinned: true,
+      unread: 0,
+    }
+
     const defaultMemory = `# ${name} 项目记忆\n\n${rootPath ? `- 仓库根目录：\`${rootPath}\`\n` : ''}- 在此记录本项目独有的架构、端口与开发约定。`
     this.fileStore.writeProjectMemory(host.id, id, defaultMemory)
-    this.fileStore.ensureBotWorkspace(
-      host.id,
-      gaId,
-      `# 群助手\n\n负责「${groupName}」的讨论整理、每日汇报、待办追踪，以及维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。`,
-      '',
-    )
+    const assistantSoul = `# 群助手\n\n负责「${groupName}」的讨论整理、每日汇报、待办追踪，以及维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。`
+    this.fileStore.ensureBotWorkspace(host.id, gaId, assistantSoul, '')
+
+    const soul: Record<string, string> = { [gaId]: assistantSoul }
+    const memory: Record<string, string> = { [gaId]: '' }
+    for (const entry of clonedEntries) {
+      const docs = this.fileStore.cloneBotWorkspace(
+        host.id,
+        entry.sourceBotId,
+        entry.bot.id,
+        `# ${entry.bot.name}\n\n${entry.bot.role}`,
+        '',
+      )
+      soul[entry.bot.id] = docs.soul
+      memory[entry.bot.id] = docs.memory
+    }
 
     const project: Project = {
       id,
@@ -814,10 +1070,19 @@ export class LocalSqliteHostStore implements HostStore {
       color: 'indigo',
       hostId,
       rootPath,
-      botIds,
+      botIds: clonedBotIds,
       memory: defaultMemory,
     }
-    return { project, group, assistantBot }
+    return {
+      project,
+      group,
+      assistantBot,
+      clonedBots: clonedEntries.map((e) => e.bot),
+      conversations: clonedEntries.map((e) => e.conversation),
+      defaultTabs: clonedEntries.map((e) => e.defaultTab),
+      soul,
+      memory,
+    }
   }
 
   async updateProject(host: HostConfig, projectId: string, patch: UpdateProjectPatch): Promise<Project> {
@@ -862,13 +1127,25 @@ export class LocalSqliteHostStore implements HostStore {
   async deleteProject(host: HostConfig, projectId: string): Promise<void> {
     if (projectId === GENERAL_PROJECT_ID || projectId === DEFAULT_PROJECT_ID) return
     const db = this.openDb(host)
+    const ownedBots = (
+      db.prepare('SELECT id FROM bots WHERE owner_project_id = ?').all(projectId) as Array<{ id: string }>
+    ).map((b) => b.id)
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM conversations WHERE project_id = ?').run(projectId)
       db.prepare('DELETE FROM direct_tabs WHERE project_id = ?').run(projectId)
+      if (ownedBots.length > 0) {
+        const delBot = db.prepare('DELETE FROM bots WHERE id = ?')
+        for (const bid of ownedBots) {
+          delBot.run(bid)
+        }
+      }
       db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
       db.prepare('UPDATE projects SET is_active = 1 WHERE id = ?').run(DEFAULT_PROJECT_ID)
     })
     tx()
+    for (const bid of ownedBots) {
+      this.fileStore.removeBotWorkspace(host.id, bid)
+    }
   }
 
   async reorderProjects(host: HostConfig, projectIds: string[]): Promise<void> {
@@ -914,6 +1191,54 @@ export class LocalSqliteHostStore implements HostStore {
     return this.updateProject(host, projectId, {})
   }
 
+  async cloneTemplateBot(
+    host: HostConfig,
+    projectId: string,
+    templateBotId: string,
+  ): Promise<{
+    project: Project
+    bot: Person
+    conversation: Conversation
+    defaultTab: DirectTab
+    soul: string
+    memory: string
+  }> {
+    const db = this.openDb(host)
+    const tplRow = db.prepare('SELECT * FROM bots WHERE id = ?').get(templateBotId) as Record<string, unknown> | undefined
+    if (!tplRow) throw new Error(`Template bot not found: ${templateBotId}`)
+    const now = new Date().toISOString()
+    let cloned!: {
+      sourceBotId: string
+      bot: Person
+      conversation: Conversation
+      defaultTab: DirectTab
+    }
+    const tx = db.transaction(() => {
+      const cnt = (
+        db.prepare('SELECT COUNT(*) AS cnt FROM project_bots WHERE project_id = ?').get(projectId) as { cnt: number }
+      ).cnt
+      cloned = this.cloneTemplateRowInTx(db, tplRow, projectId, cnt, now)
+    })
+    tx()
+
+    const docs = this.fileStore.cloneBotWorkspace(
+      host.id,
+      cloned.sourceBotId,
+      cloned.bot.id,
+      `# ${cloned.bot.name}\n\n${cloned.bot.role}`,
+      '',
+    )
+    const project = await this.updateProject(host, projectId, {})
+    return {
+      project,
+      bot: cloned.bot,
+      conversation: cloned.conversation,
+      defaultTab: cloned.defaultTab,
+      soul: docs.soul,
+      memory: docs.memory,
+    }
+  }
+
   async setActiveProject(host: HostConfig, projectId: string): Promise<void> {
     const db = this.openDb(host)
     const tx = db.transaction(() => {
@@ -931,8 +1256,9 @@ export class LocalSqliteHostStore implements HostStore {
     const role = input.role.trim() || '自定义 Bot'
     const initials = Array.from(name)[0] ?? '?'
     const projId = input.projectId || DEFAULT_PROJECT_ID
-    const scope: BotScope = projId === GENERAL_PROJECT_ID ? 'global' : (input.scope ?? 'project')
-    const ownerProjectId = scope === 'project' ? projId : undefined
+    const isTemplate = projId === GENERAL_PROJECT_ID
+    const dbScope = isTemplate ? 'global' : 'project'
+    const ownerProjectId = isTemplate ? undefined : projId
     const convId = directConvId(projId, id)
 
     const bot: Person = {
@@ -948,7 +1274,7 @@ export class LocalSqliteHostStore implements HostStore {
       engine: input.engine ?? 'pi',
       model: input.model?.trim() ?? '',
       cwd: input.cwd?.trim() || undefined,
-      scope,
+      isTemplate,
       ownerProjectId,
     }
     const conversation: Conversation = {
@@ -976,7 +1302,7 @@ export class LocalSqliteHostStore implements HostStore {
       db.prepare(`
         INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, name, role, bot.color, initials, 1, bot.logo ?? null, bot.avatarSeed ?? null, bot.accessory ?? 'none', bot.engine ?? 'pi', bot.model ?? '', bot.cwd ?? null, scope, ownerProjectId ?? null, now, now)
+      `).run(id, name, role, bot.color, initials, 1, bot.logo ?? null, bot.avatarSeed ?? null, bot.accessory ?? 'none', bot.engine ?? 'pi', bot.model ?? '', bot.cwd ?? null, dbScope, ownerProjectId ?? null, now, now)
 
       if (projId !== GENERAL_PROJECT_ID) {
         const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM project_bots WHERE project_id = ?').get(projId) as { cnt: number }).cnt
@@ -1044,8 +1370,8 @@ export class LocalSqliteHostStore implements HostStore {
     })
     tx()
 
-    const existingScope: BotScope = existing.scope === 'project' ? 'project' : 'global'
     const existingOwnerProjectId = existing.owner_project_id ? String(existing.owner_project_id) : undefined
+    const existingIsTemplate = !botId.startsWith('ga-') && !existingOwnerProjectId && (existing.scope === 'global' || !existing.scope)
 
     return {
       id: botId,
@@ -1062,7 +1388,7 @@ export class LocalSqliteHostStore implements HostStore {
       thinkingLevel: nextThinkingLevel,
       cwd: nextCwd ?? undefined,
       toolPolicy: nextToolPolicy,
-      scope: existingScope,
+      isTemplate: existingIsTemplate,
       ownerProjectId: existingOwnerProjectId,
     }
   }
@@ -1070,7 +1396,8 @@ export class LocalSqliteHostStore implements HostStore {
   async deleteBot(host: HostConfig, botId: string): Promise<void> {
     const db = this.openDb(host)
     const tx = db.transaction(() => {
-      db.prepare('DELETE FROM conversations WHERE id = ? AND kind = \'direct\'').run(botId)
+      db.prepare("DELETE FROM conversations WHERE kind = 'direct' AND (id = ? OR id LIKE ?)").run(botId, `%::${botId}`)
+      db.prepare('DELETE FROM direct_tabs WHERE bot_id = ?').run(botId)
       db.prepare('DELETE FROM conversation_members WHERE member_id = ?').run(botId)
       db.prepare('DELETE FROM messages WHERE sender = ? OR conversation_id = ?').run(botId, botId)
       db.prepare('DELETE FROM bots WHERE id = ?').run(botId)
@@ -1105,7 +1432,7 @@ export class LocalSqliteHostStore implements HostStore {
       accessory: 'sparkle',
       engine: 'pi',
       model: '',
-      scope: 'project',
+      isTemplate: false,
       ownerProjectId: projId,
     }
     const rawBots = input.members.filter((m) => m !== 'me' && m !== gaId)
@@ -1166,9 +1493,14 @@ export class LocalSqliteHostStore implements HostStore {
       })
     })
     tx()
-    const row = db.prepare('SELECT pinned, unread FROM conversations WHERE id = ?').get(groupId) as { pinned: number; unread: number } | undefined
+    const row = db.prepare('SELECT project_id, pinned, unread FROM conversations WHERE id = ?').get(groupId) as {
+      project_id: string | null
+      pinned: number
+      unread: number
+    } | undefined
     return {
       id: groupId,
+      projectId: row?.project_id ?? DEFAULT_PROJECT_ID,
       kind: 'group',
       name: patch.name.trim(),
       subtitle,

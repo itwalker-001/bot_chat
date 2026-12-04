@@ -14,7 +14,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  FolderGit2,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
@@ -57,7 +56,6 @@ import {
   type Accessory,
   type ArtifactRef,
   type AuthMethod,
-  type BotScope,
   type ContextScope,
   type Conversation,
   type DirectTab,
@@ -106,7 +104,6 @@ function ConversationItem({
   streaming,
   last,
   lastTime,
-  botScope,
   onClick,
 }: {
   c: Conversation
@@ -114,7 +111,6 @@ function ConversationItem({
   streaming?: boolean
   last?: Message
   lastTime?: string
-  botScope?: BotScope
   onClick: () => void
 }) {
   return (
@@ -126,11 +122,6 @@ function ConversationItem({
         <span className="item-top">
           <strong className="item-name-row">
             <span className="item-name-text">{c.name}</span>
-            {c.kind === 'direct' && botScope && (
-              <span className={`scope-pill ${botScope === 'global' ? 'is-global' : 'is-project'}`}>
-                {botScope === 'global' ? '全局' : '专属'}
-              </span>
-            )}
           </strong>
           <small>{lastTime ?? last?.time ?? ''}</small>
         </span>
@@ -269,7 +260,6 @@ export default function App() {
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
   const [projectMemoryOpen, setProjectMemoryOpen] = useState(false)
-  const [newBotScope, setNewBotScope] = useState<BotScope>('project')
   const [botSkills, setBotSkills] = useState<{ skillsDir: string; remoteSkillsDir?: string; skills: BotSkillInfo[] }>({
     skillsDir: '',
     skills: [],
@@ -440,11 +430,10 @@ export default function App() {
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0]
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0]
   const effectiveProjectId = activeProject?.id ?? DEFAULT_PROJECT_ID
-  const globalBots = useMemo(
-    () => Object.values(people).filter((p) => p.id !== 'me' && (p.scope ?? 'global') === 'global'),
+  const templateBots = useMemo(
+    () => Object.values(people).filter((p) => p.id !== 'me' && Boolean(p.isTemplate)),
     [people],
   )
-  const effectiveNewBotScope: BotScope = activeProject?.kind === 'general' ? 'global' : newBotScope
   const newBotNameError = useMemo(() => {
     const trimmed = newBotName.trim()
     if (!trimmed) return ''
@@ -453,6 +442,13 @@ export default function App() {
     }
     if (trimmed === '群助手') {
       return '「群助手」为群聊内置助手保留名称，请换一个名称'
+    }
+    if (activeProject?.kind === 'general') {
+      const templateConflict = templateBots.find((p) => p.name === trimmed)
+      if (templateConflict) {
+        return `Bot 库中已存在「${trimmed}」，请换一个名称`
+      }
+      return ''
     }
     const currentProjectBotSet = new Set(activeProject?.botIds ?? [])
     const projectConflict = Object.values(people).find(
@@ -465,23 +461,18 @@ export default function App() {
     if (projectConflict) {
       return `当前项目已存在名为「${trimmed}」的 Bot，请换一个名称`
     }
-    if (effectiveNewBotScope === 'global') {
-      const globalConflict = globalBots.find((p) => !p.id.startsWith('ga-') && p.name === trimmed)
-      if (globalConflict) {
-        return `全局 Bot 中已存在「${trimmed}」，请换一个名称`
-      }
-    }
     return ''
-  }, [newBotName, people, activeProject, effectiveNewBotScope, globalBots])
+  }, [newBotName, people, activeProject, templateBots])
   const projectBotIds = useMemo(() => {
     if (!activeProject) return Object.keys(people).filter((id) => id !== 'me')
-    if (activeProject.kind === 'general') return globalBots.map((b) => b.id)
+    if (activeProject.kind === 'general') return templateBots.map((b) => b.id)
     const groupAssistantIds = conversations
       .filter((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === activeProject.id)
       .map((g) => `ga-${g.id}`)
       .filter((id) => Boolean(people[id]))
     return Array.from(new Set([...groupAssistantIds, ...activeProject.botIds.filter((id) => Boolean(people[id]))]))
-  }, [activeProject, globalBots, people, conversations])
+  }, [activeProject, templateBots, people, conversations])
+  const projectBotIdSet = useMemo(() => new Set(projectBotIds), [projectBotIds])
   const projectConversations = useMemo(() => {
     const groups = conversations.filter(
       (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === effectiveProjectId,
@@ -1252,7 +1243,6 @@ export default function App() {
       accessory: newBotAccessory,
       engine: newBotEngine,
       model: newBotModel.trim(),
-      scope: effectiveNewBotScope,
       projectId: effectiveProjectId,
     })
     setBotOpen(false)
@@ -1263,7 +1253,6 @@ export default function App() {
     setNewBotAccessory('none')
     setNewBotEngine('pi')
     setNewBotModel('')
-    setNewBotScope(activeProject?.kind === 'general' ? 'global' : 'project')
   }
 
   function handleDeleteBot() {
@@ -1603,8 +1592,11 @@ export default function App() {
                               void store.updateBot(botId, { engine: tabEngine, model, thinkingLevel: tabThinkingLevel })
                             }}
                             onThinkingLevel={(thinkingLevel) => {
-                              void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
-                              void store.updateBot(botId, { engine: tabEngine, model: tabModel, thinkingLevel })
+                              const latestTab = useWorkspaceStore.getState().directTabs.find((t) => t.id === tab.id) ?? tab
+                              const latestEngine = latestTab.engine ?? tabEngine
+                              const latestModel = latestTab.model !== undefined ? latestTab.model : tabModel
+                              void store.upsertTab({ ...latestTab, engine: latestEngine, model: latestModel, thinkingLevel })
+                              void store.updateBot(botId, { engine: latestEngine, model: latestModel, thinkingLevel })
                             }}
                             onRefreshModels={async (eng) => {
                               await store.refreshAvailableEngines()
@@ -1669,7 +1661,7 @@ export default function App() {
                   key={p.id}
                   type="button"
                   className={`rail-project-btn is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
-                  title={`${p.name}（跨项目全局 Bot）`}
+                  title={`${p.name}（新建项目时可复制的基础 Bot 模板）`}
                   aria-label={p.name}
                   onClick={() => void store.switchProject(p.id)}
                 >
@@ -1724,7 +1716,7 @@ export default function App() {
                 <span
                   className="app-caption project-path-caption"
                   title={(() => {
-                    if (activeProject?.kind === 'general') return '跨项目全局空间'
+                    if (activeProject?.kind === 'general') return 'Bot 库'
                     const pHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local'))
                     if (pHost?.kind === 'remote') {
                       return `${pHost.name} (${pHost.address}) · ${activeProject?.rootPath || '~'}`
@@ -1733,7 +1725,7 @@ export default function App() {
                   })()}
                 >
                   {(() => {
-                    if (activeProject?.kind === 'general') return '跨项目全局空间'
+                    if (activeProject?.kind === 'general') return 'Bot 库'
                     const pHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local'))
                     if (pHost?.kind === 'remote') {
                       return (
@@ -1752,7 +1744,7 @@ export default function App() {
                   <button
                     type="button"
                     className="icon-btn"
-                    title="项目设置、引入跨项目 Bot 与项目共享记忆"
+                    title="项目设置、从模板复制 Bot 与项目共享记忆"
                     aria-label="项目设置"
                     onClick={() => setProjectSettingsOpen(true)}
                   >
@@ -1778,18 +1770,17 @@ export default function App() {
                       </DropdownMenu.Item>
                       {activeProject?.kind === 'project' && (
                         <DropdownMenu.Item className="popup-item" onSelect={() => setProjectSettingsOpen(true)}>
-                          <Globe size={16} /> 引入跨项目 Bot
+                          <Copy size={16} /> 从模板复制 Bot
                         </DropdownMenu.Item>
                       )}
                       <DropdownMenu.Separator className="popup-separator" />
                       <DropdownMenu.Item
                         className="popup-item"
                         onSelect={() => {
-                          setNewBotScope(activeProject?.kind === 'general' ? 'global' : 'project')
                           setBotOpen(true)
                         }}
                       >
-                        <Bot size={16} /> 创建 Bot
+                        <Bot size={16} /> {activeProject?.kind === 'general' ? '创建 Bot' : '创建 Bot'}
                       </DropdownMenu.Item>
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
@@ -1848,7 +1839,7 @@ export default function App() {
               </>
             )}
             <div className={`list-heading ${filtered.some((c) => c.kind === 'group') ? 'space-top' : ''}`}>
-              {activeProject?.kind === 'general' ? '跨项目全局 Bot' : '项目 Bot 团队'}{' '}
+              {activeProject?.kind === 'general' ? 'Bot 库' : '项目 Bot 团队'}{' '}
               <span>{filtered.filter((c) => c.kind === 'direct').length}</span>
             </div>
             {filtered
@@ -1859,7 +1850,6 @@ export default function App() {
                   <ConversationItem
                     key={c.id}
                     c={c}
-                    botScope={people[c.members[1]]?.scope ?? 'global'}
                     active={conversation?.id === c.id}
                     streaming={streamingConvIds.has(c.id)}
                     onClick={() => handleSelectConversation(c.id)}
@@ -2562,15 +2552,7 @@ export default function App() {
                               </small>
                             </div>
                             {isStreaming && <ActivityWave size={11} className="member-stream-wave" />}
-                            {isMe ? (
-                              <span className="member-tag-host">主机</span>
-                            ) : (
-                              <span
-                                className={`member-tag-scope ${(p?.scope ?? 'global') === 'global' ? 'is-global' : 'is-project'}`}
-                              >
-                                {(p?.scope ?? 'global') === 'global' ? '全局' : '专属'}
-                              </span>
-                            )}
+                            {isMe && <span className="member-tag-host">主机</span>}
                           </>
                         )
                         return isMe ? (
@@ -2686,6 +2668,15 @@ export default function App() {
                 <strong>{people[activeBotId].name}</strong>
                 <span>{people[activeBotId].role}</span>
               </div>
+              <button
+                type="button"
+                className="icon-btn bot-delete-btn"
+                title="删除 Bot"
+                aria-label="删除 Bot"
+                onClick={handleDeleteBot}
+              >
+                <Trash2 size={16} />
+              </button>
             </div>
             <div className="bot-detail-tabs" role="tablist" aria-label="Bot 详情视图">
               <button
@@ -2862,11 +2853,6 @@ export default function App() {
                 </section>
               )}
             </div>
-            <div className="bot-details-footer">
-              <button className="button-danger" onClick={() => void handleDeleteBot()}>
-                删除 Bot
-              </button>
-            </div>
           </aside>
         )}
 
@@ -3031,7 +3017,7 @@ export default function App() {
           open={createProjectOpen}
           onOpenChange={setCreateProjectOpen}
           hosts={hosts}
-          globalBots={globalBots}
+          templateBots={templateBots}
           onPickLocalDir={() => store.pickDataDir()}
           onAddRemoteHost={openConnectModal}
           onEditRemoteHost={openEditHostModal}
@@ -3060,7 +3046,7 @@ export default function App() {
           onOpenChange={setProjectSettingsOpen}
           project={activeProject}
           hosts={hosts}
-          globalBots={globalBots}
+          templateBots={templateBots}
           onPickLocalDir={() => store.pickDataDir()}
           onAddRemoteHost={openConnectModal}
           onEditRemoteHost={openEditHostModal}
@@ -3076,8 +3062,8 @@ export default function App() {
           onUpdateProject={(patch) =>
             activeProject ? store.updateProject(activeProject.id, patch) : Promise.resolve()
           }
-          onToggleBot={(botId) =>
-            activeProject ? store.toggleProjectBot(activeProject.id, botId) : Promise.resolve()
+          onCloneTemplate={(templateBotId) =>
+            activeProject ? store.cloneTemplateBot(activeProject.id, templateBotId) : Promise.resolve()
           }
           onDeleteProject={() => {
             if (!activeProject) return
@@ -3086,7 +3072,7 @@ export default function App() {
             setProjectSettingsOpen(false)
             setConfirmDialog({
               title: `删除项目「${targetName}」？`,
-              description: '将删除该项目空间下的项目群聊与项目标签，跨项目全局 Bot 不会被删除。',
+              description: '将删除该项目空间下的项目群聊、项目标签与本项目独立 Bot，Bot 库不会受影响。',
               confirmLabel: '确认删除',
               onConfirm: async () => {
                 await store.deleteProject(targetId)
@@ -3148,7 +3134,7 @@ export default function App() {
               </div>
               <div className="choose-members">
                 {Object.values(people)
-                  .filter((p) => p.id !== 'me' && !p.id.startsWith('ga-'))
+                  .filter((p) => p.id !== 'me' && !p.id.startsWith('ga-') && projectBotIdSet.has(p.id))
                   .map((p) => (
                     <button
                       key={p.id}
@@ -3255,7 +3241,11 @@ export default function App() {
                         <span className="member-tag-host">主机</span>
                       </div>
                       {Object.values(people)
-                        .filter((p) => p.id !== 'me')
+                        .filter((p) => {
+                          if (p.id === 'me') return false
+                          if (p.id.startsWith('ga-')) return p.id === `ga-${conversation.id}`
+                          return projectBotIdSet.has(p.id) || groupDraft.members.includes(p.id)
+                        })
                         .map((p) => {
                           const inGroup = groupDraft.members.includes(p.id)
                           return (
@@ -3890,8 +3880,12 @@ export default function App() {
             <Dialog.Content className="dialog">
               <div className="dialog-head">
                 <div>
-                  <Dialog.Title>创建 Bot</Dialog.Title>
-                  <Dialog.Description>定义新的协作 Bot，创建后会自动初始化 SOUL.md 与 MEMORY.md。</Dialog.Description>
+                  <Dialog.Title>{activeProject?.kind === 'general' ? '创建 Bot' : '创建 Bot'}</Dialog.Title>
+                  <Dialog.Description>
+                    {activeProject?.kind === 'general'
+                      ? '创建 Bot 到 Bot 库；新建项目时可复制一份到项目中独立使用。'
+                      : '在当前项目中创建新的协作 Bot，创建后会自动初始化 SOUL.md 与 MEMORY.md。'}
+                  </Dialog.Description>
                 </div>
                 <Dialog.Close className="icon-btn">
                   <X size={18} />
@@ -3921,33 +3915,6 @@ export default function App() {
                   if (e.key === 'Enter') void handleCreateBot()
                 }}
               />
-              <div className="field-label choose-label">Bot 作用域</div>
-              <div className="scope-selector">
-                <button
-                  type="button"
-                  className={newBotScope === 'global' || activeProject?.kind === 'general' ? 'scope-opt active' : 'scope-opt'}
-                  onClick={() => setNewBotScope('global')}
-                >
-                  <Globe size={14} />
-                  <span>
-                    <strong>跨项目全局 Bot</strong>
-                    <small>可被多个项目引入，复用 SOUL 与 Skills</small>
-                  </span>
-                </button>
-                {activeProject?.kind === 'project' && (
-                  <button
-                    type="button"
-                    className={newBotScope === 'project' ? 'scope-opt active' : 'scope-opt'}
-                    onClick={() => setNewBotScope('project')}
-                  >
-                    <FolderGit2 size={14} />
-                    <span>
-                      <strong>仅「{activeProject.name}」专属</strong>
-                      <small>只出现在当前项目团队中</small>
-                    </span>
-                  </button>
-                )}
-              </div>
               <div className="feature-field-title choose-label">
                 <span>运行配置</span>
               </div>
@@ -4051,7 +4018,7 @@ export default function App() {
               </div>
               <div className="direct-list">
                 {Object.values(people)
-                  .filter((p) => p.id !== 'me')
+                  .filter((p) => p.id !== 'me' && projectBotIdSet.has(p.id))
                   .map((p) => (
                     <button key={p.id} onClick={() => startDirect(p.id)}>
                       <Avatar id={p.id} />
@@ -4062,18 +4029,17 @@ export default function App() {
                       <ArrowRight size={16} />
                     </button>
                   ))}
-                {Object.keys(people).length <= 1 && <p>还没有 Bot，先创建一个吧。</p>}
+                {projectBotIds.length === 0 && <p>还没有 Bot，先创建一个吧。</p>}
               </div>
               <div className="dialog-actions">
                 <button
                   className="button-secondary"
                   onClick={() => {
                     setDirectOpen(false)
-                    setNewBotScope(activeProject?.kind === 'general' ? 'global' : 'project')
                     setBotOpen(true)
                   }}
                 >
-                  <Plus size={16} /> 创建 Bot
+                  <Plus size={16} /> {activeProject?.kind === 'general' ? '创建 Bot' : '创建 Bot'}
                 </button>
               </div>
             </Dialog.Content>

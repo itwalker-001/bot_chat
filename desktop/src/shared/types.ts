@@ -80,8 +80,6 @@ export interface GroupHandoff {
   artifacts?: ArtifactRef[]
 }
 
-export type BotScope = 'global' | 'project'
-
 export interface Project {
   id: string
   name: string
@@ -186,7 +184,7 @@ export interface Person {
   thinkingLevel?: ThinkingLevel
   cwd?: string
   toolPolicy?: ToolPermissionPolicy
-  scope?: BotScope
+  isTemplate?: boolean
   ownerProjectId?: string
 }
 

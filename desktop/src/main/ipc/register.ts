@@ -427,7 +427,7 @@ export function registerIpcHandlers(services: MainServices): void {
     await shell.openPath(skillsDir)
   })
 
-  // Projects & Cross-Project Bot Pool
+  // Projects & Bot Templates
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, async (_ev, input: CreateProjectInput) => {
     const host = hostsRegistry.getActiveHost()
     const result = await hostStore.createProject(host, input)
@@ -435,6 +435,10 @@ export function registerIpcHandlers(services: MainServices): void {
     fileStore.watchHostProjects(
       host.id,
       snapshot.projects.map((p) => p.id),
+    )
+    fileStore.watchHostBots(
+      host.id,
+      Object.keys(snapshot.people).filter((id) => id !== 'me'),
     )
     return result
   })
@@ -458,6 +462,20 @@ export function registerIpcHandlers(services: MainServices): void {
     IPC_CHANNELS.WORKSPACE_TOGGLE_PROJECT_BOT,
     async (_ev, projectId: string, botId: string) => {
       return hostStore.toggleProjectBot(hostsRegistry.getActiveHost(), projectId, botId)
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_CLONE_TEMPLATE_BOT,
+    async (_ev, projectId: string, templateBotId: string) => {
+      const host = hostsRegistry.getActiveHost()
+      const result = await hostStore.cloneTemplateBot(host, projectId, templateBotId)
+      const snapshot = await hostStore.loadSnapshot(host)
+      fileStore.watchHostBots(
+        host.id,
+        Object.keys(snapshot.people).filter((id) => id !== 'me'),
+      )
+      return result
     },
   )
 

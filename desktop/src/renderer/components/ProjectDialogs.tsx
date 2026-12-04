@@ -8,9 +8,9 @@ import {
   Check,
   ChevronDown,
   Code2,
+  Copy,
   Eye,
   FolderOpen,
-  Globe,
   Laptop,
   Pencil,
   Plug,
@@ -299,7 +299,7 @@ export function CreateProjectDialog({
   open,
   onOpenChange,
   hosts,
-  globalBots,
+  templateBots,
   onPickLocalDir,
   onAddRemoteHost,
   onEditRemoteHost,
@@ -310,7 +310,7 @@ export function CreateProjectDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   hosts: HostConfig[]
-  globalBots: Person[]
+  templateBots: Person[]
   onPickLocalDir: () => Promise<string | null>
   onAddRemoteHost: () => void
   onEditRemoteHost: (host: HostConfig) => void
@@ -332,7 +332,7 @@ export function CreateProjectDialog({
       setLogo('')
       setHostId('local')
       setRootPath('')
-      setSelectedBotIds(globalBots.map((b) => b.id))
+      setSelectedBotIds(templateBots.map((b) => b.id))
       setRemoteBrowserOpen(false)
     }
   }, [open])
@@ -365,7 +365,7 @@ export function CreateProjectDialog({
             <div>
               <Dialog.Title>新建项目空间</Dialog.Title>
               <Dialog.Description>
-                项目作为第一层级，绑定代码根目录并按需引入主机中的跨项目全局 Bot。
+                项目作为第一层级，绑定代码根目录并从 Bot 库复制一份独立的项目 Bot 团队。
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -446,13 +446,13 @@ export function CreateProjectDialog({
             )}
           </div>
 
-          {globalBots.length > 0 && (
+          {templateBots.length > 0 && (
             <>
               <div className="field-label choose-label">
-                引入跨项目全局 Bot <span>{selectedBotIds.length} 已选</span>
+                从 Bot 库复制 <span>{selectedBotIds.length} 已选</span>
               </div>
               <div className="choose-members">
-                {globalBots.map((b) => {
+                {templateBots.map((b) => {
                   const chosen = selectedBotIds.includes(b.id)
                   return (
                     <button
@@ -468,7 +468,7 @@ export function CreateProjectDialog({
                       <Avatar id={b.id} />
                       <span>
                         <strong>{b.name}</strong>
-                        <small>{b.role} · 跨项目复用</small>
+                        <small>{b.role} · 复制到新项目</small>
                       </span>
                       <span className="check-square">{chosen && <Check size={14} />}</span>
                     </button>
@@ -610,28 +610,28 @@ export function ProjectSettingsDialog({
   onOpenChange,
   project,
   hosts,
-  globalBots,
+  templateBots,
   onPickLocalDir,
   onAddRemoteHost,
   onEditRemoteHost,
   onRemoveRemoteHost,
   onConnectHost,
   onUpdateProject,
-  onToggleBot,
+  onCloneTemplate,
   onDeleteProject,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   project: Project | undefined
   hosts: HostConfig[]
-  globalBots: Person[]
+  templateBots: Person[]
   onPickLocalDir: () => Promise<string | null>
   onAddRemoteHost: () => void
   onEditRemoteHost: (host: HostConfig) => void
   onRemoveRemoteHost: (host: HostConfig) => void
   onConnectHost: (hostId: string) => Promise<void>
   onUpdateProject: (patch: { name?: string; hostId?: string; rootPath?: string; logo?: string }) => Promise<void>
-  onToggleBot: (botId: string) => Promise<void>
+  onCloneTemplate: (templateBotId: string) => Promise<void>
   onDeleteProject: () => void
 }) {
   const [name, setName] = useState('')
@@ -639,6 +639,8 @@ export function ProjectSettingsDialog({
   const [hostId, setHostId] = useState('local')
   const [rootPath, setRootPath] = useState('')
   const [saving, setSaving] = useState(false)
+  const [cloningId, setCloningId] = useState<string | null>(null)
+  const [clonedIds, setClonedIds] = useState<Record<string, boolean>>({})
   const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false)
 
   useEffect(() => {
@@ -647,6 +649,8 @@ export function ProjectSettingsDialog({
       setLogo(project.logo ?? '')
       setHostId(project.hostId ?? 'local')
       setRootPath(project.rootPath ?? '')
+      setCloningId(null)
+      setClonedIds({})
       setRemoteBrowserOpen(false)
     }
   }, [open, project?.id])
@@ -685,7 +689,7 @@ export function ProjectSettingsDialog({
             <div>
               <Dialog.Title>{project.name} · 项目设置</Dialog.Title>
               <Dialog.Description>
-                管理项目头像、根目录与引入的跨项目全局 Bot。
+                管理项目头像、根目录，并可从 Bot 库复制独立 Bot 到本项目。
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -764,38 +768,44 @@ export function ProjectSettingsDialog({
 
           <div className="group-settings-main">
             <div className="group-settings-label">
-              <strong>引入跨项目全局 Bot</strong>
-              <span>复用其 SOUL、模型与 Skills</span>
+              <strong>从 Bot 库复制</strong>
+              <span>复制其 SOUL、记忆、模型与 Skills 为本项目独立 Bot</span>
             </div>
             <div className="group-member-list">
-              {globalBots.length > 0 ? (
-                globalBots.map((b) => {
-                  const inProj = project.botIds.includes(b.id)
+              {templateBots.length > 0 ? (
+                templateBots.map((b) => {
+                  const isCloning = cloningId === b.id
+                  const justCloned = Boolean(clonedIds[b.id])
                   return (
-                    <div
-                      className={`group-member-row ${inProj ? 'member-selected' : 'member-unselected'}`}
-                      key={b.id}
-                    >
+                    <div className="group-member-row member-unselected" key={b.id}>
                       <Avatar id={b.id} size="small" />
                       <span>
-                        <strong className="item-name-row">
-                          {b.name}
-                          <span className="scope-pill is-global">
-                            <Globe size={9} /> 全局
-                          </span>
-                        </strong>
+                        <strong className="item-name-row">{b.name}</strong>
                         <small>{b.role}</small>
                       </span>
                       <button
                         type="button"
-                        className={`member-action-btn ${inProj ? 'is-remove' : 'is-add'}`}
-                        onClick={() => void onToggleBot(b.id)}
+                        className="member-action-btn is-add"
+                        disabled={isCloning}
+                        onClick={async () => {
+                          setCloningId(b.id)
+                          try {
+                            await onCloneTemplate(b.id)
+                            setClonedIds((prev) => ({ ...prev, [b.id]: true }))
+                          } finally {
+                            setCloningId(null)
+                          }
+                        }}
                       >
-                        {inProj ? (
-                          '移出项目'
+                        {isCloning ? (
+                          '复制中…'
+                        ) : justCloned ? (
+                          <>
+                            <Check size={12} /> 已复制
+                          </>
                         ) : (
                           <>
-                            <Plus size={12} /> 引入
+                            <Copy size={12} /> 复制到项目
                           </>
                         )}
                       </button>
@@ -803,7 +813,7 @@ export function ProjectSettingsDialog({
                   )
                 })
               ) : (
-                <p className="detail-empty-hint">暂无跨项目全局 Bot，可在「通用空间」或创建 Bot 时设为全局角色。</p>
+                <p className="detail-empty-hint">暂无 Bot，可在左侧「Bot 库」中创建。</p>
               )}
             </div>
           </div>
