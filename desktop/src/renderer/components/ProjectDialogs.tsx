@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import {
   ArrowRight,
   Camera,
@@ -23,6 +21,7 @@ import {
 import { DEFAULT_PROJECT_ID, GENERAL_PROJECT_ID, type HostConfig, type Person, type Project } from '@shared/types'
 import { Avatar } from './Avatars'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
+import { WikiPages } from './WikiPages'
 
 function pathBasename(input: string): string {
   const cleaned = input.trim().replace(/[\\/]+$/, '')
@@ -517,12 +516,14 @@ export function ProjectMemoryDialog({
   open,
   onOpenChange,
   projectName,
+  projectId,
   memory,
   onChangeMemory,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   projectName: string
+  projectId: string
   memory: string
   onChangeMemory: (content: string) => void
 }) {
@@ -536,14 +537,14 @@ export function ProjectMemoryDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog doc-dialog">
+        <Dialog.Content className="dialog doc-dialog wiki-dialog">
           <div className="dialog-head doc-dialog-head">
             <div>
               <Dialog.Title className="dialog-title-inline">
-                {projectName} · 项目共享记忆（MEMORY.md）
+                {projectName} · 项目共享记忆
               </Dialog.Title>
               <Dialog.Description>
-                该项目下所有 Bot 共享的持久化记忆（支持群助手自动写入并实时同步）
+                供当前项目 Bot 共享的长期记忆
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -553,7 +554,7 @@ export function ProjectMemoryDialog({
 
           <div className="doc-dialog-toolbar">
             <span className="field-label" style={{ margin: 0 }}>
-              projects / MEMORY.md
+              项目 Wiki
             </span>
             <div className="markdown-modes" role="group" aria-label="项目记忆视图">
               <button
@@ -580,24 +581,7 @@ export function ProjectMemoryDialog({
           </div>
 
           <div className="doc-dialog-body">
-            {mode === 'preview' ? (
-              <div className="markdown-preview doc-dialog-preview">
-                {memory.trim() ? (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{memory}</ReactMarkdown>
-                ) : (
-                  <span className="markdown-empty">
-                    暂无项目共享记忆。点击右上角代码图标编辑，或在群里 @群助手 帮你整理写入。
-                  </span>
-                )}
-              </div>
-            ) : (
-              <textarea
-                className="markdown-textarea doc-dialog-editor"
-                value={memory}
-                onChange={(e) => onChangeMemory(e.target.value)}
-                placeholder="记录本项目的架构、目录、环境变量与团队共识…"
-              />
-            )}
+            <WikiPages open={open} scope="project" id={projectId} mode={mode} onIndexChange={onChangeMemory} />
           </div>
         </Dialog.Content>
       </Dialog.Portal>

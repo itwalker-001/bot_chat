@@ -22,6 +22,7 @@ export interface AdapterSendInput {
   externalSessionId?: string
   sessionDir?: string
   skillsDir?: string
+  wikiIndexPaths?: string[]
   toolPolicy?: ToolPermissionPolicy
   guardExtensionPath?: string
   streamingBehavior?: 'steer' | 'followUp'

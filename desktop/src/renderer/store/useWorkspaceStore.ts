@@ -77,6 +77,7 @@ interface WorkspaceState {
   toggleProjectBot(projectId: string, botId: string): Promise<void>
   cloneTemplateBot(projectId: string, templateBotId: string): Promise<void>
   writeProjectMemory(projectId: string, content: string): Promise<void>
+  setWikiIndex(scope: 'bot' | 'project', id: string, content: string): void
 
   selectConversation(id: string): void
   createBot(input: CreateBotInput): Promise<void>
@@ -599,6 +600,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       soul: { ...s.soul, [bot.id]: soul },
       memory: { ...s.memory, [bot.id]: memory },
     }))
+  },
+
+  setWikiIndex(scope, id, content) {
+    if (scope === 'bot') {
+      set((s) => ({ memory: { ...s.memory, [id]: content } }))
+    } else {
+      set((s) => ({ projects: s.projects.map((p) => p.id === id ? { ...p, memory: content } : p) }))
+    }
   },
 
   async writeProjectMemory(projectId, content) {

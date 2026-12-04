@@ -15,6 +15,7 @@ import type { AdapterRegistry } from '../adapters/registry'
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
+import { canWriteAssistantMemory, groupAssistantWriteScope, type MemoryWriteScope } from './memory-write-scope'
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -233,6 +234,7 @@ export class ChatOrchestrator {
     attachments: MessageAttachment[],
   ) => Promise<MessageAttachment[]>
   private readonly pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
+  private readonly syncRemoteWiki?: (execHostId: string, storageHostId: string, scope: 'bot' | 'project', id: string) => Promise<string>
   private readonly activeRuns = new Map<string, ActiveRunTracker>()
   private readonly pendingApprovals = new Map<string, { sessionKey: string; engineId: string; requestId: string }>()
   private readonly directHandoffInjected = new Map<string, string>()
@@ -248,6 +250,7 @@ export class ChatOrchestrator {
     ensureHostConnected?: (hostId: string) => Promise<void>
     uploadRemoteAttachments?: (execHostId: string, attachments: MessageAttachment[]) => Promise<MessageAttachment[]>
     pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
+    syncRemoteWiki?: (execHostId: string, storageHostId: string, scope: 'bot' | 'project', id: string) => Promise<string>
   }) {
     this.hostStore = deps.hostStore
     this.fileStore = deps.fileStore
@@ -259,6 +262,19 @@ export class ChatOrchestrator {
     this.ensureHostConnected = deps.ensureHostConnected
     this.uploadRemoteAttachments = deps.uploadRemoteAttachments
     this.pullRemoteBotSkills = deps.pullRemoteBotSkills
+    this.syncRemoteWiki = deps.syncRemoteWiki
+  }
+
+  private async memoryPath(execHost: HostConfig, storageHostId: string, scope: 'bot' | 'project', id: string): Promise<string | undefined> {
+    this.fileStore.listMemoryPages(storageHostId, scope, id)
+    if (execHost.kind === 'local') {
+      return path.join(this.fileStore.getMemoryDir(storageHostId, scope, id), 'MEMORY.md')
+    }
+    try {
+      return await this.syncRemoteWiki?.(execHost.id, storageHostId, scope, id)
+    } catch {
+      return undefined
+    }
   }
 
   async runDirectTurn(input: {
@@ -315,7 +331,6 @@ export class ChatOrchestrator {
     })
 
     const soul = this.fileStore.readDoc(storageHost.id, botId, 'soul')
-    const memory = this.fileStore.readDoc(storageHost.id, botId, 'memory')
     const botDir = this.fileStore.getBotDir(storageHost.id, botId)
     const sessionDir = path.join(botDir, 'sessions')
     const isLocalExec = execHost.kind === 'local'
@@ -323,13 +338,14 @@ export class ChatOrchestrator {
     const promptSkillsDir = isLocalExec ? skillsDir : `~/.bot_chat_remote/bots/${botId}/skills`
     const installedSkills = this.fileStore.listBotSkills(storageHost.id, botId)
     const guardExtensionPath = this.fileStore.ensurePiGuardExtension()
-    const memoryFilePath = isLocalExec ? path.join(botDir, 'MEMORY.md') : undefined
+    const memoryFilePath = await this.memoryPath(execHost, storageHost.id, 'bot', botId)
     const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
-    const projectMemory = project?.kind === 'project' ? this.fileStore.readProjectMemory(storageHost.id, project.id) : undefined
-    const projectMemoryFilePath =
-      isLocalExec && project?.kind === 'project'
-        ? this.fileStore.getProjectMemoryPath(storageHost.id, project.id)
-        : undefined
+    const projectMemoryFilePath = project?.kind === 'project'
+      ? await this.memoryPath(execHost, storageHost.id, 'project', project.id)
+      : undefined
+    const assistantWriteScope = bot.id.startsWith('ga-')
+      ? groupAssistantWriteScope('direct', userText, project?.kind === 'project' && project.id === bot.ownerProjectId ? project.id : undefined)
+      : undefined
 
     this.launchTurn({
       storageHost,
@@ -338,6 +354,7 @@ export class ChatOrchestrator {
       conversationId,
       tabId,
       botId,
+      assistantWriteScope,
       engineId,
       model: effectiveModel,
       thinkingLevel: effectiveThinkingLevel,
@@ -349,16 +366,18 @@ export class ChatOrchestrator {
         hasProjectRoot: Boolean(project?.rootPath?.trim()),
         branch: tab?.branch,
         scene: 'direct',
+        assistantWriteScope,
         projectName: project?.kind === 'project' ? project.name : undefined,
-        projectMemory,
-        projectMemoryFilePath,
+        projectMemoryFilePath: bot.id.startsWith('ga-') && project?.id !== bot.ownerProjectId
+          ? undefined
+          : projectMemoryFilePath,
         soul,
-        memory,
         memoryFilePath,
         soulFilePath,
         skillsDir: promptSkillsDir,
         installedSkills,
       }),
+      wikiIndexPaths: [memoryFilePath, projectMemoryFilePath].filter((p): p is string => Boolean(p)),
       promptText: userText,
       directHandoff,
       attachments,
@@ -388,17 +407,18 @@ export class ChatOrchestrator {
     const project = snapshot.projects.find((p) => p.id === (groupConv?.projectId ?? snapshot.activeProjectId))
     const execHost = this.resolveHost(project?.hostId)
     const isLocalExec = execHost.kind === 'local'
-    const projectMemory = project?.kind === 'project' ? this.fileStore.readProjectMemory(storageHost.id, project.id) : undefined
-    const projectMemoryFilePath =
-      isLocalExec && project?.kind === 'project'
-        ? this.fileStore.getProjectMemoryPath(storageHost.id, project.id)
-        : undefined
+    const projectMemoryFilePath = project?.kind === 'project'
+      ? await this.memoryPath(execHost, storageHost.id, 'project', project.id)
+      : undefined
     const assistantMessages: Message[] = []
     const sessionKeys: Record<string, string> = {}
 
     for (const route of routes) {
       const bot = snapshot.people[route.botId]
       if (!bot) continue
+      const assistantWriteScope = bot.id.startsWith('ga-')
+        ? groupAssistantWriteScope('group', triggerText, project?.kind === 'project' && project.id === bot.ownerProjectId && groupConv?.projectId === project.id ? project.id : undefined)
+        : undefined
       const engineId = bot.engine ?? 'pi'
       const sessionKey = `${execHost.id}:group:${groupId}:${route.botId}`
       const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
@@ -410,14 +430,13 @@ export class ChatOrchestrator {
       sessionKeys[route.botId] = sessionKey
 
       const soul = this.fileStore.readDoc(storageHost.id, route.botId, 'soul')
-      const memory = this.fileStore.readDoc(storageHost.id, route.botId, 'memory')
       const botDir = this.fileStore.getBotDir(storageHost.id, route.botId)
       const sessionDir = path.join(botDir, 'sessions')
       const skillsDir = this.fileStore.getBotSkillsDir(storageHost.id, route.botId)
       const promptSkillsDir = isLocalExec ? skillsDir : `~/.bot_chat_remote/bots/${route.botId}/skills`
       const installedSkills = this.fileStore.listBotSkills(storageHost.id, route.botId)
       const guardExtensionPath = this.fileStore.ensurePiGuardExtension()
-      const memoryFilePath = isLocalExec ? path.join(botDir, 'MEMORY.md') : undefined
+      const memoryFilePath = await this.memoryPath(execHost, storageHost.id, 'bot', route.botId)
       const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
       const groupArtifactsDir = isLocalExec ? this.fileStore.getGroupArtifactsDir(storageHost.id, groupId) : undefined
       const effectiveCwd = project?.rootPath?.trim() || '~'
@@ -453,6 +472,7 @@ export class ChatOrchestrator {
         projectId: project?.kind === 'project' ? project.id : undefined,
         conversationId: groupId,
         botId: route.botId,
+        assistantWriteScope,
         engineId,
         model: bot.model,
         thinkingLevel: bot.thinkingLevel,
@@ -463,19 +483,21 @@ export class ChatOrchestrator {
           cwd: effectiveCwd,
           hasProjectRoot: Boolean(project?.rootPath?.trim()),
           scene: 'group',
+          assistantWriteScope,
           groupName,
           groupMembers,
           groupArtifactsDir,
           projectName: project?.kind === 'project' ? project.name : undefined,
-          projectMemory,
-          projectMemoryFilePath,
+          projectMemoryFilePath: bot.id.startsWith('ga-') && project?.id !== bot.ownerProjectId
+            ? undefined
+            : projectMemoryFilePath,
           soul,
-          memory,
           memoryFilePath,
           soulFilePath,
           skillsDir: promptSkillsDir,
           installedSkills,
         }),
+        wikiIndexPaths: [memoryFilePath, projectMemoryFilePath].filter((p): p is string => Boolean(p)),
         promptText: formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
         attachments,
         sessionDir,
@@ -497,11 +519,13 @@ export class ChatOrchestrator {
     conversationId: string
     tabId?: string
     botId: string
+    assistantWriteScope?: MemoryWriteScope
     engineId: string
     model?: string
     thinkingLevel?: import('../../shared/types').ThinkingLevel
     cwd: string
     systemPrompt: string
+    wikiIndexPaths?: string[]
     promptText: string
     directHandoff?: { priorMessages: Message[]; botName: string }
     attachments?: MessageAttachment[]
@@ -520,11 +544,13 @@ export class ChatOrchestrator {
       conversationId,
       tabId,
       botId,
+      assistantWriteScope,
       engineId,
       model,
       thinkingLevel,
       cwd,
       systemPrompt,
+      wikiIndexPaths,
       promptText,
       directHandoff,
       attachments,
@@ -616,6 +642,23 @@ export class ChatOrchestrator {
         }
         case 'turn_end': {
           let finalText = tracker.text
+          const canWriteMemory = (scope: MemoryWriteScope): boolean => canWriteAssistantMemory(botId, scope, assistantWriteScope)
+          const wikiTag = /<bot_chat_wiki_page\s+scope="(bot|project)"\s+file="([a-z0-9-]+\.md|MEMORY\.md)">([\s\S]*?)<\/bot_chat_wiki_page>/gi
+          finalText = finalText.replace(wikiTag, (tag, scope: string, file: string, body: string) => {
+            if (!canWriteMemory(scope as MemoryWriteScope) || (scope === 'project' && !projectId)) {
+              return '\n\n> ⚠️ 记忆页面未保存：本轮不允许写入该记忆范围。\n'
+            }
+            try {
+              this.fileStore.writeMemoryPage(storageHost.id, scope as 'bot' | 'project', scope === 'bot' ? botId : projectId!, file, body.trim())
+              if (file === 'MEMORY.md') {
+                if (scope === 'bot') this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'memory', content: body.trim() })
+                else this.onProjectMemorySynced?.({ hostId: storageHost.id, projectId: projectId!, content: body.trim() })
+              }
+              return '\n\n> ✅ 已更新记忆页面 ' + file + '\n'
+            } catch {
+              return '\n\n> ⚠️ 记忆页面保存失败：' + file + '\n'
+            }
+          })
           const botSoulMatch = finalText.match(/<bot_chat_soul>([\s\S]*?)<\/bot_chat_soul>/i)
           if (botSoulMatch) {
             const soulContent = botSoulMatch[1].trim()
@@ -626,22 +669,30 @@ export class ChatOrchestrator {
             finalText = finalText.replace(botSoulMatch[0], '\n\n> ✅ 已自动同步更新角色设定（SOUL.md）\n').trim()
           }
           const projMemMatch = finalText.match(/<bot_chat_project_memory>([\s\S]*?)<\/bot_chat_project_memory>/i)
-          if (projMemMatch && projectId) {
-            const memContent = projMemMatch[1].trim()
-            if (memContent) {
-              this.fileStore.writeProjectMemory(storageHost.id, projectId, memContent)
-              this.onProjectMemorySynced?.({ hostId: storageHost.id, projectId, content: memContent })
+          if (projMemMatch) {
+            if (!canWriteMemory('project') || !projectId) {
+              finalText = finalText.replace(projMemMatch[0], '\n\n> ⚠️ 项目记忆未保存：本轮不允许写入项目记忆。\n').trim()
+            } else {
+              const memContent = projMemMatch[1].trim()
+              if (memContent) {
+                this.fileStore.writeLegacyMemory(storageHost.id, 'project', projectId, memContent)
+                this.onProjectMemorySynced?.({ hostId: storageHost.id, projectId, content: this.fileStore.readProjectMemory(storageHost.id, projectId) })
+              }
+              finalText = finalText.replace(projMemMatch[0], '\n\n> ✅ 已自动同步更新「项目共享记忆」\n').trim()
             }
-            finalText = finalText.replace(projMemMatch[0], '\n\n> ✅ 已自动同步更新「项目共享记忆」\n').trim()
           }
           const botMemMatch = finalText.match(/<bot_chat_memory>([\s\S]*?)<\/bot_chat_memory>/i)
           if (botMemMatch) {
-            const memContent = botMemMatch[1].trim()
-            if (memContent) {
-              this.fileStore.writeDoc(storageHost.id, botId, 'memory', memContent)
-              this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'memory', content: memContent })
+            if (!canWriteMemory('bot')) {
+              finalText = finalText.replace(botMemMatch[0], '\n\n> ⚠️ 个人记忆未保存：本轮不允许写入个人记忆。\n').trim()
+            } else {
+              const memContent = botMemMatch[1].trim()
+              if (memContent) {
+                this.fileStore.writeLegacyMemory(storageHost.id, 'bot', botId, memContent)
+                this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'memory', content: this.fileStore.readDoc(storageHost.id, botId, 'memory') })
+              }
+              finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
             }
-            finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
           }
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
             text:
@@ -752,6 +803,7 @@ export class ChatOrchestrator {
           model,
           thinkingLevel,
           systemPrompt,
+          wikiIndexPaths,
           promptText: finalPromptText,
           attachments: mergedAttachments,
           externalSessionId,

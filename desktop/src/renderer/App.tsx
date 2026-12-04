@@ -4,6 +4,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import {
   ArrowRight,
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -209,6 +210,8 @@ export default function App() {
   const [editingTabTitle, setEditingTabTitle] = useState('')
   const [contextScope, setContextScope] = useState<ContextScope>('sinceLast')
   const [mentionOpen, setMentionOpen] = useState(false)
+  const [directMentionTabId, setDirectMentionTabId] = useState<string | null>(null)
+  const directInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
   const [mentionIndex, setMentionIndex] = useState(0)
   const [expandedRouteMsgId, setExpandedRouteMsgId] = useState<string | null>(null)
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({})
@@ -1296,6 +1299,20 @@ export default function App() {
       (m) => m.conversationId === convId && (m.tabId ?? defaultTabId(botId, effectiveProjectId)) === tab.id,
     )
     const tabDraft = drafts[tab.id] ?? ''
+    const projectMemoryMentionQuery = tabDraft.match(/(?:^|[\s，,])@([^\s@]*)$/u)?.[1]
+    const showProjectMemoryMention = bot.id.startsWith('ga-') && activeProject?.kind === 'project' &&
+      activeProject.id === bot.ownerProjectId && directMentionTabId === tab.id &&
+      projectMemoryMentionQuery !== undefined && '项目记忆'.includes(projectMemoryMentionQuery)
+    const insertProjectMemoryMention = () => {
+      const next = tabDraft.replace(/@[^@\s]*$/u, '@项目记忆 ')
+      setDrafts((ds) => ({ ...ds, [tab.id]: next }))
+      setDirectMentionTabId(null)
+      requestAnimationFrame(() => {
+        const input = directInputRefs.current[tab.id]
+        input?.focus()
+        input?.setSelectionRange(next.length, next.length)
+      })
+    }
     const effectiveCwd = activeProject?.rootPath?.trim() || '~'
     const activeTabStream = Object.entries(activeStreams).find(([, s]) => s.tabId === tab.id)
     const tabSessionKey = activeTabStream?.[0] ?? `${activeHost.id}:${effectiveProjectId}:${tab.id}`
@@ -1530,12 +1547,27 @@ export default function App() {
                 {renderSendQueue(convId, tab.id)}
                 {renderPendingAttachments(tab.id)}
                 <textarea
+                  ref={(el) => { directInputRefs.current[tab.id] = el }}
                   aria-label={`在 ${tab.title} 输入消息`}
                   rows={2}
                   value={tabDraft}
-                  onChange={(e) => setDrafts((ds) => ({ ...ds, [tab.id]: e.target.value }))}
+                  onChange={(e) => {
+                    const value = e.target.value
+                    setDrafts((ds) => ({ ...ds, [tab.id]: value }))
+                    setDirectMentionTabId(/(?:^|[\s，,])@[^\s@]*$/u.test(value) ? tab.id : null)
+                  }}
+                  onBlur={() => setDirectMentionTabId(null)}
                   onPaste={(e) => handleComposerPaste(tab.id, e)}
                   onKeyDown={(e) => {
+                    if (showProjectMemoryMention && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      insertProjectMemoryMention()
+                      return
+                    }
+                    if (e.key === 'Escape') {
+                      setDirectMentionTabId(null)
+                      return
+                    }
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault()
                       void handleSend(tab.id)
@@ -1543,6 +1575,17 @@ export default function App() {
                   }}
                   placeholder={`在「${tab.title}」发送消息给${bot.name}...（支持粘贴截图或拖入文件）`}
                 />
+                {showProjectMemoryMention && (
+                  <div className="mention-menu" role="listbox" aria-label="记忆目标">
+                    <div className="mention-title">记忆目标</div>
+                    <button type="button" role="option" aria-selected="true" className="mention-active"
+                      onMouseDown={(e) => e.preventDefault()} onClick={insertProjectMemoryMention}>
+                      <BookOpen size={15} />
+                      <span>项目记忆</span>
+                      <span className="mention-role">{activeProject.name}</span>
+                    </button>
+                  </div>
+                )}
                 <div className="composer-bottom">
                   <div className="composer-left-tools">
                     <button
@@ -1634,7 +1677,7 @@ export default function App() {
                       title={isTabStreaming ? '加入队列，当前回复结束后自动发送' : '发送消息'}
                     >
                       <Send size={17} />
-                      <span>{isTabStreaming ? '加入队列' : '发送'}</span>
+                      <span>{isTabStreaming ? '入队' : '发送'}</span>
                     </button>
                   </div>
                 </div>
@@ -2446,10 +2489,10 @@ export default function App() {
                                   className={`send-btn ${activeGroupStreams.length ? 'is-queue' : ''}`}
                                   onClick={() => void handleSend()}
                                   disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length)}
-                                  title="发送消息"
+                                  title={activeGroupStreams.length ? '加入队列，当前回复结束后自动发送' : '发送消息'}
                                 >
                                   <Send size={17} />
-                                  <span>{activeGroupStreams.length ? '加入队列' : '发送'}</span>
+                                  <span>{activeGroupStreams.length ? '入队' : '发送'}</span>
                                 </button>
                               </div>
                             </div>
@@ -2898,11 +2941,15 @@ export default function App() {
             open={docModalOpen}
             onOpenChange={setDocModalOpen}
             botName={people[activeBotId].name}
+            botId={activeBotId}
             activeKind={docModalKind}
             onChangeKind={setDocModalKind}
             soul={soul[activeBotId] ?? ''}
             memory={memory[activeBotId] ?? ''}
-            onChangeDoc={(kind, content) => void store.writeBotDoc(activeBotId, kind, content)}
+            onChangeDoc={(kind, content) => {
+              if (kind === 'memory') store.setWikiIndex('bot', activeBotId, content)
+              else void store.writeBotDoc(activeBotId, kind, content)
+            }}
           />
         )}
 
@@ -3036,9 +3083,10 @@ export default function App() {
           open={projectMemoryOpen}
           onOpenChange={setProjectMemoryOpen}
           projectName={activeProject?.name ?? '当前项目'}
+          projectId={activeProject?.id ?? ''}
           memory={activeProject?.memory ?? ''}
           onChangeMemory={(content) => {
-            if (activeProject) void store.writeProjectMemory(activeProject.id, content)
+            if (activeProject) store.setWikiIndex('project', activeProject.id, content)
           }}
         />
         <ProjectSettingsDialog

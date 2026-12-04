@@ -483,6 +483,19 @@ export function registerIpcHandlers(services: MainServices): void {
     return hostStore.setActiveProject(hostsRegistry.getActiveHost(), projectId)
   })
 
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_WIKI_PAGES, (_ev, scope: 'bot' | 'project', id: string) => {
+    return fileStore.listMemoryPages(hostsRegistry.getActiveHost().id, scope, id)
+  })
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_WIKI_READ, (_ev, scope: 'bot' | 'project', id: string, name: string) => {
+    return fileStore.readMemoryPage(hostsRegistry.getActiveHost().id, scope, id, name)
+  })
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_WIKI_WRITE, (_ev, scope: 'bot' | 'project', id: string, name: string, content: string) => {
+    fileStore.writeMemoryPage(hostsRegistry.getActiveHost().id, scope, id, name, content)
+  })
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_WIKI_DELETE, (_ev, scope: 'bot' | 'project', id: string, name: string) => {
+    fileStore.deleteMemoryPage(hostsRegistry.getActiveHost().id, scope, id, name)
+  })
+
   ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_WRITE_PROJECT_MEMORY,
     async (_ev, projectId: string, content: string) => {

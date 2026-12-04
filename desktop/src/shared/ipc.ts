@@ -238,6 +238,10 @@ export const IPC_CHANNELS = {
   WORKSPACE_TOGGLE_PROJECT_BOT: 'workspace:toggleProjectBot',
   WORKSPACE_CLONE_TEMPLATE_BOT: 'workspace:cloneTemplateBot',
   WORKSPACE_SET_ACTIVE_PROJECT: 'workspace:setActiveProject',
+  WORKSPACE_WIKI_PAGES: 'workspace:wikiPages',
+  WORKSPACE_WIKI_READ: 'workspace:wikiRead',
+  WORKSPACE_WIKI_WRITE: 'workspace:wikiWrite',
+  WORKSPACE_WIKI_DELETE: 'workspace:wikiDelete',
   WORKSPACE_WRITE_PROJECT_MEMORY: 'workspace:writeProjectMemory',
   WORKSPACE_PROJECT_MEMORY_CHANGED: 'workspace:projectMemoryChanged',
   WORKSPACE_DELETE_ARTIFACT: 'workspace:deleteArtifact',
@@ -342,6 +346,10 @@ export interface DesktopApi {
       memory: string
     }>
     setActiveProject(projectId: string): Promise<void>
+    listWikiPages(scope: 'bot' | 'project', id: string): Promise<string[]>
+    readWikiPage(scope: 'bot' | 'project', id: string, name: string): Promise<string>
+    writeWikiPage(scope: 'bot' | 'project', id: string, name: string, content: string): Promise<void>
+    deleteWikiPage(scope: 'bot' | 'project', id: string, name: string): Promise<void>
     writeProjectMemory(projectId: string, content: string): Promise<void>
     onProjectMemoryChanged(cb: (ev: ProjectMemoryChangedEvent) => void): () => void
     deleteArtifact(artifactId: string): Promise<void>

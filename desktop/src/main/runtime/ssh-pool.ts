@@ -86,6 +86,7 @@ export class SshPool {
   private readonly remotePaths = new Map<string, string>()
   private readonly remoteHomes = new Map<string, string>()
   private readonly syncFingerprints = new Map<string, string>()
+  private readonly wikiSyncs = new Map<string, Promise<void>>()
 
   private clearHostCaches(hostId: string): void {
     this.remotePaths.delete(hostId)
@@ -366,6 +367,77 @@ export class SshPool {
         // ignore
       }
     }
+  }
+
+  /** Publishes a Wiki page atomically so a reader never observes a partial upload. */
+  async publishWikiPage(hostId: string, remoteAbsPath: string, content: string): Promise<void> {
+    const key = `${hostId}:wiki-page:${remoteAbsPath}`
+    const hash = crypto.createHash('sha256').update(content).digest('hex')
+    if (this.syncFingerprints.get(key) === hash) return
+    const tmp = `${remoteAbsPath}.${crypto.randomUUID()}.tmp`
+    await this.uploadFile(hostId, tmp, content)
+    const result = await this.execCommand(hostId, `mv -f ${posixShellQuote(tmp)} ${posixShellQuote(remoteAbsPath)}`, 8000)
+    if (result.code !== 0) throw new Error(`Wiki page publish failed: ${result.stderr.slice(0, 200)}`)
+    this.syncFingerprints.set(key, hash)
+  }
+
+  /** Mirrors only managed flat Wiki pages; skips SSH work until content changes. */
+  async syncWikiPages(hostId: string, remoteDir: string, pages: Record<string, string>): Promise<void> {
+    const valid = (name: string) => /^(?:MEMORY|[a-z0-9][a-z0-9-]{0,79})\.md$/.test(name)
+    const names = Object.keys(pages)
+    if (!names.includes('MEMORY.md') || !names.every(valid)) throw new Error('Invalid Wiki page list')
+    const cacheKey = `${hostId}:wiki:${remoteDir}`
+    const fingerprint = crypto.createHash('sha256').update(JSON.stringify(names.sort().map((name) => [name, pages[name]]))).digest('hex')
+    const pending = this.wikiSyncs.get(cacheKey)
+    if (pending) await pending
+    if (this.syncFingerprints.get(cacheKey) === fingerprint) return
+
+    const sync = this.publishWikiPages(hostId, remoteDir, pages).then(() => {
+      this.syncFingerprints.set(cacheKey, fingerprint)
+    })
+    this.wikiSyncs.set(cacheKey, sync)
+    try {
+      await sync
+    } finally {
+      if (this.wikiSyncs.get(cacheKey) === sync) this.wikiSyncs.delete(cacheKey)
+    }
+  }
+
+  private async publishWikiPages(hostId: string, remoteDir: string, pages: Record<string, string>): Promise<void> {
+    const valid = (name: string) => /^(?:MEMORY|[a-z0-9][a-z0-9-]{0,79})\.md$/.test(name)
+    const manifest = path.posix.join(remoteDir, '.wiki-pages.json')
+    const previous = await this.execCommand(hostId, `cat ${posixShellQuote(manifest)}`, 6000)
+    let oldNames: string[] = []
+    if (previous.code === 0) {
+      const parsed: unknown = JSON.parse(previous.stdout)
+      if (!Array.isArray(parsed) || !parsed.every((name) => typeof name === 'string' && valid(name))) {
+        throw new Error('Invalid remote Wiki manifest')
+      }
+      oldNames = parsed
+    }
+    const names = Object.keys(pages)
+    if (!names.includes('MEMORY.md') || !names.every(valid)) throw new Error('Invalid Wiki page list')
+    for (const name of names.filter((page) => page !== 'MEMORY.md')) {
+      await this.publishWikiPage(hostId, path.posix.join(remoteDir, name), pages[name])
+    }
+    await this.publishWikiPage(hostId, path.posix.join(remoteDir, 'MEMORY.md'), pages['MEMORY.md'])
+    const stale = oldNames.filter((name) => name !== 'MEMORY.md' && !names.includes(name))
+    if (stale.length) {
+      const sftp = await this.openSftp(hostId)
+      try {
+        for (const name of stale) {
+          await new Promise<void>((resolve, reject) => sftp.unlink(path.posix.join(remoteDir, name), (err) => {
+            const code = (err as Error & { code?: number | string } | null)?.code
+            if (!err || code === 2 || code === 'ENOENT') resolve()
+            else reject(err)
+          }))
+          this.syncFingerprints.delete(`${hostId}:wiki-page:${path.posix.join(remoteDir, name)}`)
+        }
+      } finally {
+        sftp.end()
+      }
+    }
+    await this.publishWikiPage(hostId, manifest, JSON.stringify(names))
   }
 
   /**

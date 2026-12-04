@@ -176,6 +176,26 @@ function targetsGlobalSkills(toolName, input) {
   return re.test(text);
 }
 
+function targetsManagedWiki(toolName, input) {
+  if (!input || typeof input !== 'object') return false;
+  let roots = [];
+  try { roots = JSON.parse(process.env.BOT_CHAT_WIKI_INDEX_PATHS || '[]'); } catch {}
+  const dirs = roots.filter((p) => typeof p === 'string' && /[/\\]MEMORY\.md$/.test(p))
+    .map((p) => p.replaceAll('\\', '/').slice(0, -'MEMORY.md'.length));
+  if (!dirs.length) return false;
+  const isWikiPath = (p) => dirs.some((dir) => p.replaceAll('\\', '/').startsWith(dir) &&
+    /^[a-z0-9-]+\.md$/i.test(p.replaceAll('\\', '/').slice(dir.length)));
+  if (toolName === 'write' || toolName === 'edit') {
+    return isWikiPath(String(input.path || input.file_path || ''));
+  }
+  if (toolName === 'bash') {
+    const cmd = String(input.command || '').replaceAll('\\', '/');
+    return dirs.some((dir) => cmd.includes(dir) &&
+      /(?:>|>>|\btee\b|\bcp\b|\bmv\b|\brm\b|\btouch\b|writeFile)/i.test(cmd));
+  }
+  return false;
+}
+
 function targetsMemoryFile(toolName, input) {
   if (!input || typeof input !== 'object') return false;
   if (toolName === 'write' || toolName === 'edit') {
@@ -218,10 +238,10 @@ export default function (pi) {
 
   pi.on('tool_call', async (event, ctx) => {
     const toolName = String(event.toolName || '');
-    if (targetsMemoryFile(toolName, event.input)) {
+    if (targetsMemoryFile(toolName, event.input) || targetsManagedWiki(toolName, event.input)) {
       return {
         block: true,
-        reason: '禁止在项目目录直接写入 MEMORY.md。请将合并整理后的完整 Markdown 内容包裹在 <bot_chat_project_memory>...</bot_chat_project_memory>（项目共享记忆）或 <bot_chat_memory>...</bot_chat_memory>（个人长期记忆）标签内输出，由桌面端自动托管保存。',
+        reason: '禁止在项目目录直接写入 MEMORY.md。请读取记忆索引后，使用 <bot_chat_wiki_page scope="bot|project" file="page-name.md">页面 Markdown</bot_chat_wiki_page> 按页提交更新，由桌面端托管保存。',
       };
     }
     if (targetsSoulFile(toolName, event.input)) {
@@ -428,6 +448,80 @@ export default function (pi) {
     return dir
   }
 
+  private memoryPagePath(dir: string, name: string): string {
+    if (!/^(?:MEMORY|[a-z0-9][a-z0-9-]{0,79})\.md$/.test(name)) {
+      throw new Error('Invalid memory page name')
+    }
+    const target = path.join(dir, name)
+    if (fs.existsSync(target) && !fs.lstatSync(target).isFile()) throw new Error('Invalid memory page type')
+    return target
+  }
+
+  private ensureMemoryIndex(dir: string): void {
+    const entry = path.join(dir, 'MEMORY.md')
+    const marker = path.join(dir, '.wiki-initialized')
+    if (fs.existsSync(marker)) return
+    if (!fs.existsSync(entry)) fs.writeFileSync(entry, '# 记忆索引\n', 'utf-8')
+    const content = fs.readFileSync(entry, 'utf-8')
+    if (content.trim() && !/^# .*索引\n/.test(content)) {
+      const legacy = path.join(dir, 'legacy-memory.md')
+      if (fs.existsSync(legacy)) {
+        if (fs.readFileSync(legacy, 'utf-8') !== content) throw new Error('Memory migration conflict: legacy-memory.md already exists')
+      } else {
+        fs.writeFileSync(legacy, content, { flag: 'wx' })
+      }
+      this.selfWriteSuppress.set(entry, Date.now() + 800)
+      fs.writeFileSync(`${entry}.tmp`, '# 记忆索引\n\n- [原有记忆](legacy-memory.md)：迁移前的完整记忆，按需阅读。\n', 'utf-8')
+      fs.renameSync(`${entry}.tmp`, entry)
+    }
+    fs.writeFileSync(marker, '', { flag: 'wx' })
+  }
+
+  listMemoryPages(hostId: string, scope: 'bot' | 'project', id: string): string[] {
+    if (scope !== 'bot' && scope !== 'project') throw new Error('Invalid memory scope')
+    const dir = scope === 'bot' ? this.getBotDir(hostId, id) : this.getProjectDir(hostId, id)
+    this.ensureMemoryIndex(dir)
+    const names = fs.readdirSync(dir).filter((name) => /^(?:MEMORY|[a-z0-9][a-z0-9-]{0,79})\.md$/.test(name) && fs.lstatSync(path.join(dir, name)).isFile())
+    const index = fs.readFileSync(path.join(dir, 'MEMORY.md'), 'utf-8')
+    const ordered = [...index.matchAll(/\]\(([a-z0-9-]+\.md)\)/g)].map((match) => match[1])
+    const rest = names.filter((name) => name !== 'MEMORY.md')
+    return ['MEMORY.md', ...ordered.filter((name, i) => rest.includes(name) && ordered.indexOf(name) === i), ...rest.filter((name) => !ordered.includes(name)).sort()]
+  }
+
+  readMemoryPage(hostId: string, scope: 'bot' | 'project', id: string, name: string): string {
+    const dir = scope === 'bot' ? this.getBotDir(hostId, id) : this.getProjectDir(hostId, id)
+    this.ensureMemoryIndex(dir)
+    return fs.readFileSync(this.memoryPagePath(dir, name), 'utf-8')
+  }
+
+  writeMemoryPage(hostId: string, scope: 'bot' | 'project', id: string, name: string, content: string): void {
+    const dir = scope === 'bot' ? this.getBotDir(hostId, id) : this.getProjectDir(hostId, id)
+    this.ensureMemoryIndex(dir)
+    const filePath = this.memoryPagePath(dir, name)
+    this.selfWriteSuppress.set(filePath, Date.now() + 800)
+    fs.writeFileSync(`${filePath}.tmp`, content, 'utf-8')
+    fs.renameSync(`${filePath}.tmp`, filePath)
+  }
+
+  deleteMemoryPage(hostId: string, scope: 'bot' | 'project', id: string, name: string): void {
+    if (name === 'MEMORY.md') throw new Error('Cannot delete memory index')
+    const dir = scope === 'bot' ? this.getBotDir(hostId, id) : this.getProjectDir(hostId, id)
+    fs.unlinkSync(this.memoryPagePath(dir, name))
+  }
+
+  writeLegacyMemory(hostId: string, scope: 'bot' | 'project', id: string, content: string): void {
+    this.listMemoryPages(hostId, scope, id)
+    this.writeMemoryPage(hostId, scope, id, 'legacy-memory.md', content)
+    const index = this.readMemoryPage(hostId, scope, id, 'MEMORY.md')
+    if (!index.includes('](legacy-memory.md)')) {
+      this.writeMemoryPage(hostId, scope, id, 'MEMORY.md', `${index.trimEnd()}\n\n- [原有记忆](legacy-memory.md)：迁移前的完整记忆，按需阅读。\n`)
+    }
+  }
+
+  getMemoryDir(hostId: string, scope: 'bot' | 'project', id: string): string {
+    return scope === 'bot' ? this.getBotDir(hostId, id) : this.getProjectDir(hostId, id)
+  }
+
   getProjectMemoryPath(hostId: string, projectId: string): string {
     return path.join(this.getProjectDir(hostId, projectId), 'MEMORY.md')
   }
@@ -510,11 +604,19 @@ export default function (pi) {
     fallbackSoul = '',
     fallbackMemory = '',
   ): { soul: string; memory: string } {
+    const sourcePages = this.listMemoryPages(hostId, 'bot', sourceBotId)
     const soul = this.readDoc(hostId, sourceBotId, 'soul') || fallbackSoul
     const memory = this.readDoc(hostId, sourceBotId, 'memory') || fallbackMemory
     this.ensureBotWorkspace(hostId, targetBotId, soul, memory)
     const srcBotDir = this.getBotDir(hostId, sourceBotId)
     const dstBotDir = this.getBotDir(hostId, targetBotId)
+    for (const name of sourcePages) {
+      if (name !== 'MEMORY.md') {
+        fs.copyFileSync(path.join(srcBotDir, name), path.join(dstBotDir, name))
+      }
+    }
+    const dstMarker = path.join(dstBotDir, '.wiki-initialized')
+    fs.writeFileSync(dstMarker, '', { flag: 'w' })
     const srcSkillsDir = path.join(srcBotDir, 'skills')
     const dstSkillsDir = path.join(dstBotDir, 'skills')
     try {

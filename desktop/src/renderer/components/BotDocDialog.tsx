@@ -3,11 +3,13 @@ import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Code2, Eye, FileText, X } from 'lucide-react'
+import { WikiPages } from './WikiPages'
 
 export function BotDocDialog({
   open,
   onOpenChange,
   botName,
+  botId,
   activeKind,
   onChangeKind,
   soul,
@@ -17,6 +19,7 @@ export function BotDocDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   botName: string
+  botId: string
   activeKind: 'soul' | 'memory'
   onChangeKind: (kind: 'soul' | 'memory') => void
   soul: string
@@ -36,15 +39,15 @@ export function BotDocDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog doc-dialog">
+        <Dialog.Content className={`dialog doc-dialog${activeKind === 'memory' ? ' wiki-dialog' : ''}`}>
           <div className="dialog-head doc-dialog-head">
             <div>
               <Dialog.Title className="dialog-title-inline">
                 <FileText size={16} />
-                {botName} · {fileName}
+                {botName} · {activeKind === 'soul' ? '角色设定' : '个人记忆'}
               </Dialog.Title>
               <Dialog.Description>
-                {activeKind === 'soul' ? '角色设定文件（修改实时落盘并注入会话上下文）' : '长期记忆文件（Bot 与你共同维护，修改实时同步）'}
+                {activeKind === 'soul' ? '角色设定文件' : '按主题保存的个人长期记忆'}
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -99,7 +102,9 @@ export function BotDocDialog({
           </div>
 
           <div className="doc-dialog-body">
-            {mode === 'preview' ? (
+            {activeKind === 'memory' ? (
+              <WikiPages open={open} scope="bot" id={botId} mode={mode} onIndexChange={(text) => onChangeDoc('memory', text)} />
+            ) : mode === 'preview' ? (
               <div className="markdown-preview doc-dialog-preview">
                 {value.trim() ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{value}</ReactMarkdown>

@@ -177,6 +177,15 @@ app.whenReady().then(() => {
       }
       return synced
     },
+    syncRemoteWiki: async (execHostId, storageHostId, scope, id) => {
+      if (!sshPool.isConnected(execHostId)) await sshPool.connect(execHostId)
+      const remoteHome = await sshPool.resolveRemoteHome(execHostId)
+      const remoteDir = path.posix.join(remoteHome, '.bot_chat_remote', scope === 'bot' ? 'bots' : 'projects', id, 'wiki')
+      const pages = fileStore.listMemoryPages(storageHostId, scope, id)
+      const content = Object.fromEntries(pages.map((page) => [page, fileStore.readMemoryPage(storageHostId, scope, id, page)]))
+      await sshPool.syncWikiPages(execHostId, remoteDir, content)
+      return path.posix.join(remoteDir, 'MEMORY.md')
+    },
     pullRemoteBotSkills: async (execHostId, storageHostId, botId) => {
       if (!sshPool.isConnected(execHostId)) return
       const remoteHome = await sshPool.resolveRemoteHome(execHostId)

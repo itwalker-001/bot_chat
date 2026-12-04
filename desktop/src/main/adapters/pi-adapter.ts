@@ -173,6 +173,7 @@ export class PiAdapter extends BaseAgentAdapter {
     }
     const env: Record<string, string> = {
       BOT_CHAT_TOOL_POLICY: JSON.stringify(policy),
+      BOT_CHAT_WIKI_INDEX_PATHS: JSON.stringify(input.wikiIndexPaths ?? []),
     }
 
     if (policy.denyTools.length > 0) {

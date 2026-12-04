@@ -11,10 +11,9 @@ export interface BotRuntimePromptContext {
   groupMembers?: Array<{ name: string; role: string }>
   groupArtifactsDir?: string
   projectName?: string
-  projectMemory?: string
   projectMemoryFilePath?: string
+  assistantWriteScope?: 'bot' | 'project'
   soul: string
-  memory: string
   memoryFilePath?: string
   soulFilePath?: string
   skillsDir?: string
@@ -64,6 +63,9 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     runtimeLines.push(
       `- **群助手专属红线**：你是本群的协调官与记忆管家，**禁止直接修改业务源码或执行写代码/发布/破坏性 Shell 命令**。`,
       `- 你的核心职责：整理群聊讨论结论、生成每日/阶段汇报、追踪待办与风险、只读核对仓库或 Git 进展、维护当前项目的共享记忆与群产物文档。`,
+      ctx.assistantWriteScope
+        ? `- **本轮记忆写入目标（桌面端强制校验）**：仅允许 \`scope="${ctx.assistantWriteScope}"\`。群聊写项目记忆；私聊默认写个人记忆，仅当前用户消息含独立标记 \`@项目记忆\` 且属于有效项目时改写项目记忆。仅在用户明确要求记录时写入，不自动保存普通聊天。`
+        : `- **本轮记忆写入不可用**：没有有效的项目记忆目标，桌面端会拒绝任何个人或项目记忆更新；不要猜测项目。`,
     )
   } else if (isTemplateBot) {
     runtimeLines.push(
@@ -78,16 +80,14 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
 
   // Unified desktop-managed memory & SOUL protocol (identical for both local and remote projects)
   runtimeLines.push(
-    `- **托管记忆与角色设定同步协议（本地与远程统一）**：你的角色设定（\`SOUL.md\`）、个人长期记忆与项目共享记忆均由桌面端统一托管，**严禁在项目代码目录内新建 \`SOUL.md\` 或 \`MEMORY.md\` 污染仓库**，也不要直接修改桌面端私有存储目录。`,
-    `- 当用户明确要求「更新 / 修改 / 存入角色设定（SOUL / SOUL.md）」时：结合下方已有角色设定，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_soul>...</bot_chat_soul>\` 标签内输出，桌面端会自动持久化并实时刷新 \`SOUL.md\`，标签外用一句话告知用户即可（仅在用户明确要求修改角色设定时使用）。`,
-    `- 当用户要求你「记住（个人习惯/通用规范）」时：结合下方已有个人记忆，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_memory>...</bot_chat_memory>\` 标签内输出，桌面端会自动持久化并实时刷新，标签外用一句话告知用户即可。`,
+    `- **托管记忆与角色设定协议**：\`SOUL.md\` 和个人、项目记忆由桌面端统一托管。不要在项目代码目录新建记忆文件，也不要直接修改桌面端私有存储或远程副本。`,
+    `- 当用户明确要求修改角色设定时，使用 \`<bot_chat_soul>...</bot_chat_soul>\` 输出完整设定，由桌面端保存。`,
+    ...(ctx.memoryFilePath ? [`- 个人记忆入口：\`${ctx.memoryFilePath}\`。遇到相关任务先读索引，再读匹配的同层页面。`] : [`- 个人记忆入口当前不可用，不要猜测路径；需要记忆内容时告知用户。`]),
+    ...(ctx.projectMemoryFilePath ? [`- 项目共享记忆入口：\`${ctx.projectMemoryFilePath}\`。遇到相关任务先读索引，再读匹配的同层页面。`] : ctx.projectName ? [`- 项目共享记忆入口当前不可用，不要猜测路径；需要项目共识时告知用户。`] : []),
+    isGroupAssistant
+      ? `- 用户明确要求更新记忆时，先读取目标索引和页面，只输出 \`<bot_chat_wiki_page scope="${ctx.assistantWriteScope ?? '不可用'}" file="page-name.md">页面完整 Markdown</bot_chat_wiki_page>\`；每个标签只更新一页，新增页面还需更新入口 \`MEMORY.md\`。桌面端拒绝其他 scope。`
+      : `- 用户明确要求更新记忆时，先读取相关入口和页面，输出 \`<bot_chat_wiki_page scope="bot|project" file="page-name.md">页面完整 Markdown</bot_chat_wiki_page>\`。每个标签只更新一页；新增页面时还要另输出一个更新 \`MEMORY.md\` 的标签，将新页面链接加入索引。项目记忆使用 project，个人记忆使用 bot；文件名仅用小写字母、数字、连字符。不要输出整个 Wiki。`,
   )
-
-  if (ctx.projectName) {
-    runtimeLines.push(
-      `- 当用户要求「存入项目记忆 / 更新项目共享记忆 / 整理写入项目记忆」时：结合下方「${ctx.projectName}」已有项目共享记忆，将合并整理后的完整 Markdown 内容包裹在 \`<bot_chat_project_memory>...</bot_chat_project_memory>\` 标签内输出，桌面端会自动持久化并实时刷新到「项目共享记忆」面板，标签外用简洁的一两句话汇报更新要点即可。`,
-    )
-  }
 
   // 2. Per-Bot isolated Skills
   if (ctx.skillsDir) {
@@ -143,17 +143,9 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
 
   sections.push(runtimeLines.join('\n'))
 
-  // User-managed SOUL.md & two-layer MEMORY.md
+  // User-managed SOUL.md
   if (ctx.soul.trim()) {
     sections.push(`# 角色设定 (SOUL.md)\n${ctx.soul.trim()}`)
-  }
-
-  if (ctx.memory.trim()) {
-    sections.push(`# Bot 个人长期记忆 (MEMORY.md)\n${ctx.memory.trim()}`)
-  }
-
-  if (ctx.projectMemory?.trim()) {
-    sections.push(`# 当前项目共享记忆 (${ctx.projectName ?? '项目'} / MEMORY.md)\n${ctx.projectMemory.trim()}`)
   }
 
   return sections.join('\n\n')

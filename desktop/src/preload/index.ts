@@ -81,6 +81,10 @@ const desktopApi: DesktopApi = {
     cloneTemplateBot: (projectId, templateBotId) =>
       ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CLONE_TEMPLATE_BOT, projectId, templateBotId),
     setActiveProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SET_ACTIVE_PROJECT, projectId),
+    listWikiPages: (scope, id) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WIKI_PAGES, scope, id),
+    readWikiPage: (scope, id, name) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WIKI_READ, scope, id, name),
+    writeWikiPage: (scope, id, name, content) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WIKI_WRITE, scope, id, name, content),
+    deleteWikiPage: (scope, id, name) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WIKI_DELETE, scope, id, name),
     writeProjectMemory: (projectId, content) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WRITE_PROJECT_MEMORY, projectId, content),
     onProjectMemoryChanged: (cb) => {
       const listener = (_: unknown, ev: ProjectMemoryChangedEvent) => cb(ev)
