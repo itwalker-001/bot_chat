@@ -694,10 +694,10 @@ export class ChatOrchestrator {
               finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
             }
           }
+          event.finalText = finalText.trim() ||
+            '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）'
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
-            text:
-              finalText.trim() ||
-              '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
+            text: event.finalText,
             tools: tracker.tools.length ? tracker.tools : undefined,
             approval: tracker.approval,
           })

@@ -344,11 +344,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               delete nextStreams[sessionKey]
               nextMessages = s.messages.map((m) => {
                 if (m.id !== messageId) return m
-                const cleaned = m.text
-                  .replace(/<bot_chat_soul>[\s\S]*?<\/bot_chat_soul>/gi, '\n\n> ✅ 已自动同步更新角色设定（SOUL.md）\n')
-                  .replace(/<bot_chat_project_memory>[\s\S]*?<\/bot_chat_project_memory>/gi, '\n\n> ✅ 已自动同步更新「项目共享记忆」\n')
-                  .replace(/<bot_chat_memory>[\s\S]*?<\/bot_chat_memory>/gi, '\n\n> ✅ 已自动同步更新个人长期记忆\n')
-                  .trim()
+                const cleaned = (event.finalText ?? m.text).trim()
                 return {
                   ...m,
                   streaming: false,

@@ -42,6 +42,24 @@ export function WikiPages({
     return () => { cancelled = true }
   }, [open, scope, id])
 
+  useEffect(() => {
+    if (!open || !id || mode !== 'preview') return
+    let cancelled = false
+    const unsubscribe = window.desktopApi.chat.onAgentEvent(({ event }) => {
+      if (event.type !== 'turn_end') return
+      void writes.current.then(() => Promise.all([
+        window.desktopApi.workspace.listWikiPages(scope, id),
+        window.desktopApi.workspace.readWikiPage(scope, id, selected),
+      ])).then(([names, text]) => {
+        if (cancelled) return
+        setPages(names)
+        setContent(text)
+        setError('')
+      }).catch((err: unknown) => { if (!cancelled) setError(String(err)) })
+    })
+    return () => { cancelled = true; unsubscribe() }
+  }, [open, scope, id, mode, selected])
+
   async function selectPage(name: string) {
     try {
       await writes.current
