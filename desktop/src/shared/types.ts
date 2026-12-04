@@ -70,6 +70,9 @@ export interface ArtifactRef {
   preview?: string
 }
 
+export const groupHandoffTabId = (groupId: string, messageId: string, botId: string): string =>
+  `handoff:${groupId}:${messageId}:${botId}`
+
 export interface GroupHandoff {
   sourceGroupId: string
   sourceGroupName: string

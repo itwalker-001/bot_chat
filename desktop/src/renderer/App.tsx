@@ -55,6 +55,7 @@ import {
   directConvId,
   directPaneKey,
   engineNames,
+  groupHandoffTabId,
   type Accessory,
   type ArtifactRef,
   type AuthMethod,
@@ -768,6 +769,7 @@ export default function App() {
 
   function handleSelectConversation(id: string) {
     store.selectConversation(id)
+    setSessionHistoryOpen(false)
     setShowMembers(true)
     setBotDetailTab('info')
     setFocusedPane('primary')
@@ -870,7 +872,7 @@ export default function App() {
     kind: DirectTabKind,
     targetPane?: 'primary' | 'secondary',
     overrides?: { title?: string; cwd?: string; branch?: string },
-  ) {
+  ): Promise<string> {
     const existing = getBotTabs(botId, effectiveProjectId)
     const pKey = directPaneKey(effectiveProjectId, botId)
     const sourceTab =
@@ -901,12 +903,15 @@ export default function App() {
     }
     await store.upsertTab(newTab)
     const pane = targetPane ?? (isSplit ? focusedPane : 'primary')
-    const cur = paneState[pKey] ?? { activeTabId: defaultTabId(botId, effectiveProjectId), splitTabId: null }
+    const cur = useWorkspaceStore.getState().paneState[pKey] ?? { activeTabId: defaultTabId(botId, effectiveProjectId), splitTabId: null }
     await store.updatePaneState(
       pKey,
-      pane === 'secondary' ? { ...cur, splitTabId: newTab.id } : { ...cur, activeTabId: newTab.id },
+      pane === 'secondary'
+        ? { ...cur, splitTabId: newTab.id }
+        : { ...cur, activeTabId: newTab.id, splitTabId: targetPane === 'primary' ? null : cur.splitTabId },
     )
     if (pane === 'secondary') setFocusedPane('secondary')
+    return newTab.id
   }
 
   async function selectTab(botId: string, tabId: string) {
@@ -985,7 +990,8 @@ export default function App() {
     const bot = people[route.botId]
     if (!bot) return
     const pKey = directPaneKey(effectiveProjectId, route.botId)
-    const tabId = `handoff:${conversation.id}:${route.botId}`
+    // A group message and target Bot identify one handoff session; never reuse another message's session.
+    const tabId = groupHandoffTabId(conversation.id, msg.id, route.botId)
     const handoff: GroupHandoff = {
       sourceGroupId: conversation.id,
       sourceGroupName: conversation.name,
@@ -995,18 +1001,21 @@ export default function App() {
       items: route.contextItems ?? [],
       artifacts: route.artifacts ?? [],
     }
-    await store.upsertTab({
-      id: tabId,
-      botId: route.botId,
-      projectId: effectiveProjectId,
-      title: `群接续 · ${conversation.name}`,
-      kind: 'chat',
-      handoff,
-    })
-    await store.updatePaneState(pKey, {
-      ...(paneState[pKey] ?? { splitTabId: null }),
-      activeTabId: tabId,
-    })
+    if (!useWorkspaceStore.getState().directTabs.some((tab) => tab.id === tabId)) {
+      // A closed handoff may still have messages in session history. Restore it instead of overwriting it.
+      const restored = await store.restoreSession(route.botId, tabId, pKey)
+      if (!restored) {
+        await store.upsertTab({
+          id: tabId,
+          botId: route.botId,
+          projectId: effectiveProjectId,
+          title: `群接续 · ${conversation.name}`,
+          kind: 'chat',
+          handoff,
+        })
+      }
+    }
+    await store.updatePaneState(pKey, { activeTabId: tabId, splitTabId: null })
     handleSelectConversation(directConvId(effectiveProjectId, route.botId))
   }
 
@@ -1233,9 +1242,11 @@ export default function App() {
     groupInputRef.current?.focus()
   }
 
-  function startDirect(botId: string) {
+  async function startDirect(botId: string) {
     setDirectOpen(false)
-    handleSelectConversation(directConvId(effectiveProjectId, botId))
+    const tabId = await openNewTab(botId, 'chat', 'primary')
+    // Select the newly created session, not the Bot's previously active chat.
+    if (tabId) handleSelectConversation(directConvId(effectiveProjectId, botId))
   }
 
   async function handleCreateGroup() {
@@ -2651,7 +2662,7 @@ export default function App() {
                             className={`group-member-card ${isStreaming ? 'is-streaming' : ''}`}
                             key={id}
                             title={`进入 ${p?.name ?? 'Bot'} 私聊`}
-                            onClick={() => startDirect(id)}
+                            onClick={() => void startDirect(id)}
                           >
                             {content}
                           </button>
@@ -4111,7 +4122,7 @@ export default function App() {
                 {Object.values(people)
                   .filter((p) => p.id !== 'me' && projectBotIdSet.has(p.id))
                   .map((p) => (
-                    <button key={p.id} onClick={() => startDirect(p.id)}>
+                    <button key={p.id} onClick={() => void startDirect(p.id)}>
                       <Avatar id={p.id} />
                       <span>
                         <strong>{p.name}</strong>

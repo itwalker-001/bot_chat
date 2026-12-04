@@ -448,11 +448,13 @@ export class ChatOrchestrator {
       // Bounded Context Handoff (Direct -> Group): pull the target Bot's latest direct progress in this project
       const effectiveProjectId = groupConv?.projectId ?? snapshot.activeProjectId ?? DEFAULT_PROJECT_ID
       const directCid = directConvId(effectiveProjectId, route.botId)
-      const handoffTabId = `handoff:${groupId}:${route.botId}`
+      const groupHandoffTabIds = new Set(snapshot.directTabs
+        .filter((tab) => tab.botId === route.botId && tab.handoff?.sourceGroupId === groupId)
+        .map((tab) => tab.id))
       const allDirectMsgs = snapshot.messages.filter(
         (m) => m.conversationId === directCid && m.text.trim().length > 0,
       )
-      const handoffDirectMsgs = allDirectMsgs.filter((m) => m.tabId === handoffTabId)
+      const handoffDirectMsgs = allDirectMsgs.filter((m) => m.tabId && groupHandoffTabIds.has(m.tabId))
       const sourceDirectMsgs = handoffDirectMsgs.length > 0 ? handoffDirectMsgs : allDirectMsgs
       const recentDirectProgress: DirectProgressItem[] = sourceDirectMsgs.slice(-4).map((m) => {
         const tabObj = m.tabId ? snapshot.directTabs.find((t) => t.id === m.tabId) : undefined
