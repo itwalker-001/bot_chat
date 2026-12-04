@@ -234,6 +234,60 @@ function MessageCopyButton({ text }: { text: string }) {
   )
 }
 
+function MemoryProtocolCard({
+  scope,
+  file,
+  complete,
+}: {
+  scope?: string
+  file?: string
+  complete: boolean
+}) {
+  const scopeLabel = scope === 'project' ? '项目记忆' : scope === 'bot' ? '个人记忆' : '记忆页面'
+  return (
+    <div className={`memory-protocol-card ${complete ? 'is-complete' : 'is-active'}`} role="status">
+      <span className="memory-protocol-icon" aria-hidden="true">
+        {complete ? <FileText size={14} /> : <Loader2 size={14} className="memory-protocol-spinner" />}
+      </span>
+      <span className="memory-protocol-copy">
+        <strong>{complete ? '记忆更新内容' : '正在整理记忆'}</strong>
+        <small>{file ? `${scopeLabel} · ${file}` : '记忆页面'}</small>
+      </span>
+    </div>
+  )
+}
+
+const memoryProtocolPattern = /<bot_chat_wiki_page\s+scope="(bot|project)"\s+file="([a-z0-9-]+\.md|MEMORY\.md)">[\s\S]*?<\/bot_chat_wiki_page>/gi
+const memoryProtocolStartPattern = /<bot_chat_wiki_page\b[\s\S]*$/i
+
+function renderAssistantText(text: string, markdownComponents: Components): ReactNode {
+  const nodes: ReactNode[] = []
+  let cursor = 0
+  let match: RegExpExecArray | null
+  memoryProtocolPattern.lastIndex = 0
+  while ((match = memoryProtocolPattern.exec(text))) {
+    const before = text.slice(cursor, match.index)
+    if (before) {
+      nodes.push(<ReactMarkdown key={`text-${cursor}`} remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>{before}</ReactMarkdown>)
+    }
+    nodes.push(<MemoryProtocolCard key={`memory-${match.index}`} scope={match[1]} file={match[2]} complete />)
+    cursor = match.index + match[0].length
+  }
+  const remainder = text.slice(cursor)
+  const partial = remainder.match(memoryProtocolStartPattern)
+  if (partial) {
+    const before = remainder.slice(0, partial.index)
+    if (before) {
+      nodes.push(<ReactMarkdown key={`text-${cursor}-partial`} remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>{before}</ReactMarkdown>)
+    }
+    const protocolText = partial[0]
+    nodes.push(<MemoryProtocolCard key={`memory-partial-${cursor}`} scope={protocolText.match(/scope="(bot|project)"/i)?.[1]} file={protocolText.match(/file="([a-z0-9-]+\.md|MEMORY\.md)"/i)?.[1]} complete={false} />)
+  } else if (remainder) {
+    nodes.push(<ReactMarkdown key={`text-${cursor}-end`} remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>{remainder}</ReactMarkdown>)
+  }
+  return nodes
+}
+
 function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }) {
   const [elapsedSec, setElapsedSec] = useState(0)
 
@@ -357,11 +411,7 @@ export function MessageBubble({
       <div
         className={`bubble bubble-md ${isThinkingOnly ? 'is-thinking-only' : ''} ${isStreamingWithText ? 'is-streaming-active' : ''}`}
       >
-        {hasText ? (
-          <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>
-            {message.text}
-          </ReactMarkdown>
-        ) : null}
+        {hasText ? renderAssistantText(message.text, markdownComponents) : null}
         {isThinkingOnly && <StreamThinkingIndicator hasRunningTool={hasRunningTool} />}
         {isStreamingWithText && <div className="stream-progress-bar" aria-label="生成中" />}
       </div>
