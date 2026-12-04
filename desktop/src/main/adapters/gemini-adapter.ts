@@ -22,6 +22,75 @@ const FALLBACK_MODELS = [
   modelOption('gemini-2.5-flash', 'Gemini 2.5 Flash'),
 ]
 
+function parseDotEnv(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim()
+    let val = trimmed.slice(eq + 1).trim()
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1)
+    }
+    if (key) out[key] = val
+  }
+  return out
+}
+
+function parseConfiguredGeminiModel(settingsRaw: string): string {
+  try {
+    const parsed = JSON.parse(settingsRaw) as { model?: { name?: string } | string }
+    if (typeof parsed.model === 'string') return parsed.model.trim()
+    if (parsed.model && typeof parsed.model.name === 'string') return parsed.model.name.trim()
+  } catch {
+    // ignore malformed settings.json
+  }
+  return ''
+}
+
+function parseGeminiRestModels(raw: string): ModelOption[] {
+  try {
+    const parsed = JSON.parse(raw) as {
+      models?: Array<{
+        name?: string
+        displayName?: string
+        supportedGenerationMethods?: string[]
+      }>
+    }
+    const list = parsed.models ?? []
+    const out: ModelOption[] = []
+    const seen = new Set<string>()
+    for (const item of list) {
+      const methods = item.supportedGenerationMethods
+      if (Array.isArray(methods) && methods.length > 0 && !methods.includes('generateContent')) {
+        continue
+      }
+      const rawName = (item.name ?? '').trim()
+      if (!rawName) continue
+      const id = rawName.replace(/^models\//, '')
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      out.push(modelOption(id, item.displayName?.trim() || id))
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function pinConfiguredModel(models: ModelOption[], configuredModel: string): ModelOption[] {
+  const id = configuredModel.trim()
+  if (!id) return models
+  const idx = models.findIndex((m) => m.id === id)
+  if (idx > 0) {
+    return [models[idx], ...models.slice(0, idx), ...models.slice(idx + 1)]
+  }
+  if (idx === 0) return models
+  return [modelOption(id, id), ...models]
+}
+
 /** `gemini --list-models` prints unindented `id (label)` headings. */
 export function parseGeminiModels(raw: string): ModelOption[] {
   const models: ModelOption[] = []
@@ -100,19 +169,83 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
   }
 
+  private async fetchGatewayModels(host: HostConfig): Promise<ModelOption[]> {
+    try {
+      if (host.kind === 'remote') {
+        if (!this.sshPool?.isConnected(host.id)) return []
+        const script = [
+          'set -a',
+          '[ -f ~/.gemini/.env ] && . ~/.gemini/.env 2>/dev/null || true',
+          'set +a',
+          '[ -n "$GOOGLE_GEMINI_BASE_URL" ] || exit 0',
+          'BASE="${GOOGLE_GEMINI_BASE_URL%/}"',
+          'if [ -n "$GEMINI_API_KEY" ]; then',
+          '  curl -fsS --max-time 5 -H "x-goog-api-key: $GEMINI_API_KEY" "$BASE/v1beta/models" 2>/dev/null',
+          'else',
+          '  curl -fsS --max-time 5 "$BASE/v1beta/models" 2>/dev/null',
+          'fi',
+        ].join('\n')
+        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(script)}`, 8000)
+        if (res.code === 0 && res.stdout.trim()) {
+          return parseGeminiRestModels(res.stdout)
+        }
+        return []
+      }
+
+      const envPath = path.join(os.homedir(), '.gemini', '.env')
+      const dotEnv = fs.existsSync(envPath) ? parseDotEnv(fs.readFileSync(envPath, 'utf-8')) : {}
+      const baseUrl = (dotEnv.GOOGLE_GEMINI_BASE_URL || process.env.GOOGLE_GEMINI_BASE_URL || '').trim().replace(/\/+$/, '')
+      if (!baseUrl) return []
+      const apiKey = (dotEnv.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim()
+      const res = await fetch(`${baseUrl}/v1beta/models`, {
+        headers: apiKey ? { 'x-goog-api-key': apiKey } : undefined,
+        signal: AbortSignal.timeout(5000),
+      })
+      if (!res.ok) return []
+      return parseGeminiRestModels(await res.text())
+    } catch {
+      return []
+    }
+  }
+
+  private async readConfiguredModel(host: HostConfig): Promise<string> {
+    try {
+      if (host.kind === 'remote') {
+        if (!this.sshPool?.isConnected(host.id)) return ''
+        const res = await this.sshPool.execCommand(host.id, 'cat ~/.gemini/settings.json 2>/dev/null', 5000)
+        return res.code === 0 && res.stdout.trim() ? parseConfiguredGeminiModel(res.stdout) : ''
+      }
+      const settingsPath = path.join(os.homedir(), '.gemini', 'settings.json')
+      if (!fs.existsSync(settingsPath)) return ''
+      return parseConfiguredGeminiModel(fs.readFileSync(settingsPath, 'utf-8'))
+    } catch {
+      return ''
+    }
+  }
+
   async listModels(host: HostConfig): Promise<ModelOption[]> {
-    // Query Gemini's own catalog, never another adapter's model list.
+    // 1. If a custom Gemini gateway (GOOGLE_GEMINI_BASE_URL) is configured in ~/.gemini/.env,
+    //    query its live /v1beta/models endpoint first because `gemini --list-models` only prints hardcoded Google defaults.
+    const [configuredModel, gatewayModels] = await Promise.all([
+      this.readConfiguredModel(host),
+      this.fetchGatewayModels(host),
+    ])
+    if (gatewayModels.length > 0) {
+      return pinConfiguredModel(gatewayModels, configuredModel)
+    }
+
+    // 2. Otherwise query Gemini CLI's own catalog.
     try {
       let raw: string
       if (host.kind === 'remote') {
-        if (!this.sshPool?.isConnected(host.id)) return FALLBACK_MODELS
+        if (!this.sshPool?.isConnected(host.id)) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         const prefix = await this.buildRemotePathPrefix(host.id)
         const result = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${prefix}gemini --list-models`)}`, 15000)
-        if (result.code !== 0) return FALLBACK_MODELS
+        if (result.code !== 0) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         raw = result.stdout
       } else {
         const bin = resolveExecutable('gemini')
-        if (!bin) return FALLBACK_MODELS
+        if (!bin) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         const cmd = unwrapWindowsCmdShim(bin, ['--list-models'])
         const result = await execFileAsync(cmd.command, cmd.args, {
           timeout: 15000,
@@ -123,10 +256,10 @@ export class GeminiAdapter extends BaseAgentAdapter {
         raw = result.stdout
       }
       const models = parseGeminiModels(raw)
-      return models.length ? models : FALLBACK_MODELS
+      return pinConfiguredModel(models.length ? models : FALLBACK_MODELS, configuredModel)
     } catch {
       // Older CLIs do not expose --list-models; custom model IDs remain available.
-      return FALLBACK_MODELS
+      return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
     }
   }
 
