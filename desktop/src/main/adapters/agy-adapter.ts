@@ -1,6 +1,7 @@
 import { execFile } from 'child_process'
 import fs from 'fs'
 import os from 'os'
+import path from 'path'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
@@ -10,6 +11,28 @@ import type { SpawnSpec } from './transport'
 const EFFORT_ORDER: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh']
 const EFFORT_ID_RE = /^(.+)-(low|medium|high|xhigh)$/
 const EFFORT_LABEL_RE = /\s*\((Low|Medium|High|XHigh)\)\s*$/i
+
+interface AgyProfile {
+  settingsPath?: string
+  env: Record<string, string>
+}
+
+// Read gateway credentials as data, never source ~/.gemini/.env in a shell.
+function parseAgyGatewayEnv(raw: string): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const line of raw.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?(GOOGLE_GEMINI_BASE_URL|GEMINI_API_KEY)\s*=\s*(.*?)\s*$/)
+    if (!match) continue
+    let value = match[2]
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    } else {
+      value = value.replace(/\s+#.*$/, '')
+    }
+    env[match[1]] = value
+  }
+  return env
+}
 
 function parseAgyModelsOutput(stdout: string): ModelOption[] {
   const grouped = new Map<string, ModelOption>()
@@ -160,6 +183,44 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
   }
 
+  private async loadProfile(host: HostConfig): Promise<AgyProfile> {
+    if (host.kind === 'remote') {
+      if (!this.sshPool?.isConnected(host.id)) return { env: {} }
+      try {
+        const result = await this.sshPool.execCommand(
+          host.id,
+          'bash -lc ' + shellQuote('if [ -f "$HOME/.gemini/antigravity-cli/magpie-settings.json" ]; then printf "BOT_CHAT_AGY_PROFILE:%s\\n" "$HOME/.gemini/antigravity-cli/magpie-settings.json"; fi; if [ -f "$HOME/.gemini/.env" ]; then cat "$HOME/.gemini/.env"; fi'),
+          5000,
+        )
+        if (result.code !== 0) return { env: {} }
+        const [firstLine, ...rest] = result.stdout.split('\n')
+        if (!firstLine.startsWith('BOT_CHAT_AGY_PROFILE:')) return { env: {} }
+        const settingsPath = firstLine.slice('BOT_CHAT_AGY_PROFILE:'.length)
+        const env = parseAgyGatewayEnv(rest.join('\n'))
+        return settingsPath && env.GOOGLE_GEMINI_BASE_URL && env.GEMINI_API_KEY
+          ? { settingsPath, env }
+          : { env: {} }
+      } catch {
+        return { env: {} }
+      }
+    }
+
+    const settingsPath = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'magpie-settings.json')
+    const envPath = path.join(os.homedir(), '.gemini', '.env')
+    if (!fs.existsSync(settingsPath)) return { env: {} }
+    let env: Record<string, string> = {}
+    try {
+      if (fs.existsSync(envPath)) env = parseAgyGatewayEnv(fs.readFileSync(envPath, 'utf-8'))
+    } catch {
+      return { env: {} }
+    }
+    const baseUrl = env.GOOGLE_GEMINI_BASE_URL || process.env.GOOGLE_GEMINI_BASE_URL
+    const apiKey = env.GEMINI_API_KEY || process.env.GEMINI_API_KEY
+    return baseUrl && apiKey
+      ? { settingsPath, env: { GOOGLE_GEMINI_BASE_URL: baseUrl, GEMINI_API_KEY: apiKey } }
+      : { env: {} }
+  }
+
   async checkHealth(host: HostConfig): Promise<AdapterHealth> {
     if (host.kind === 'remote') {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
@@ -186,16 +247,19 @@ export class AgyAdapter extends BaseAgentAdapter {
   }
 
   async listModels(host: HostConfig): Promise<ModelOption[]> {
-    const cached = this.cachedModels.get(host.id)
-    if (cached && Date.now() - cached.at < 60_000 && cached.models.length > 0) {
-      return cached.models
-    }
+    // Always query on refresh: the gateway catalog can change during a running session.
+    this.cachedModels.delete(host.id)
 
+    const profile = await this.loadProfile(host)
+    const args = [...(profile.settingsPath ? ['--settings', profile.settingsPath] : []), 'models']
     if (host.kind === 'remote') {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
       try {
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}agy models`)}`, 12_000)
+        const envPrefix = Object.entries(profile.env)
+          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `).join('')
+        const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
+        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`, 12_000)
         if (res.code !== 0) return []
         const models = parseAgyModelsOutput(res.stdout)
         if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })
@@ -209,7 +273,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (!bin) return []
 
     return new Promise((resolve) => {
-      const cmd = unwrapWindowsCmdShim(bin, ['models'])
+      const cmd = unwrapWindowsCmdShim(bin, args)
       execFile(
         cmd.command,
         cmd.args,
@@ -217,11 +281,11 @@ export class AgyAdapter extends BaseAgentAdapter {
           timeout: 25_000,
           shell: cmd.shell,
           windowsHide: true,
-          env: { ...process.env, PATH: resolveLoginShellPath() },
+          env: { ...process.env, PATH: resolveLoginShellPath(), ...profile.env },
         },
         (err, stdout) => {
           if (err) {
-            resolve(cached?.models ?? [])
+            resolve([])
             return
           }
           const models = parseAgyModelsOutput(String(stdout ?? ''))
@@ -281,6 +345,8 @@ export class AgyAdapter extends BaseAgentAdapter {
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
     const args: string[] = ['--input-format', 'stream-json', '--output-format', 'stream-json']
+    const profile = await this.loadProfile(input.host)
+    if (profile.settingsPath) args.push('--settings', profile.settingsPath)
 
     const { concreteModel, effort } = this.resolveModelAndEffort(input.host.id, input.model, input.thinkingLevel)
     if (concreteModel) {
@@ -302,7 +368,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
 
     if (input.host.kind === 'remote') {
-      return { command: 'agy', args, cwd: input.cwd || '~' }
+      return { command: 'agy', args, cwd: input.cwd || '~', env: profile.env }
     }
 
     const bin = resolveExecutable('agy')
@@ -311,7 +377,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
     const resolvedCwd = expandTilde(input.cwd || '~')
     const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
-    return { command: bin, args, cwd }
+    return { command: bin, args, cwd, env: profile.env }
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {

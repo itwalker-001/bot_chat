@@ -3822,6 +3822,13 @@ body.is-dragging-project * {
   max-height: 240px;
   overflow-y: auto;
 }
+.model-list-empty {
+  margin: 0;
+  padding: 10px 9px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .model-option-row {
   width: 100%;
   display: flex;

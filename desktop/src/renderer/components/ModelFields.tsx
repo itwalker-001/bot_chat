@@ -281,7 +281,7 @@ export function ModelFields({
   useEffect(() => {
     if (onRefreshModels && (!dynamicModels || dynamicModels.length === 0)) {
       setRefreshing(true)
-      void onRefreshModels(engine).finally(() => setRefreshing(false))
+      void onRefreshModels(engine).catch(() => {}).finally(() => setRefreshing(false))
     }
   }, [engine])
 
@@ -297,7 +297,9 @@ export function ModelFields({
           sub: m.provider && m.provider !== engine ? m.provider : undefined,
           supportedEfforts: m.supportedEfforts,
         }))
-      : (sampleModels[engine] ?? []).map((m) => ({ id: m.id, label: m.label }))
+      : engine === 'agy'
+        ? []
+        : (sampleModels[engine] ?? []).map((m) => ({ id: m.id, label: m.label }))
 
   const matchedOption = resolveModelOption(engine, model, dynamicModels)
   const activeOptionId = matchedOption?.id ?? model
@@ -348,7 +350,7 @@ export function ModelFields({
             disabled={refreshing}
             onClick={() => {
               setRefreshing(true)
-              void onRefreshModels(engine).finally(() => setRefreshing(false))
+              void onRefreshModels(engine).catch(() => {}).finally(() => setRefreshing(false))
             }}
           >
             <RefreshCw size={12} className={refreshing ? 'spin-icon' : ''} />
@@ -363,6 +365,11 @@ export function ModelFields({
       ) : (
         <>
           <div className="model-option-list" role="listbox" aria-label="模型列表">
+            {engine === 'agy' && options.length === 0 && (
+              <p className="model-list-empty" role="status">
+                {refreshing ? '正在获取模型…' : '未能获取模型，请刷新或检查 CLI 登录与配置'}
+              </p>
+            )}
             {options.map((option) => {
               const selected = activeOptionId === option.id && !customEditing
               return (
