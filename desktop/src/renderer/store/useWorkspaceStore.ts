@@ -449,14 +449,45 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       target.kind === 'general'
         ? Object.values(s.people).find((p) => p.id !== 'me' && Boolean(p.isTemplate))?.id ?? ''
         : target.botIds.find((id) => Boolean(s.people[id])) ?? ''
-    const nextSelected = firstGroup?.id ?? (firstBotId ? directConvId(projectId, firstBotId) : '')
+    const projectBotIds = target.kind === 'general'
+      ? Object.values(s.people).filter((p) => p.id !== 'me' && Boolean(p.isTemplate)).map((p) => p.id)
+      : [
+          ...s.conversations
+            .filter((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === projectId)
+            .map((c) => `ga-${c.id}`)
+            .filter((id) => Boolean(s.people[id])),
+          ...target.botIds.filter((id) => Boolean(s.people[id])),
+        ]
+    const runningBotId = projectBotIds.find((id) => {
+      const conversationId = directConvId(projectId, id)
+      return Object.values(s.activeStreams).some((stream) => stream.conversationId === conversationId) ||
+        s.messages.some((message) => message.conversationId === conversationId && message.streaming)
+    })
+    const runningTabId = runningBotId && (
+      Object.values(s.activeStreams).find((stream) =>
+        stream.conversationId === directConvId(projectId, runningBotId) && stream.tabId)?.tabId ??
+      s.messages.find((message) =>
+        message.conversationId === directConvId(projectId, runningBotId) && message.streaming && message.tabId)?.tabId
+    )
+    const paneKey = runningBotId ? directPaneKey(projectId, runningBotId) : undefined
+    const pane = paneKey ? s.paneState[paneKey] : undefined
+    const runningTabExists = runningTabId && s.directTabs.some((tab) =>
+      tab.id === runningTabId && tab.botId === runningBotId && (tab.projectId ?? DEFAULT_PROJECT_ID) === projectId)
+    const nextPane = paneKey && runningTabExists && runningTabId !== pane?.activeTabId && runningTabId !== pane?.splitTabId
+      ? { activeTabId: runningTabId, splitTabId: pane?.splitTabId ?? null }
+      : undefined
+    const nextSelected = runningBotId
+      ? directConvId(projectId, runningBotId)
+      : firstGroup?.id ?? (firstBotId ? directConvId(projectId, firstBotId) : '')
     set({
       activeProjectId: projectId,
       selectedConversationId: nextSelected,
-      activeBotId: firstBotId || s.activeBotId,
+      activeBotId: runningBotId || firstBotId || s.activeBotId,
+      ...(nextPane && paneKey ? { paneState: { ...s.paneState, [paneKey]: nextPane } } : {}),
       ...(hostChanged ? { availableEngines: [], modelsByEngine: {} } : {}),
     })
     await window.desktopApi.workspace.setActiveProject(projectId)
+    if (nextPane && paneKey) await window.desktopApi.workspace.updatePaneState(paneKey, nextPane)
     void get()
       .refreshAvailableEngines()
       .then((available) => {
