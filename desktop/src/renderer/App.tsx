@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
@@ -87,6 +87,12 @@ import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from 
 import { ProjectRailList } from './components/ProjectRailList'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
 import { MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
+import {
+  BrowserPreviewPane,
+  fallbackTabTitle,
+  normalizeBrowserUrl,
+  type BrowserPreviewTab,
+} from './components/BrowserPreviewPane'
 import { SessionHistoryView } from './components/SessionHistoryView'
 import { TerminalView } from './components/TerminalView'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
@@ -199,6 +205,13 @@ export default function App() {
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
   const [showMembers, setShowMembers] = useState(true)
+  const [browserState, setBrowserState] = useState<{
+    open: boolean
+    tabs: BrowserPreviewTab[]
+    activeTabId: string
+  }>({ open: false, tabs: [], activeTabId: '' })
+  const [browserWidth, setBrowserWidth] = useState(520)
+  const [isResizingBrowser, setIsResizingBrowser] = useState(false)
   const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance'>('info')
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
   const [editingTabId, setEditingTabId] = useState<string | null>(null)
@@ -262,6 +275,125 @@ export default function App() {
     skills: [],
   })
   const [skillsLoading, setSkillsLoading] = useState(false)
+
+  const openUrlInPreview = useCallback((rawUrl: string, opts?: { external?: boolean }) => {
+    const url = normalizeBrowserUrl(rawUrl)
+    if (!url) return
+    if (opts?.external) {
+      void window.desktopApi.window.openExternal(url)
+      return
+    }
+    setShowMembers(false)
+    setBrowserState((prev) => {
+      const existing = prev.tabs.find((t) => t.url === url)
+      if (existing) {
+        return { open: true, tabs: prev.tabs, activeTabId: existing.id }
+      }
+      const blank = prev.tabs.find((t) => t.id === prev.activeTabId && !t.url) ?? prev.tabs.find((t) => !t.url)
+      if (blank) {
+        return {
+          open: true,
+          activeTabId: blank.id,
+          tabs: prev.tabs.map((t) =>
+            t.id === blank.id ? { ...t, url, title: fallbackTabTitle(url), loading: true, errorText: '' } : t,
+          ),
+        }
+      }
+      const id = crypto.randomUUID()
+      return {
+        open: true,
+        activeTabId: id,
+        tabs: [...prev.tabs, { id, url, title: fallbackTabTitle(url), loading: true }],
+      }
+    })
+  }, [])
+
+  const toggleBrowserPane = () => {
+    if (!browserState.open) setShowMembers(false)
+    setBrowserState((prev) => {
+      if (prev.open) {
+        return { ...prev, open: false }
+      }
+      if (prev.tabs.length > 0) {
+        return { ...prev, open: true }
+      }
+      const id = crypto.randomUUID()
+      return {
+        open: true,
+        activeTabId: id,
+        tabs: [{ id, url: '', title: '新标签页' }],
+      }
+    })
+  }
+
+  const handleAddBrowserTab = () => {
+    const id = crypto.randomUUID()
+    setBrowserState((prev) => ({
+      ...prev,
+      open: true,
+      activeTabId: id,
+      tabs: [...prev.tabs, { id, url: '', title: '新标签页' }],
+    }))
+  }
+
+  const handleCloseBrowserTab = (tabId: string) => {
+    setBrowserState((prev) => {
+      const nextTabs = prev.tabs.filter((t) => t.id !== tabId)
+      if (nextTabs.length === 0) {
+        return { open: false, tabs: [], activeTabId: '' }
+      }
+      if (prev.activeTabId === tabId) {
+        const closedIdx = prev.tabs.findIndex((t) => t.id === tabId)
+        const fallback = nextTabs[Math.min(closedIdx, nextTabs.length - 1)] ?? nextTabs[0]
+        return { ...prev, tabs: nextTabs, activeTabId: fallback.id }
+      }
+      return { ...prev, tabs: nextTabs }
+    })
+  }
+
+  const handleUpdateBrowserTab = useCallback((tabId: string, patch: Partial<BrowserPreviewTab>) => {
+    setBrowserState((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+    }))
+  }, [])
+
+  const handleNavigateBrowserTab = useCallback((tabId: string, url: string) => {
+    setBrowserState((prev) => ({
+      ...prev,
+      tabs: prev.tabs.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              url,
+              title: t.url === url ? t.title : fallbackTabTitle(url),
+              loading: true,
+              errorText: '',
+            }
+          : t,
+      ),
+    }))
+  }, [])
+
+  const startResizeBrowser = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = browserWidth
+    setIsResizingBrowser(true)
+
+    const onMove = (ev: MouseEvent) => {
+      const maxWidth = Math.max(420, window.innerWidth - 520)
+      const nextWidth = Math.min(maxWidth, Math.max(320, startWidth + (startX - ev.clientX)))
+      setBrowserWidth(nextWidth)
+    }
+    const onUp = () => {
+      setIsResizingBrowser(false)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
 
   const refreshBotSkills = async (botId: string) => {
     if (!botId) return
@@ -1353,7 +1485,7 @@ export default function App() {
                               </DropdownMenu.Root>
                             ))}
                         </div>
-                        <MessageBubble message={m} people={people} />
+                        <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} />
                         <MessageToolTrace
                           message={m}
                           expandedToolIds={expandedToolIds}
@@ -1462,19 +1594,18 @@ export default function App() {
                             dynamicModels={modelsByEngine[tabEngine]}
                             onEngine={(engine) => {
                               void store.upsertTab({ ...tab, engine, model: '', thinkingLevel: '' })
+                              void store.updateBot(botId, { engine, model: '', thinkingLevel: '' })
                               void store.refreshModels(engine)
                             }}
                             onModel={(model) => {
                               setSendWarning('')
-                              void store.upsertTab({ ...tab, engine: tabEngine, model }).then(() => {
-                                if (!bot.model?.trim() && getBotTabs(botId).length <= 1 && model.trim()) {
-                                  void store.updateBot(botId, { engine: tabEngine, model })
-                                }
-                              })
+                              void store.upsertTab({ ...tab, engine: tabEngine, model, thinkingLevel: tabThinkingLevel })
+                              void store.updateBot(botId, { engine: tabEngine, model, thinkingLevel: tabThinkingLevel })
                             }}
-                            onThinkingLevel={(thinkingLevel) =>
+                            onThinkingLevel={(thinkingLevel) => {
                               void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
-                            }
+                              void store.updateBot(botId, { engine: tabEngine, model: tabModel, thinkingLevel })
+                            }}
                             onRefreshModels={async (eng) => {
                               await store.refreshAvailableEngines()
                               await store.refreshModels(eng)
@@ -1488,9 +1619,10 @@ export default function App() {
                       model={tabModel}
                       thinkingLevel={tabThinkingLevel}
                       dynamicModels={modelsByEngine[tabEngine]}
-                      onChange={(thinkingLevel) =>
+                      onChange={(thinkingLevel) => {
                         void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
-                      }
+                        void store.updateBot(botId, { engine: tabEngine, model: tabModel, thinkingLevel })
+                      }}
                     />
                     {isTabStreaming && (
                       <button
@@ -1773,12 +1905,28 @@ export default function App() {
                   </span>
                 </div>
                 <div className="header-actions">
+                  <button
+                    type="button"
+                    className={browserState.open ? 'icon-btn selected-tool' : 'icon-btn'}
+                    title={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}
+                    aria-label={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}
+                    aria-pressed={browserState.open}
+                    onClick={toggleBrowserPane}
+                  >
+                    <Globe size={18} />
+                  </button>
                   {conversation.kind === 'direct' && directBotId ? (
                     <button
                       className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
                       title="Bot 详情"
                       aria-label="Bot 详情"
-                      onClick={() => setShowMembers((x) => !x)}
+                      onClick={() =>
+                        setShowMembers((x) => {
+                          const next = !x
+                          if (next) setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+                          return next
+                        })
+                      }
                     >
                       <Settings2 size={19} />
                     </button>
@@ -1788,7 +1936,13 @@ export default function App() {
                         className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
                         title="群成员与详情"
                         aria-label="群成员与详情"
-                        onClick={() => setShowMembers((x) => !x)}
+                        onClick={() =>
+                          setShowMembers((x) => {
+                            const next = !x
+                            if (next) setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+                            return next
+                          })
+                        }
                       >
                         <Users size={19} />
                       </button>
@@ -2043,7 +2197,7 @@ export default function App() {
                                     <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
                                     <span>{m.time}</span>
                                   </div>
-                                  <MessageBubble message={m} people={people} />
+                                  <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} />
                                   <MessageToolTrace
                                     message={m}
                                     expandedToolIds={expandedToolIds}
@@ -2324,6 +2478,24 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {/* Right Built-in Browser Preview Pane */}
+        {browserState.tabs.length > 0 && (
+          <BrowserPreviewPane
+            visible={browserState.open}
+            tabs={browserState.tabs}
+            activeTabId={browserState.activeTabId}
+            width={browserWidth}
+            isResizing={isResizingBrowser}
+            onStartResize={startResizeBrowser}
+            onSelectTab={(tabId) => setBrowserState((prev) => ({ ...prev, activeTabId: tabId }))}
+            onAddTab={handleAddBrowserTab}
+            onCloseTab={handleCloseBrowserTab}
+            onUpdateTab={handleUpdateBrowserTab}
+            onNavigateTab={handleNavigateBrowserTab}
+            onClosePane={() => setBrowserState((prev) => ({ ...prev, open: false }))}
+          />
+        )}
 
         {/* Right Details: Group */}
         {conversation?.kind === 'group' &&

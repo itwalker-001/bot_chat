@@ -192,6 +192,7 @@ export const IPC_CHANNELS = {
   WINDOW_CLOSE: 'window:close',
   WINDOW_GET_STATE: 'window:getState',
   WINDOW_STATE_CHANGED: 'window:stateChanged',
+  WINDOW_OPEN_EXTERNAL: 'window:openExternal',
 
   STORAGE_GET_INFO: 'storage:getInfo',
   STORAGE_PICK_DIR: 'storage:pickDir',
@@ -268,6 +269,7 @@ export interface DesktopApi {
     close(): Promise<void>
     getState(): Promise<{ maximized: boolean; platform: string }>
     onStateChange(cb: (state: { maximized: boolean }) => void): () => void
+    openExternal(url: string): Promise<void>
   }
   storage: {
     getInfo(): Promise<StorageInfo>

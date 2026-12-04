@@ -2,6 +2,7 @@ import path from 'path'
 import type { AgentEvent, ScopedAgentEvent } from '../../shared/events'
 import {
   DEFAULT_PROJECT_ID,
+  defaultTabId,
   directConvId,
   type ApprovalCard,
   type HostConfig,
@@ -58,6 +59,55 @@ function decodeExternalSessionId(stored: string | undefined, engineId: string, h
   }
   if (looksLikePath) return undefined
   return trimmed
+}
+
+const DIRECT_HANDOFF_MAX_MESSAGES = 16
+const DIRECT_HANDOFF_MAX_MSG_CHARS = 1200
+const DIRECT_HANDOFF_MAX_TOTAL_CHARS = 10_000
+
+function buildDirectAdapterHandoffPrompt(
+  priorMessages: Message[],
+  botName: string,
+  userText: string,
+): string {
+  const normalized = priorMessages
+    .map((m) => ({
+      senderLabel: m.sender === 'me' ? '用户' : botName,
+      time: m.time,
+      text: m.text.trim(),
+    }))
+    .filter((m) => m.text.length > 0)
+
+  if (!normalized.length) return userText
+
+  const recentWindow = normalized.slice(-DIRECT_HANDOFF_MAX_MESSAGES)
+  const selectedLines: string[] = []
+  let totalChars = 0
+
+  for (let i = recentWindow.length - 1; i >= 0; i--) {
+    const item = recentWindow[i]
+    const clippedText =
+      item.text.length > DIRECT_HANDOFF_MAX_MSG_CHARS
+        ? `${item.text.slice(0, DIRECT_HANDOFF_MAX_MSG_CHARS)}…（已截断）`
+        : item.text
+    const line = `- [${item.senderLabel} · ${item.time}] ${clippedText}`
+    if (selectedLines.length > 0 && totalChars + line.length > DIRECT_HANDOFF_MAX_TOTAL_CHARS) {
+      break
+    }
+    selectedLines.push(line)
+    totalChars += line.length
+  }
+
+  selectedLines.reverse()
+  const omittedCount = normalized.length - selectedLines.length
+  const headerLines = [
+    '[跨适配器上下文交接 · 仅首轮提供]',
+    '该聊天标签页刚刚切换到了当前适配器，以下是切换前本聊天的最近历史记录。请自然承接上下文继续回答用户当前消息，无需复述或解释此次交接：',
+  ]
+  if (omittedCount > 0) {
+    headerLines.push(`（更早的 ${omittedCount} 条消息已省略）`)
+  }
+  return `${headerLines.join('\n')}\n${selectedLines.join('\n')}\n\n[用户当前消息]\n${userText}`
 }
 
 function formatGroupHandoffPrompt(
@@ -130,6 +180,7 @@ export class ChatOrchestrator {
   private readonly pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
   private readonly activeRuns = new Map<string, ActiveRunTracker>()
   private readonly pendingApprovals = new Map<string, { sessionKey: string; engineId: string; requestId: string }>()
+  private readonly directHandoffInjected = new Map<string, string>()
 
   constructor(deps: {
     hostStore: HostStore
@@ -161,10 +212,11 @@ export class ChatOrchestrator {
     projectId?: string
     botId: string
     tabId: string
+    userMessageId?: string
     userText: string
     attachments?: MessageAttachment[]
   }): Promise<{ assistantMessage: Message; sessionKey: string }> {
-    const { host: storageHost, conversationId, projectId, botId, tabId, userText, attachments } = input
+    const { host: storageHost, conversationId, projectId, botId, tabId, userMessageId, userText, attachments } = input
     const snapshot = await this.hostStore.loadSnapshot(storageHost)
     const bot = snapshot.people[botId]
     if (!bot) throw new Error(`Bot not found: ${botId}`)
@@ -178,6 +230,27 @@ export class ChatOrchestrator {
     const effectiveModel = tab?.model !== undefined ? tab.model : bot.model
     const effectiveThinkingLevel = tab?.thinkingLevel !== undefined ? tab.thinkingLevel : bot.thinkingLevel
     const sessionKey = `${execHost.id}:${effectiveProjectId}:${tabId}`
+    const externalSessionId = decodeExternalSessionId(tab?.externalSessionId, engineId, execHost)
+    const engineHostScope = `${engineId}@${execHost.id}`
+
+    let effectivePromptText = userText
+    if (externalSessionId) {
+      this.directHandoffInjected.set(tabId, engineHostScope)
+    } else if (effectiveModel?.trim() && this.directHandoffInjected.get(tabId) !== engineHostScope) {
+      const defaultTid = defaultTabId(botId, effectiveProjectId)
+      const priorMessages = snapshot.messages.filter(
+        (m) =>
+          m.conversationId === conversationId &&
+          (m.tabId ?? defaultTid) === tabId &&
+          m.id !== userMessageId &&
+          !m.streaming &&
+          m.text.trim().length > 0,
+      )
+      if (priorMessages.length > 0) {
+        effectivePromptText = buildDirectAdapterHandoffPrompt(priorMessages, bot.name, userText)
+      }
+      this.directHandoffInjected.set(tabId, engineHostScope)
+    }
 
     const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
       conversationId,
@@ -231,9 +304,9 @@ export class ChatOrchestrator {
         skillsDir: promptSkillsDir,
         installedSkills,
       }),
-      promptText: userText,
+      promptText: effectivePromptText,
       attachments,
-      externalSessionId: decodeExternalSessionId(tab?.externalSessionId, engineId, execHost),
+      externalSessionId,
       sessionDir,
       skillsDir,
       toolPolicy: bot.toolPolicy,

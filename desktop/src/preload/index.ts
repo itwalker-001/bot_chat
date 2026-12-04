@@ -19,6 +19,7 @@ const desktopApi: DesktopApi = {
       ipcRenderer.on(IPC_CHANNELS.WINDOW_STATE_CHANGED, listener)
       return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_STATE_CHANGED, listener)
     },
+    openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, url),
   },
   storage: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),

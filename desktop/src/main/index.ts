@@ -65,6 +65,7 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
     },
   })
 
@@ -85,6 +86,15 @@ function createWindow(): BrowserWindow {
       void shell.openExternal(url)
     }
     return { action: 'deny' }
+  })
+
+  win.webContents.on('will-navigate', (event, url) => {
+    const currentUrl = win.webContents.getURL()
+    if (url === currentUrl) return
+    event.preventDefault()
+    if (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:')) {
+      void shell.openExternal(url)
+    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -208,6 +218,26 @@ app.whenReady().then(() => {
     maximized: mainWindow?.isMaximized() ?? false,
     platform: process.platform,
   }))
+  ipcMain.handle(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, (_ev, url: string) => {
+    if (
+      typeof url === 'string' &&
+      (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:'))
+    ) {
+      return shell.openExternal(url)
+    }
+    return undefined
+  })
+
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() === 'webview') {
+      contents.setWindowOpenHandler(({ url }) => {
+        if (url.startsWith('https://') || url.startsWith('http://')) {
+          void shell.openExternal(url)
+        }
+        return { action: 'deny' }
+      })
+    }
+  })
 
   mainWindow = createWindow()
 

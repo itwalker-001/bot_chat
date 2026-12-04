@@ -265,32 +265,67 @@ function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }
 
 const renderMarkdownPre: Components['pre'] = ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />
 
-const BOT_MARKDOWN_COMPONENTS: Components = {
-  pre: renderMarkdownPre,
-}
-
-export function MessageBubble({ message, people }: { message: Message; people: Record<string, Person> }) {
+export function MessageBubble({
+  message,
+  people,
+  onOpenUrl,
+}: {
+  message: Message
+  people: Record<string, Person>
+  onOpenUrl?: (url: string, opts?: { external?: boolean }) => void
+}) {
   const isMine = message.sender === 'me'
-  const mineComponents = useMemo<Components>(
-    () =>
-      isMine
-        ? {
-            pre: renderMarkdownPre,
-            p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
-            li: ({ node: _node, children, ...props }) => <li {...props}>{highlightMentionsInNode(children, people)}</li>,
-            blockquote: ({ node: _node, children, ...props }) => (
-              <blockquote {...props}>{highlightMentionsInNode(children, people)}</blockquote>
-            ),
-            h1: ({ node: _node, children, ...props }) => <h1 {...props}>{highlightMentionsInNode(children, people)}</h1>,
-            h2: ({ node: _node, children, ...props }) => <h2 {...props}>{highlightMentionsInNode(children, people)}</h2>,
-            h3: ({ node: _node, children, ...props }) => <h3 {...props}>{highlightMentionsInNode(children, people)}</h3>,
-            h4: ({ node: _node, children, ...props }) => <h4 {...props}>{highlightMentionsInNode(children, people)}</h4>,
-            td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
-            th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
+  const markdownComponents = useMemo<Components>(() => {
+    const renderLink: Components['a'] = ({ node: _node, href, children, onClick, ...props }) => (
+      <a
+        {...props}
+        href={href}
+        title={
+          href && /^https?:\/\//i.test(href)
+            ? `${href}\n点击在内置浏览器预览 · Ctrl/Cmd+点击在系统浏览器打开`
+            : href
+        }
+        onClick={(e) => {
+          onClick?.(e)
+          if (!href || href.startsWith('#')) return
+          e.preventDefault()
+          if (/^https?:\/\//i.test(href)) {
+            const external = e.metaKey || e.ctrlKey
+            if (onOpenUrl) {
+              onOpenUrl(href, { external })
+            } else {
+              void window.desktopApi.window.openExternal(href)
+            }
+          } else if (/^mailto:/i.test(href)) {
+            void window.desktopApi.window.openExternal(href)
           }
-        : BOT_MARKDOWN_COMPONENTS,
-    [isMine, people],
-  )
+        }}
+      >
+        {children}
+      </a>
+    )
+    if (!isMine) {
+      return {
+        pre: renderMarkdownPre,
+        a: renderLink,
+      }
+    }
+    return {
+      pre: renderMarkdownPre,
+      a: renderLink,
+      p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
+      li: ({ node: _node, children, ...props }) => <li {...props}>{highlightMentionsInNode(children, people)}</li>,
+      blockquote: ({ node: _node, children, ...props }) => (
+        <blockquote {...props}>{highlightMentionsInNode(children, people)}</blockquote>
+      ),
+      h1: ({ node: _node, children, ...props }) => <h1 {...props}>{highlightMentionsInNode(children, people)}</h1>,
+      h2: ({ node: _node, children, ...props }) => <h2 {...props}>{highlightMentionsInNode(children, people)}</h2>,
+      h3: ({ node: _node, children, ...props }) => <h3 {...props}>{highlightMentionsInNode(children, people)}</h3>,
+      h4: ({ node: _node, children, ...props }) => <h4 {...props}>{highlightMentionsInNode(children, people)}</h4>,
+      td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
+      th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
+    }
+  }, [isMine, people, onOpenUrl])
 
   if (isMine) {
     const hasText = Boolean(message.text.trim())
@@ -299,7 +334,7 @@ export function MessageBubble({ message, people }: { message: Message; people: R
         <div className="bubble bubble-md">
           <MessageAttachmentsView attachments={message.attachments} />
           {hasText ? (
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml components={mineComponents}>
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml components={markdownComponents}>
               {message.text}
             </ReactMarkdown>
           ) : null}
@@ -323,7 +358,7 @@ export function MessageBubble({ message, people }: { message: Message; people: R
         className={`bubble bubble-md ${isThinkingOnly ? 'is-thinking-only' : ''} ${isStreamingWithText ? 'is-streaming-active' : ''}`}
       >
         {hasText ? (
-          <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={BOT_MARKDOWN_COMPONENTS}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>
             {message.text}
           </ReactMarkdown>
         ) : null}

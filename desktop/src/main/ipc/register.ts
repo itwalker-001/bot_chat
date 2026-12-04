@@ -298,6 +298,7 @@ export function registerIpcHandlers(services: MainServices): void {
         projectId: input.projectId,
         botId,
         tabId: input.tabId,
+        userMessageId: userMessage.id,
         userText: input.text,
         attachments: input.attachments,
       })
