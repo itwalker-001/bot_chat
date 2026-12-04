@@ -24,7 +24,7 @@ mod._compile(ts.transpileModule(readFileSync(sourcePath, 'utf8'), {
 }).outputText, sourcePath)
 const { ChatOrchestrator } = mod.exports
 
-async function finishMemoryReply({ allowedScope = 'project', failWrite = false } = {}) {
+async function finishMemoryReply({ allowedScope = 'project', failWrite = false, botId = 'ga-1', reply = '<bot_chat_wiki_page scope="project" file="MEMORY.md"># Updated index</bot_chat_wiki_page>' } = {}) {
   const events = []
   const saved = []
   const messages = []
@@ -33,12 +33,17 @@ async function finishMemoryReply({ allowedScope = 'project', failWrite = false }
   const host = { id: 'local', kind: 'local' }
   const orchestrator = new ChatOrchestrator({
     hostStore: { updateAssistantMessage: async (_host, _id, message) => { messages.push(message) } },
-    fileStore: { writeMemoryPage: (...args) => {
-      if (failWrite) throw new Error('disk full')
-      saved.push(args)
-    } },
+    fileStore: {
+      writeMemoryPage: (...args) => {
+        if (failWrite) throw new Error('disk full')
+        saved.push(args)
+      },
+      writeLegacyMemory: (...args) => { saved.push(args) },
+      readProjectMemory: () => '',
+      readDoc: () => '',
+    },
     registry: { require: () => ({ sendMessage: async (_input, emit) => {
-      emit({ type: 'text_delta', runId: 'run', delta: '<bot_chat_wiki_page scope="project" file="MEMORY.md"># Updated index</bot_chat_wiki_page>' })
+      emit({ type: 'text_delta', runId: 'run', delta: reply })
       emit({ type: 'turn_end', runId: 'run' })
     } }) },
     emitScoped: (event) => {
@@ -49,7 +54,7 @@ async function finishMemoryReply({ allowedScope = 'project', failWrite = false }
   })
   orchestrator.launchTurn({
     storageHost: host, execHost: host, projectId: 'project-1', conversationId: 'direct',
-    botId: 'ga-1', assistantWriteScope: allowedScope, engineId: 'pi', model: 'test',
+    botId, assistantWriteScope: allowedScope, engineId: 'pi', model: 'test',
     cwd: '/tmp', promptText: 'update', sessionKey: 'session', assistantMessage: { id: 'message' },
   })
   await completed
@@ -70,6 +75,25 @@ test('scope rejection is delivered without a success claim or write', async () =
   assert.match(result.finalText, /本轮不允许写入该记忆范围/)
   assert.doesNotMatch(result.finalText, /✅/)
   assert.equal(result.finalText, result.storedText)
+})
+
+test('no user marker means even a normal Bot cannot save a model-declared project update', async () => {
+  const result = await finishMemoryReply({ allowedScope: null, botId: 'dev-1' })
+  assert.equal(result.saved.length, 0)
+  assert.match(result.finalText, /本轮不允许写入该记忆范围/)
+  assert.doesNotMatch(result.finalText, /✅/)
+})
+
+test('legacy memory tags are also rejected without an explicit target marker', async () => {
+  for (const [reply, scope] of [
+    ['<bot_chat_project_memory># Project</bot_chat_project_memory>', 'project'],
+    ['<bot_chat_memory># Bot</bot_chat_memory>', 'bot'],
+  ]) {
+    const result = await finishMemoryReply({ allowedScope: null, botId: 'dev-1', reply })
+    assert.equal(result.saved.length, 0, `${scope} memory was not authorized`)
+    assert.match(result.finalText, /本轮不允许写入/)
+    assert.doesNotMatch(result.finalText, /✅/)
+  }
 })
 
 test('disk write failures are delivered as failures', async () => {

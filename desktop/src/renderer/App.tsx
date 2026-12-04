@@ -1242,6 +1242,17 @@ export default function App() {
     groupInputRef.current?.focus()
   }
 
+  function insertGroupMemoryMention(name: string) {
+    if (!conversation) return
+    setDrafts((drafts) => ({
+      ...drafts,
+      [conversation.id]: (drafts[conversation.id] ?? '').replace(/@[^@\s]*$/u, `@${name} `),
+    }))
+    setMentionOpen(false)
+    setMentionIndex(0)
+    groupInputRef.current?.focus()
+  }
+
   async function startDirect(botId: string) {
     setDirectOpen(false)
     const tabId = await openNewTab(botId, 'chat', 'primary')
@@ -1350,12 +1361,14 @@ export default function App() {
       (m) => m.conversationId === convId && (m.tabId ?? defaultTabId(botId, effectiveProjectId)) === tab.id,
     )
     const tabDraft = drafts[tab.id] ?? ''
-    const projectMemoryMentionQuery = tabDraft.match(/(?:^|[\s，,])@([^\s@]*)$/u)?.[1]
-    const showProjectMemoryMention = bot.id.startsWith('ga-') && activeProject?.kind === 'project' &&
-      activeProject.id === bot.ownerProjectId && directMentionTabId === tab.id &&
-      projectMemoryMentionQuery !== undefined && '项目记忆'.includes(projectMemoryMentionQuery)
-    const insertProjectMemoryMention = () => {
-      const next = tabDraft.replace(/@[^@\s]*$/u, '@项目记忆 ')
+    const memoryMentionQuery = tabDraft.match(/(?:^|[\s，,])@([^\s@]*)$/u)?.[1]
+    const memoryOptions = [
+      { name: '个人记忆', detail: bot.name },
+      ...(activeProject?.kind === 'project' && (!bot.id.startsWith('ga-') || activeProject.id === bot.ownerProjectId)
+        ? [{ name: '项目记忆', detail: activeProject.name }] : []),
+    ].filter((option) => directMentionTabId === tab.id && memoryMentionQuery !== undefined && option.name.includes(memoryMentionQuery))
+    const insertMemoryMention = (name: string) => {
+      const next = tabDraft.replace(/@[^@\s]*$/u, `@${name} `)
       setDrafts((ds) => ({ ...ds, [tab.id]: next }))
       setDirectMentionTabId(null)
       requestAnimationFrame(() => {
@@ -1611,9 +1624,9 @@ export default function App() {
                   onBlur={() => setDirectMentionTabId(null)}
                   onPaste={(e) => handleComposerPaste(tab.id, e)}
                   onKeyDown={(e) => {
-                    if (showProjectMemoryMention && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
+                    if (memoryOptions.length > 0 && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
                       e.preventDefault()
-                      insertProjectMemoryMention()
+                      insertMemoryMention(memoryOptions[0].name)
                       return
                     }
                     if (e.key === 'Escape') {
@@ -1627,15 +1640,18 @@ export default function App() {
                   }}
                   placeholder={`在「${tab.title}」发送消息给${bot.name}...（支持粘贴截图或拖入文件）`}
                 />
-                {showProjectMemoryMention && (
+                {memoryOptions.length > 0 && (
                   <div className="mention-menu" role="listbox" aria-label="记忆目标">
                     <div className="mention-title">记忆目标</div>
-                    <button type="button" role="option" aria-selected="true" className="mention-active"
-                      onMouseDown={(e) => e.preventDefault()} onClick={insertProjectMemoryMention}>
-                      <BookOpen size={15} />
-                      <span>项目记忆</span>
-                      <span className="mention-role">{activeProject.name}</span>
-                    </button>
+                    {memoryOptions.map((option, index) => (
+                      <button key={option.name} type="button" role="option" aria-selected={index === 0}
+                        className={index === 0 ? 'mention-active' : ''}
+                        onMouseDown={(e) => e.preventDefault()} onClick={() => insertMemoryMention(option.name)}>
+                        <BookOpen size={15} />
+                        <span>{option.name}</span>
+                        <span className="mention-role">{option.detail}</span>
+                      </button>
+                    ))}
                   </div>
                 )}
                 <div className="composer-bottom">
@@ -2251,6 +2267,11 @@ export default function App() {
                     const mentionCandidates = conversation.members.filter(
                       (id) => id !== 'me' && people[id]?.name.includes(mentionQuery),
                     )
+                    const groupMemoryOptions = [
+                      { name: '个人记忆', detail: '写入被 @ Bot 的个人记忆' },
+                      ...(activeProject?.kind === 'project'
+                        ? [{ name: '项目记忆', detail: activeProject.name }] : []),
+                    ].filter((option) => option.name.includes(mentionQuery))
                     const currentPinned = pinnedArtifacts[conversation.id] ?? []
                     const activeGroupStreams = Object.entries(activeStreams).filter(
                       ([, info]) => info.conversationId === conversation.id && !info.tabId,
@@ -2462,20 +2483,23 @@ export default function App() {
                                 setMentionIndex(0)
                               }}
                               onKeyDown={(e) => {
-                                if (mentionOpen && mentionCandidates.length > 0) {
+                                const optionCount = mentionCandidates.length + groupMemoryOptions.length
+                                if (mentionOpen && optionCount > 0) {
                                   if (e.key === 'ArrowDown') {
                                     e.preventDefault()
-                                    setMentionIndex((i) => (i + 1) % mentionCandidates.length)
+                                    setMentionIndex((i) => (i + 1) % optionCount)
                                     return
                                   }
                                   if (e.key === 'ArrowUp') {
                                     e.preventDefault()
-                                    setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length)
+                                    setMentionIndex((i) => (i - 1 + optionCount) % optionCount)
                                     return
                                   }
                                   if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                     e.preventDefault()
-                                    appendMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)])
+                                    const selected = Math.min(mentionIndex, optionCount - 1)
+                                    if (selected < mentionCandidates.length) appendMention(mentionCandidates[selected])
+                                    else insertGroupMemoryMention(groupMemoryOptions[selected - mentionCandidates.length].name)
                                     return
                                   }
                                 }
@@ -2488,19 +2512,29 @@ export default function App() {
                               }}
                               placeholder="发送消息到群聊，输入 @ 提及 bot..."
                             />
-                            {mentionOpen && mentionCandidates.length > 0 && (
+                            {mentionOpen && (mentionCandidates.length > 0 || groupMemoryOptions.length > 0) && (
                               <div className="mention-menu">
-                                <div className="mention-title">提及成员</div>
+                                <div className="mention-title">提及成员 / 记忆目标</div>
                                 {mentionCandidates.map((id, idx) => (
                                   <button
                                     key={id}
-                                    className={idx === Math.min(mentionIndex, mentionCandidates.length - 1) ? 'mention-active' : ''}
+                                    className={idx === Math.min(mentionIndex, mentionCandidates.length + groupMemoryOptions.length - 1) ? 'mention-active' : ''}
                                     onMouseEnter={() => setMentionIndex(idx)}
                                     onClick={() => appendMention(id)}
                                   >
                                     <Avatar id={id} size="small" />
                                     <span>{people[id].name}</span>
                                     <span className="mention-role">{people[id]?.role}</span>
+                                  </button>
+                                ))}
+                                {groupMemoryOptions.map((option, idx) => (
+                                  <button key={option.name} type="button"
+                                    className={mentionIndex === mentionCandidates.length + idx ? 'mention-active' : ''}
+                                    onMouseEnter={() => setMentionIndex(mentionCandidates.length + idx)}
+                                    onClick={() => insertGroupMemoryMention(option.name)}>
+                                    <BookOpen size={15} />
+                                    <span>{option.name}</span>
+                                    <span className="mention-role">{option.detail}</span>
                                   </button>
                                 ))}
                               </div>

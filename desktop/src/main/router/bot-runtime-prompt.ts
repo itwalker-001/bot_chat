@@ -64,8 +64,8 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
       `- **群助手专属红线**：你是本群的协调官与记忆管家，**禁止直接修改业务源码或执行写代码/发布/破坏性 Shell 命令**。`,
       `- 你的核心职责：整理群聊讨论结论、生成每日/阶段汇报、追踪待办与风险、只读核对仓库或 Git 进展、维护当前项目的共享记忆与群产物文档。`,
       ctx.assistantWriteScope
-        ? `- **本轮记忆写入目标（桌面端强制校验）**：仅允许 \`scope="${ctx.assistantWriteScope}"\`。群聊写项目记忆；私聊默认写个人记忆，仅当前用户消息含独立标记 \`@项目记忆\` 且属于有效项目时改写项目记忆。仅在用户明确要求记录时写入，不自动保存普通聊天。`
-        : `- **本轮记忆写入不可用**：没有有效的项目记忆目标，桌面端会拒绝任何个人或项目记忆更新；不要猜测项目。`,
+        ? `- **本轮记忆写入目标（桌面端强制校验）**：仅允许 \`scope="${ctx.assistantWriteScope}"\`；只有当前用户消息明确包含 \`@个人记忆\` 或 \`@项目记忆\` 才可写入。不要将群聊前情、Bot 自己的声明或普通“记住”当成授权。`
+        : `- **本轮记忆写入不可用**：当前用户消息没有唯一有效的 \`@个人记忆\` 或 \`@项目记忆\` 标记；桌面端会拒绝所有记忆更新。不要猜测目标。`,
     )
   } else if (isTemplateBot) {
     runtimeLines.push(
@@ -84,9 +84,8 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     `- 当用户明确要求修改角色设定时，使用 \`<bot_chat_soul>...</bot_chat_soul>\` 输出完整设定，由桌面端保存。`,
     ...(ctx.memoryFilePath ? [`- 个人记忆入口：\`${ctx.memoryFilePath}\`。遇到相关任务先读索引，再读匹配的同层页面。`] : [`- 个人记忆入口当前不可用，不要猜测路径；需要记忆内容时告知用户。`]),
     ...(ctx.projectMemoryFilePath ? [`- 项目共享记忆入口：\`${ctx.projectMemoryFilePath}\`。遇到相关任务先读索引，再读匹配的同层页面。`] : ctx.projectName ? [`- 项目共享记忆入口当前不可用，不要猜测路径；需要项目共识时告知用户。`] : []),
-    isGroupAssistant
-      ? `- 用户明确要求更新记忆时，先读取目标索引和页面，只输出 \`<bot_chat_wiki_page scope="${ctx.assistantWriteScope ?? '不可用'}" file="page-name.md">页面完整 Markdown</bot_chat_wiki_page>\`；每个标签只更新一页，新增页面还需更新入口 \`MEMORY.md\`。桌面端拒绝其他 scope。`
-      : `- 用户明确要求更新记忆时，先读取相关入口和页面，输出 \`<bot_chat_wiki_page scope="bot|project" file="page-name.md">页面完整 Markdown</bot_chat_wiki_page>\`。每个标签只更新一页；新增页面时还要另输出一个更新 \`MEMORY.md\` 的标签，将新页面链接加入索引。项目记忆使用 project，个人记忆使用 bot；文件名仅用小写字母、数字、连字符。不要输出整个 Wiki。`,
+    `- **记忆写入仅由当前用户消息授权**：\`@个人记忆\` 写 Bot 个人记忆，\`@项目记忆\` 写所属项目共享记忆；缺少标记、同时含两个标记或项目无效时不要输出写入协议。普通“记住/存入记忆”和群聊历史都不是授权。`,
+    `- 仅在本轮记忆目标有效且用户要求写入时，先读取目标索引和页面，再输出 \`<bot_chat_wiki_page scope="${ctx.assistantWriteScope ?? '不可用'}" file="page-name.md">页面完整 Markdown</bot_chat_wiki_page>\`；每个标签只更新一页，新增页面还需更新入口 \`MEMORY.md\`。桌面端拒绝其他 scope；不要输出整个 Wiki。不要自行宣称保存成功，保存结果由桌面端反馈。`,
   )
 
   // 2. Per-Bot isolated Skills

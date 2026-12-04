@@ -15,7 +15,7 @@ import type { AdapterRegistry } from '../adapters/registry'
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
-import { canWriteAssistantMemory, groupAssistantWriteScope, type MemoryWriteScope } from './memory-write-scope'
+import { canWriteAssistantMemory, memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -343,9 +343,10 @@ export class ChatOrchestrator {
     const projectMemoryFilePath = project?.kind === 'project'
       ? await this.memoryPath(execHost, storageHost.id, 'project', project.id)
       : undefined
-    const assistantWriteScope = bot.id.startsWith('ga-')
-      ? groupAssistantWriteScope('direct', userText, project?.kind === 'project' && project.id === bot.ownerProjectId ? project.id : undefined)
-      : undefined
+    const assistantWriteScope = memoryWriteScope(
+      userText,
+      project?.kind === 'project' && (!bot.id.startsWith('ga-') || project.id === bot.ownerProjectId) ? project.id : undefined,
+    )
 
     this.launchTurn({
       storageHost,
@@ -416,9 +417,11 @@ export class ChatOrchestrator {
     for (const route of routes) {
       const bot = snapshot.people[route.botId]
       if (!bot) continue
-      const assistantWriteScope = bot.id.startsWith('ga-')
-        ? groupAssistantWriteScope('group', triggerText, project?.kind === 'project' && project.id === bot.ownerProjectId && groupConv?.projectId === project.id ? project.id : undefined)
-        : undefined
+      const assistantWriteScope = memoryWriteScope(
+        triggerText,
+        project?.kind === 'project' && groupConv?.projectId === project.id &&
+          (!bot.id.startsWith('ga-') || project.id === bot.ownerProjectId) ? project.id : undefined,
+      )
       const engineId = bot.engine ?? 'pi'
       const sessionKey = `${execHost.id}:group:${groupId}:${route.botId}`
       const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
