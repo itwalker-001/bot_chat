@@ -10,6 +10,7 @@ import type {
   SendMessageInput,
   UpdateProjectPatch,
   UpsertHostInput,
+  PiRelayDraft,
 } from '../../shared/ipc'
 import type { BotPaneState, DirectTab, EngineId, GroupDraft, HostConfig, Person, ProxyConfig } from '../../shared/types'
 import { applyProxyConfig } from '../runtime/proxy'
@@ -23,6 +24,8 @@ import type { BootstrapStorage } from '../storage/bootstrap'
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import type { HostsRegistry } from '../storage/hosts-registry'
+import { lookupModelFromModelsDev } from '../storage/models-dev'
+import { PiRelayService } from '../storage/pi-relay'
 
 export interface MainServices {
   bootstrap: BootstrapStorage
@@ -50,6 +53,16 @@ export function registerIpcHandlers(services: MainServices): void {
     orchestrator,
     getMainWindow,
   } = services
+
+  const piRelay = new PiRelayService(() => bootstrap.getDataDir(), sshPool)
+  const relayHost = (hostId: string) => {
+    const host = hostsRegistry.getHost(hostId)
+    if (!host) throw new Error('主机不存在')
+    return host
+  }
+  ipcMain.handle(IPC_CHANNELS.PI_RELAY_GET, (_ev, hostId: string) => piRelay.get(relayHost(hostId)))
+  ipcMain.handle(IPC_CHANNELS.PI_RELAY_APPLY, (_ev, hostId: string, draft: PiRelayDraft, confirmed: boolean) => piRelay.apply(relayHost(hostId), draft, confirmed))
+  ipcMain.handle(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, (_ev, modelId: string) => lookupModelFromModelsDev(modelId))
 
   const broadcast = (channel: string, payload: unknown) => {
     const win = getMainWindow()
@@ -318,10 +331,48 @@ export function registerIpcHandlers(services: MainServices): void {
         triggerText: input.text,
         routes: userMessage.routes,
         attachments: input.attachments,
+        sourceMessageId: userMessage.id,
       })
       return { userMessage, assistantMessages, sessionKeys }
     }
     return { userMessage, assistantMessages: [], sessionKeys: {} }
+  })
+
+  const pendingGroupRetries = new Set<string>()
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_RETRY_GROUP_BOT, async (_ev, input: { userMessageId: string; botId: string }) => {
+    const host = hostsRegistry.getActiveHost()
+    const snapshot = await hostStore.loadSnapshot(host)
+    const original = snapshot.messages.find((m) => m.id === input.userMessageId && m.sender === 'me')
+    const group = snapshot.conversations.find((c) => c.id === original?.conversationId && c.kind === 'group')
+    const route = original?.routes?.find((r) => r.botId === input.botId)
+    if (!original || !group || !route || !snapshot.people[input.botId] || !group.members.includes(input.botId)) {
+      throw new Error('原群消息或目标 Bot 已失效，无法重试')
+    }
+    if (!route.model || route.model === '默认模型' || !adapterRegistry.get(route.engine)) {
+      throw new Error('原路由的模型配置不可用，请重新选择模型后发送新消息')
+    }
+    const replies = snapshot.messages.filter((m) => m.sourceMessageId === original.id && m.sender === input.botId)
+    const latestReply = replies.at(-1)
+    if (!latestReply?.failed) {
+      throw new Error('此 Bot 的最新回复未失败，无需重试')
+    }
+    if (orchestrator.isGroupRouteActive(host.id, group.id, input.botId)) {
+      throw new Error('此 Bot 正在回复该群消息，请等待完成后再试')
+    }
+    const retryKey = `${host.id}:${group.id}:${input.botId}`
+    if (pendingGroupRetries.has(retryKey)) throw new Error('此 Bot 的重试正在启动，请稍后再试')
+    pendingGroupRetries.add(retryKey)
+    try {
+      const { assistantMessages, sessionKeys } = await orchestrator.runGroupRoutes({
+        host, groupId: group.id, groupName: group.name, triggerText: original.text,
+        routes: [route], attachments: original.attachments, sourceMessageId: original.id, retry: true,
+      })
+      const assistantMessage = assistantMessages[0]
+      if (!assistantMessage) throw new Error('目标 Bot 不可用')
+      return { assistantMessage, sessionKey: sessionKeys[input.botId] }
+    } finally {
+      pendingGroupRetries.delete(retryKey)
+    }
   })
 
   ipcMain.handle(

@@ -99,6 +99,7 @@ interface WorkspaceState {
   cancelQueuedMessage(id: string): void
   retryQueuedMessage(id: string): void
   sendMessage(input: SendInput): Promise<Message>
+  retryGroupBot(userMessageId: string, botId: string): Promise<void>
   pickAttachments(): Promise<MessageAttachment[]>
   saveAttachment(input: SaveAttachmentInput): Promise<MessageAttachment>
   abortStream(sessionKey: string): Promise<void>
@@ -136,7 +137,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   sendQueue: [],
 
   async refreshAvailableEngines() {
-    const candidates: EngineId[] = ['pi', 'agy', 'gemini']
+    const candidates: EngineId[] = ['pi', 'gemini']
     const checks = await Promise.all(
       candidates.map(async (eng) => {
         try {
@@ -348,6 +349,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 return {
                   ...m,
                   streaming: false,
+                  failed: event.failed ?? event.aborted ?? false,
                   text: cleaned || '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
                 }
               })
@@ -368,7 +370,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().applySnapshot(res.snapshot)
     get().drainSendQueue()
     void get().refreshModels('pi')
-    void get().refreshModels('agy')
   },
 
   async upsertHost(input) {
@@ -415,7 +416,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const saved = await window.desktopApi.proxy.set(config)
     set({ proxy: saved })
     const available = get().availableEngines
-    for (const eng of available.length ? available : (['pi', 'agy', 'gemini'] as EngineId[])) {
+    for (const eng of available.length ? available : (['pi', 'gemini'] as EngineId[])) {
       void get().refreshModels(eng)
     }
     return saved
@@ -928,6 +929,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       for (const event of events) handleAgentEvent(event)
     }
     return res.userMessage
+  },
+
+  async retryGroupBot(userMessageId, botId) {
+    const hostId = get().activeHostId
+    const { assistantMessage, sessionKey } = await window.desktopApi.workspace.retryGroupBot({ userMessageId, botId })
+    if (get().activeHostId !== hostId) return
+    set((s) => ({
+      messages: [...s.messages, { ...assistantMessage, streaming: true }],
+      activeStreams: { ...s.activeStreams, [sessionKey]: {
+        messageId: assistantMessage.id, conversationId: assistantMessage.conversationId, botId,
+      } },
+    }))
+    const events = earlyAgentEvents.get(assistantMessage.id) ?? []
+    earlyAgentEvents.delete(assistantMessage.id)
+    for (const event of events) handleAgentEvent(event)
   },
 
   async pickAttachments() {

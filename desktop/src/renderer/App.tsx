@@ -33,6 +33,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
   Send,
   Server,
@@ -69,6 +70,7 @@ import {
   type HostConfig,
   type Message,
   type MessageAttachment,
+  type Person,
   type RoutePreview,
 } from '@shared/types'
 import {
@@ -97,6 +99,7 @@ import {
 import { formatPickedWebElement, type PickedWebElement } from './components/browser-element-picker'
 import { SessionHistoryView } from './components/SessionHistoryView'
 import { TerminalView } from './components/TerminalView'
+import { PiRelaySettings } from './components/PiRelaySettings'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
 const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
@@ -222,11 +225,15 @@ export default function App() {
   const [expandedArtifactIds, setExpandedArtifactIds] = useState<Record<string, boolean>>({})
   const [pinnedArtifacts, setPinnedArtifacts] = useState<Record<string, ArtifactRef[]>>({})
   const [sendWarning, setSendWarning] = useState('')
+  const [retryingGroupBots, setRetryingGroupBots] = useState<Record<string, boolean>>({})
+  const [retryError, setRetryError] = useState('')
   const [syncedMsgIds, setSyncedMsgIds] = useState<Record<string, boolean>>({})
 
   // Dialog states
   const [profileOpen, setProfileOpen] = useState(false)
-  const [profileTab, setProfileTab] = useState<'identity' | 'storage' | 'proxy' | 'hosts'>('identity')
+  const [hostsOpen, setHostsOpen] = useState(false)
+  const [relayOpen, setRelayOpen] = useState(false)
+  const [profileTab, setProfileTab] = useState<'identity' | 'storage' | 'proxy'>('identity')
   const [proxyEnabled, setProxyEnabled] = useState(false)
   const [proxyUrlDraft, setProxyUrlDraft] = useState('')
   const [proxyNoProxyDraft, setProxyNoProxyDraft] = useState('localhost,127.0.0.1,::1')
@@ -586,6 +593,10 @@ export default function App() {
     ? currentBotTabs.find((t) => t.id === currentPane.splitTabId && t.id !== primaryTab?.id)
     : undefined
   const isSplit = Boolean(secondaryTab)
+
+  const resolveGroupModel = (bot: Person) => ({
+    engine: bot.engine ?? 'pi', model: bot.model ?? '', thinkingLevel: bot.thinkingLevel ?? '',
+  })
 
   const handlePickBrowserElement = useCallback((element: PickedWebElement) => {
     if (!conversation) return
@@ -1201,11 +1212,13 @@ export default function App() {
       }
     } else if (conversation.kind === 'group') {
       const mentionedNames = new Set(Array.from(draft.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
-      const missingModelBots = conversation.members
-        .filter((id) => id !== 'me' && people[id] && mentionedNames.has(people[id].name) && !people[id].model?.trim())
-        .map((id) => people[id].name)
-      if (missingModelBots.length > 0) {
-        setSendWarning(`被 @ 的 Bot 尚未选择模型：${missingModelBots.join('、')}，请先进入对应 Bot 选择模型后再发送。`)
+      const targets = conversation.members
+        .filter((id) => id !== 'me' && people[id] && mentionedNames.has(people[id].name))
+        .map((id) => ({ bot: people[id], config: resolveGroupModel(people[id]) }))
+      const invalid = targets.filter(({ config }) => !config.model?.trim() || !availableEngines.includes(config.engine) ||
+        (config.engine === 'pi' && Boolean(modelsByEngine.pi?.length) && !modelsByEngine.pi.some((model) => model.id === config.model)))
+      if (invalid.length) {
+        setSendWarning(`请先检查被 @ Bot 的模型配置：${invalid.map(({ bot }) => bot.name).join('、')}。可在输入框右下角直接调整。`)
         return
       }
     }
@@ -1236,17 +1249,6 @@ export default function App() {
     setDrafts((ds) => ({
       ...ds,
       [conversation.id]: (ds[conversation.id] ?? '').replace(/@[^@\s]*$/, '') + `@${people[id].name} `,
-    }))
-    setMentionOpen(false)
-    setMentionIndex(0)
-    groupInputRef.current?.focus()
-  }
-
-  function insertGroupMemoryMention(name: string) {
-    if (!conversation) return
-    setDrafts((drafts) => ({
-      ...drafts,
-      [conversation.id]: (drafts[conversation.id] ?? '').replace(/@[^@\s]*$/u, `@${name} `),
     }))
     setMentionOpen(false)
     setMentionIndex(0)
@@ -1351,6 +1353,20 @@ export default function App() {
         return next
       })
     }, 2500)
+  }
+
+  async function retryGroupBot(userMessageId: string, botId: string) {
+    const key = `${userMessageId}:${botId}`
+    if (retryingGroupBots[key]) return
+    setRetryError('')
+    setRetryingGroupBots((state) => ({ ...state, [key]: true }))
+    try {
+      await store.retryGroupBot(userMessageId, botId)
+    } catch (err) {
+      setRetryError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRetryingGroupBots((state) => ({ ...state, [key]: false }))
+    }
   }
 
   function renderDirectPane(botId: string, tab: DirectTab, pane: 'primary' | 'secondary') {
@@ -1791,6 +1807,24 @@ export default function App() {
             onCreateProject={() => setCreateProjectOpen(true)}
           />
           <div className="rail-spacer" />
+          <button
+            type="button"
+            className="rail-button"
+            title="远程主机"
+            aria-label="远程主机"
+            onClick={() => setHostsOpen(true)}
+          >
+            <Server size={19} />
+          </button>
+          <button
+            type="button"
+            className="rail-button"
+            title="适配器设置"
+            aria-label="适配器设置"
+            onClick={() => setRelayOpen(true)}
+          >
+            <Plug size={19} />
+          </button>
           <button
             className="rail-button"
             title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
@@ -2267,11 +2301,6 @@ export default function App() {
                     const mentionCandidates = conversation.members.filter(
                       (id) => id !== 'me' && people[id]?.name.includes(mentionQuery),
                     )
-                    const groupMemoryOptions = [
-                      { name: '个人记忆', detail: '写入被 @ Bot 的个人记忆' },
-                      ...(activeProject?.kind === 'project'
-                        ? [{ name: '项目记忆', detail: activeProject.name }] : []),
-                    ].filter((option) => option.name.includes(mentionQuery))
                     const currentPinned = pinnedArtifacts[conversation.id] ?? []
                     const activeGroupStreams = Object.entries(activeStreams).filter(
                       ([, info]) => info.conversationId === conversation.id && !info.tabId,
@@ -2304,6 +2333,18 @@ export default function App() {
                                     <span>{m.time}</span>
                                   </div>
                                   <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} />
+                                  {m.sender !== 'me' && !m.streaming && m.failed && m.sourceMessageId && (() => {
+                                    const source = visible.find((item) => item.id === m.sourceMessageId)
+                                    if (!source?.routes?.some((route) => route.botId === m.sender)) return null
+                                    const latestReply = [...visible].reverse().find((item) => item.sourceMessageId === source.id && item.sender === m.sender)
+                                    if (latestReply?.id !== m.id) return null
+                                    const key = `${source.id}:${m.sender}`
+                                    const busy = Object.values(activeStreams).some((stream) => stream.conversationId === conversation.id && stream.botId === m.sender)
+                                    return <button type="button" className="group-retry-btn" disabled={busy || retryingGroupBots[key]}
+                                      onClick={() => void retryGroupBot(source.id, m.sender)}>
+                                      <RotateCw size={12} /> {busy || retryingGroupBots[key] ? '处理中' : '重试此 Bot'}
+                                    </button>
+                                  })()}
                                   <MessageToolTrace
                                     message={m}
                                     expandedToolIds={expandedToolIds}
@@ -2483,23 +2524,20 @@ export default function App() {
                                 setMentionIndex(0)
                               }}
                               onKeyDown={(e) => {
-                                const optionCount = mentionCandidates.length + groupMemoryOptions.length
-                                if (mentionOpen && optionCount > 0) {
+                                if (mentionOpen && mentionCandidates.length > 0) {
                                   if (e.key === 'ArrowDown') {
                                     e.preventDefault()
-                                    setMentionIndex((i) => (i + 1) % optionCount)
+                                    setMentionIndex((i) => (i + 1) % mentionCandidates.length)
                                     return
                                   }
                                   if (e.key === 'ArrowUp') {
                                     e.preventDefault()
-                                    setMentionIndex((i) => (i - 1 + optionCount) % optionCount)
+                                    setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length)
                                     return
                                   }
                                   if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                     e.preventDefault()
-                                    const selected = Math.min(mentionIndex, optionCount - 1)
-                                    if (selected < mentionCandidates.length) appendMention(mentionCandidates[selected])
-                                    else insertGroupMemoryMention(groupMemoryOptions[selected - mentionCandidates.length].name)
+                                    appendMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)])
                                     return
                                   }
                                 }
@@ -2512,13 +2550,13 @@ export default function App() {
                               }}
                               placeholder="发送消息到群聊，输入 @ 提及 bot..."
                             />
-                            {mentionOpen && (mentionCandidates.length > 0 || groupMemoryOptions.length > 0) && (
+                            {mentionOpen && mentionCandidates.length > 0 && (
                               <div className="mention-menu">
-                                <div className="mention-title">提及成员 / 记忆目标</div>
+                                <div className="mention-title">提及成员</div>
                                 {mentionCandidates.map((id, idx) => (
                                   <button
                                     key={id}
-                                    className={idx === Math.min(mentionIndex, mentionCandidates.length + groupMemoryOptions.length - 1) ? 'mention-active' : ''}
+                                    className={idx === Math.min(mentionIndex, mentionCandidates.length - 1) ? 'mention-active' : ''}
                                     onMouseEnter={() => setMentionIndex(idx)}
                                     onClick={() => appendMention(id)}
                                   >
@@ -2527,18 +2565,11 @@ export default function App() {
                                     <span className="mention-role">{people[id]?.role}</span>
                                   </button>
                                 ))}
-                                {groupMemoryOptions.map((option, idx) => (
-                                  <button key={option.name} type="button"
-                                    className={mentionIndex === mentionCandidates.length + idx ? 'mention-active' : ''}
-                                    onMouseEnter={() => setMentionIndex(mentionCandidates.length + idx)}
-                                    onClick={() => insertGroupMemoryMention(option.name)}>
-                                    <BookOpen size={15} />
-                                    <span>{option.name}</span>
-                                    <span className="mention-role">{option.detail}</span>
-                                  </button>
-                                ))}
                               </div>
                             )}
+                            {retryError && <div className="composer-warning" role="alert">{retryError}
+                              <button type="button" aria-label="关闭重试提示" onClick={() => setRetryError('')}><X size={13} /></button>
+                            </div>}
                             {draftMentionedBots.length > 0 && (
                               <div className="composer-context-bar">
                                 <span className="context-bar-label">
@@ -2572,6 +2603,39 @@ export default function App() {
                                 <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
                               </div>
                               <div className="composer-actions">
+                                {draftMentionedBots.map((id) => {
+                                  const bot = people[id]
+                                  const { engine, model, thinkingLevel } = resolveGroupModel(bot)
+                                  const available = availableEngines.includes(engine)
+                                  const known = engine !== 'pi' || !modelsByEngine.pi?.length || modelsByEngine.pi.some((item) => item.id === model)
+                                  const ready = available && Boolean(model.trim()) && known
+                                  return (
+                                    <Popover.Root key={id}>
+                                      <Popover.Trigger asChild>
+                                        <button type="button" className={`composer-model group-composer-model ${ready ? '' : 'is-unset'}`}
+                                          title={`@${bot.name} · ${ready ? `${engineNames[engine] ?? engine} · ${model}` : '模型未就绪'} · 选择模型`}
+                                          aria-label={`为 ${bot.name} 选择适配器和模型`}>
+                                          <EngineIcon engine={engine} />
+                                          <span>@{bot.name} · {ready ? displayModel(engine, model, modelsByEngine[engine]) : '未选模型'}</span>
+                                          <ChevronDown size={14} />
+                                        </button>
+                                      </Popover.Trigger>
+                                      <Popover.Portal>
+                                        <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
+                                          <ModelFields prefix={`group-${id}`} engine={engine} model={model} thinkingLevel={thinkingLevel}
+                                            availableEngines={availableEngines} dynamicModels={modelsByEngine[engine]}
+                                            onEngine={(next) => {
+                                              void store.updateBot(id, { engine: next, model: '', thinkingLevel: '' })
+                                              void store.refreshModels(next)
+                                            }}
+                                            onModel={(next) => { void store.updateBot(id, { engine, model: next }); setSendWarning('') }}
+                                            onThinkingLevel={(next) => { void store.updateBot(id, { thinkingLevel: next }) }}
+                                            onRefreshModels={async (next) => { await store.refreshAvailableEngines(); await store.refreshModels(next) }} />
+                                        </Popover.Content>
+                                      </Popover.Portal>
+                                    </Popover.Root>
+                                  )
+                                })}
                                 <button
                                   className={`send-btn ${activeGroupStreams.length ? 'is-queue' : ''}`}
                                   onClick={() => void handleSend()}
@@ -3459,6 +3523,176 @@ export default function App() {
           </Dialog.Portal>
         </Dialog.Root>
 
+        {/* Remote Hosts Dialog */}
+        <Dialog.Root open={hostsOpen} onOpenChange={setHostsOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog remote-hosts-dialog" aria-describedby="hosts-dialog-description">
+              <div className="dialog-head adapter-dialog-head">
+                <div>
+                  <Dialog.Title className="dialog-title-inline">
+                    远程主机
+                  </Dialog.Title>
+                  <Dialog.Description id="hosts-dialog-description">
+                    管理用于挂载远程开发环境、远端 CLI 与源码目录的 SSH 主机。
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn" aria-label="关闭远程主机">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              {(() => {
+                const remoteHosts = hosts.filter((h) => h.kind === 'remote')
+                const connectedCount = remoteHosts.filter((h) => h.status === 'connected').length
+                return (
+                  <>
+                    <div className="remote-hosts-bar">
+                      <div className="remote-hosts-pills">
+                        <span className="remote-hosts-pill is-active">SSH 主机 · {remoteHosts.length}</span>
+                        <span className={`remote-hosts-pill ${connectedCount > 0 ? 'is-online' : ''}`}>
+                          已连接 · {connectedCount}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="button-primary remote-hosts-add-btn"
+                        onClick={openConnectModal}
+                      >
+                        <Plus size={14} /> 添加远程主机
+                      </button>
+                    </div>
+                    <div className="remote-hosts-scroll">
+                      {remoteHosts.length > 0 ? (
+                        <div className="remote-host-list">
+                          {remoteHosts.map((h) => {
+                            const boundCount = projects.filter((p) => p.kind === 'project' && p.hostId === h.id).length
+                            const authLabel = h.authMethod === 'key' ? '私钥认证' : '密码认证'
+                            return (
+                              <div key={h.id} className="remote-host-card">
+                                <div className="remote-host-icon" aria-hidden="true">
+                                  <Server size={16} />
+                                  <span className={`remote-host-dot is-${h.status}`} />
+                                </div>
+                                <div className="remote-host-info">
+                                  <div className="remote-host-title-row">
+                                    <strong>{h.name}</strong>
+                                    <span className={`host-status-pill ${h.status}`}>
+                                      {h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中…' : '未连接'}
+                                    </span>
+                                  </div>
+                                  <div className="remote-host-address">
+                                    {h.address || `${h.username ? `${h.username}@` : ''}${h.host || ''}${h.port ? `:${h.port}` : ''}`}
+                                  </div>
+                                  <div className="remote-host-meta">
+                                    <span className="remote-host-chip">{authLabel}</span>
+                                    {h.proxyJump && (
+                                      <span className="remote-host-chip" title={`跳板机: ${h.proxyJump}`}>
+                                        跳板机 · {h.proxyJump}
+                                      </span>
+                                    )}
+                                    <span className="remote-host-chip">
+                                      {boundCount > 0 ? `已绑定 ${boundCount} 个项目` : '未绑定项目'}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="remote-host-actions">
+                                  <button
+                                    type="button"
+                                    className={`remote-host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
+                                    disabled={h.status === 'connecting'}
+                                    onClick={() => void store.toggleHostConnection(h.id)}
+                                  >
+                                    <Plug size={13} />
+                                    {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中…' : '连接'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="remote-host-icon-btn"
+                                    title="编辑连接配置"
+                                    aria-label={`编辑 ${h.name}`}
+                                    onClick={() => openEditHostModal(h)}
+                                  >
+                                    <Pencil size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="remote-host-icon-btn is-danger"
+                                    title="删除远程主机"
+                                    aria-label={`删除 ${h.name}`}
+                                    onClick={() =>
+                                      setConfirmDialog({
+                                        title: `删除远程主机「${h.name}」`,
+                                        description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
+                                        confirmLabel: '删除主机',
+                                        onConfirm: () => store.removeHost(h.id),
+                                      })
+                                    }
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <div className="remote-hosts-empty">
+                          <div className="remote-hosts-empty-icon" aria-hidden="true">
+                            <Server size={22} />
+                          </div>
+                          <h4>尚未添加远程主机</h4>
+                          <p>
+                            添加 SSH 主机后，可在新建或编辑项目时直接绑定远端源码目录与开发环境。
+                          </p>
+                          <button
+                            type="button"
+                            className="button-secondary remote-hosts-add-btn"
+                            onClick={openConnectModal}
+                          >
+                            <Plus size={14} /> 添加第一台远程主机
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )
+              })()}
+              <div className="remote-hosts-footer">
+                <div className="remote-hosts-footnote">
+                  <HardDrive size={13} />
+                  <span>项目与聊天记录均保存在本地，远程主机仅提供开发环境与源码目录。</span>
+                </div>
+                <Dialog.Close asChild>
+                  <button type="button" className="button-secondary">
+                    关闭
+                  </button>
+                </Dialog.Close>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Adapter Settings Dialog */}
+        <Dialog.Root open={relayOpen} onOpenChange={setRelayOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="dialog-overlay" />
+            <Dialog.Content className="dialog adapter-dialog" aria-describedby="adapter-dialog-description">
+              <div className="dialog-head adapter-dialog-head">
+                <div>
+                  <Dialog.Title>适配器设置</Dialog.Title>
+                  <Dialog.Description id="adapter-dialog-description">
+                    选择目标主机，管理 Pi 中转站、密钥与模型配置。
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-btn" aria-label="关闭适配器设置">
+                  <X size={18} />
+                </Dialog.Close>
+              </div>
+              <PiRelaySettings hosts={hosts} open={relayOpen} />
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
         {/* App Settings Dialog */}
         <Dialog.Root open={profileOpen} onOpenChange={setProfileOpen}>
           <Dialog.Portal>
@@ -3471,7 +3705,7 @@ export default function App() {
                     {appVersion && <span className="app-version-pill">v{appVersion}</span>}
                   </Dialog.Title>
                   <Dialog.Description>
-                    管理个人资料、本地数据存储、网络代理，以及用于挂载远程开发环境与源码的 SSH 主机。
+                    管理个人资料、本地数据存储与网络代理。
                   </Dialog.Description>
                 </div>
                 <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -3509,85 +3743,8 @@ export default function App() {
                 >
                   网络代理
                 </button>
-                <button
-                  role="tab"
-                  aria-selected={profileTab === 'hosts'}
-                  className={profileTab === 'hosts' ? 'tab-active' : ''}
-                  onClick={() => setProfileTab('hosts')}
-                >
-                  远程主机
-                </button>
               </div>
-              {profileTab === 'hosts' ? (
-                <div className="host-panel">
-                  <p className="host-panel-desc">
-                    用于为项目提供远程开发环境、远端 CLI 与源码目录；所有项目与聊天记录仍保存在本地。
-                  </p>
-                  <div className="host-list">
-                    {hosts.filter((h) => h.kind === 'remote').length > 0 ? (
-                      hosts
-                        .filter((h) => h.kind === 'remote')
-                        .map((h) => (
-                          <div key={h.id} className="host-card">
-                            <div className="host-card-body">
-                              <div className="host-card-top">
-                                <strong>{h.name}</strong>
-                                <span className="host-kind-tag remote">SSH</span>
-                                <span className={`host-status-pill ${h.status}`}>
-                                  {h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中…' : '未连接'}
-                                </span>
-                              </div>
-                              <small>{h.address}</small>
-                            </div>
-                            <div className="host-card-actions">
-                              <button
-                                type="button"
-                                className={`host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
-                                disabled={h.status === 'connecting'}
-                                onClick={() => void store.toggleHostConnection(h.id)}
-                              >
-                                <Plug size={12} />
-                                {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中' : '连接'}
-                              </button>
-                              <button
-                                type="button"
-                                className="host-mini-btn"
-                                title="编辑连接配置"
-                                aria-label={`编辑 ${h.name}`}
-                                onClick={() => openEditHostModal(h)}
-                              >
-                                <Pencil size={11} /> 编辑
-                              </button>
-                              <button
-                                type="button"
-                                className="host-mini-btn is-danger"
-                                title="删除远程主机"
-                                aria-label={`删除 ${h.name}`}
-                                onClick={() =>
-                                  setConfirmDialog({
-                                    title: `删除远程主机「${h.name}」`,
-                                    description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
-                                    confirmLabel: '删除主机',
-                                    onConfirm: () => store.removeHost(h.id),
-                                  })
-                                }
-                              >
-                                <Trash2 size={11} /> 删除
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                    ) : (
-                      <p className="detail-empty-hint">
-                        暂未配置远程 SSH 主机。添加后可在新建或编辑项目时绑定该主机的远程源码目录。
-                      </p>
-                    )}
-                  </div>
-                  <button type="button" className="button-secondary host-new-trigger" onClick={openConnectModal}>
-                    <Plus size={15} /> 添加远程主机
-                  </button>
-                </div>
-              ) : profileTab === 'identity' ? (
+              {profileTab === 'identity' ? (
                 <div className="identity-panel">
                   <div className="logo-picker">
                     <Avatar id="me" />

@@ -18,6 +18,49 @@ import type {
   ProxyConfig,
 } from './types'
 
+export type PiRelayApi = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
+export interface PiRelayModel {
+  id: string
+  name?: string
+  contextWindow: string
+  maxTokens: string
+  reasoning: boolean
+  imageInput?: boolean
+}
+export interface PiModelLookupResult {
+  matchedId: string
+  provider: string
+  name: string
+  contextWindow: string
+  maxTokens: string
+  reasoning: boolean
+  imageInput: boolean
+}
+export interface PiRelayKey { id: string; providerId?: string; label: string; models: PiRelayModel[] }
+export interface PiExistingProvider {
+  providerId: string
+  name: string
+  baseUrl: string
+  api: string
+  hasSecret: boolean
+  models: PiRelayModel[]
+}
+export interface PiRelayConfig {
+  source?: 'botchat' | 'existing'
+  name: string
+  baseUrl: string
+  api: PiRelayApi
+  keys: (PiRelayKey & { hasSecret: boolean })[]
+  existingProviders?: PiExistingProvider[]
+}
+export interface PiRelayDraft {
+  name: string
+  baseUrl: string
+  api: PiRelayApi
+  keys: (PiRelayKey & { secret: string; hasSecret?: boolean })[]
+  removedProviderIds?: string[]
+}
+
 export interface StorageInfo {
   dataDir: string
   defaultDataDir: string
@@ -209,6 +252,9 @@ export const IPC_CHANNELS = {
   HOSTS_STATUS_CHANGED: 'hosts:statusChanged',
   HOSTS_BROWSE_DIR: 'hosts:browseDir',
   HOSTS_CREATE_DIR: 'hosts:createDir',
+  PI_RELAY_GET: 'piRelay:get',
+  PI_RELAY_APPLY: 'piRelay:apply',
+  PI_RELAY_LOOKUP_MODEL: 'piRelay:lookupModel',
 
   WORKSPACE_LOAD: 'workspace:load',
   WORKSPACE_CREATE_BOT: 'workspace:createBot',
@@ -225,6 +271,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_DELETE_SESSION: 'workspace:deleteSession',
   WORKSPACE_UPDATE_PANE: 'workspace:updatePane',
   WORKSPACE_SEND_MESSAGE: 'workspace:sendMessage',
+  WORKSPACE_RETRY_GROUP_BOT: 'workspace:retryGroupBot',
   WORKSPACE_RESOLVE_APPROVAL: 'workspace:resolveApproval',
   WORKSPACE_WRITE_DOC: 'workspace:writeDoc',
   WORKSPACE_DOC_CHANGED: 'workspace:docChanged',
@@ -298,6 +345,11 @@ export interface DesktopApi {
     browseDir(hostId: string, dirPath?: string): Promise<RemoteDirListResult>
     createDir(hostId: string, parentDir: string, name: string): Promise<RemoteCreateDirResult>
   }
+  piRelay: {
+    get(hostId: string): Promise<PiRelayConfig | null>
+    apply(hostId: string, draft: PiRelayDraft, confirmed: boolean): Promise<{ backupPath: string | null }>
+    lookupModel(modelId: string): Promise<PiModelLookupResult | null>
+  }
   workspace: {
     load(hostId: string): Promise<HostDbSnapshot>
     createBot(input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }>
@@ -314,6 +366,7 @@ export interface DesktopApi {
     deleteSession(botId: string, tabId: string): Promise<void>
     updatePaneState(botId: string, pane: BotPaneState): Promise<void>
     sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
+    retryGroupBot(input: { userMessageId: string; botId: string }): Promise<{ assistantMessage: Message; sessionKey: string }>
     resolveApproval(input: { messageId: string; decision: 'approved' | 'rejected' }): Promise<Message | null>
     writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
     onBotDocChanged(cb: (ev: BotDocChangedEvent) => void): () => void

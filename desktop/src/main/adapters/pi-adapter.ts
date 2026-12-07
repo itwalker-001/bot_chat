@@ -80,7 +80,7 @@ function parseModelsJsonText(raw: string): ModelOption[] {
     for (const m of providerCfg.models ?? []) {
       if (!m.id) continue
       options.push({
-        id: `${providerName}:${m.id}`,
+        id: `${providerKey}:${m.id}`,
         provider: providerName,
         modelId: m.id,
         label: m.name || m.id,
@@ -276,11 +276,18 @@ export class PiAdapter extends BaseAgentAdapter {
     if (provider) payload.provider = provider
     try {
       await this.sendRpcRequest(session, payload, 10_000)
-    } catch {
-      // Fallback: some custom model IDs may use `model` key
+    } catch (err) {
+      // Older Pi versions may accept a bare model ID via the `model` field.
       if (!provider) {
-        await this.sendRpcRequest(session, { type: 'set_model', model: modelId }, 10_000).catch(() => {})
+        try {
+          await this.sendRpcRequest(session, { type: 'set_model', model: modelId }, 10_000)
+          return
+        } catch {
+          // Report the original failure below rather than silently using a different model.
+        }
       }
+      const reason = err instanceof Error ? err.message : String(err)
+      throw new Error(`Pi 无法选中模型「${trimmed}」：${reason}`)
     }
   }
 

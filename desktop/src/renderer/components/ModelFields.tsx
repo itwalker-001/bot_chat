@@ -286,7 +286,7 @@ export function ModelFields({
   }, [engine])
 
   const detected = availableEngines ?? []
-  const visibleEngines: EngineId[] = ['pi', 'agy', 'gemini']
+  const visibleEngines: EngineId[] = ['pi', 'gemini']
   const engineAvailable = visibleEngines.includes(engine) && detected.includes(engine)
 
   const options: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
@@ -360,7 +360,7 @@ export function ModelFields({
 
       {!engineAvailable ? (
         <p className="detail-empty-hint" style={{ padding: '10px 6px', margin: 0 }}>
-          原适配器「{engineNames[engine] ?? engine}」在当前环境未安装，请点击上方图标切换。
+          原适配器「{engineNames[engine] ?? engine}」当前不可用，请点击上方图标切换。
         </p>
       ) : (
         <>

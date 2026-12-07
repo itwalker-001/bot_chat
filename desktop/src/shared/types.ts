@@ -124,6 +124,7 @@ export interface RoutePreview {
   name: string
   engine: EngineId
   model: string
+  thinkingLevel?: ThinkingLevel
   scope?: ContextScope
   contextItems?: ContextSnapshotItem[]
   artifacts?: ArtifactRef[]
@@ -231,6 +232,9 @@ export interface Message {
   text: string
   time: string
   label?: string
+  /** Group user message whose route produced this Bot reply. */
+  sourceMessageId?: string
+  failed?: boolean
   routes?: RoutePreview[]
   tools?: ToolCallItem[]
   approval?: ApprovalCard

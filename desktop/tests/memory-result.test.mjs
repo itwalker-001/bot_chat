@@ -17,6 +17,7 @@ mod.require = (id) => {
   if (id === '../../shared/types') return {}
   if (id === './bot-runtime-prompt') return {}
   if (id === './memory-write-scope') return { canWriteAssistantMemory }
+  if (id === './group-route-model') return { resolveGroupRouteModel: () => ({}) }
   return originalRequire(id)
 }
 mod._compile(ts.transpileModule(readFileSync(sourcePath, 'utf8'), {

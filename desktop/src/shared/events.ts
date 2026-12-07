@@ -50,7 +50,7 @@ export type AgentEvent =
       options?: string[]
     }
   | { type: 'status_notice'; runId?: string; text: string }
-  | { type: 'turn_end'; runId: string; aborted?: boolean; finalText?: string }
+  | { type: 'turn_end'; runId: string; aborted?: boolean; finalText?: string; failed?: boolean }
   | { type: 'error'; runId?: string; message: string }
 
 export interface ScopedAgentEvent {

@@ -16,6 +16,7 @@ import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
 import { canWriteAssistantMemory, memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
+import { resolveGroupRouteModel } from './group-route-model'
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -24,6 +25,7 @@ interface ActiveRunTracker {
   messageId: string
   text: string
   tools: ToolCallItem[]
+  failed?: boolean
   approval?: ApprovalCard
 }
 
@@ -401,8 +403,10 @@ export class ChatOrchestrator {
     triggerText: string
     routes: RoutePreview[]
     attachments?: MessageAttachment[]
+    sourceMessageId?: string
+    retry?: boolean
   }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
-    const { host: storageHost, groupId, groupName, triggerText, routes, attachments } = input
+    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, sourceMessageId, retry } = input
     const snapshot = await this.hostStore.loadSnapshot(storageHost)
     const groupConv = snapshot.conversations.find((c) => c.id === groupId)
     const project = snapshot.projects.find((p) => p.id === (groupConv?.projectId ?? snapshot.activeProjectId))
@@ -417,17 +421,18 @@ export class ChatOrchestrator {
     for (const route of routes) {
       const bot = snapshot.people[route.botId]
       if (!bot) continue
-      const assistantWriteScope = memoryWriteScope(
-        triggerText,
-        project?.kind === 'project' && groupConv?.projectId === project.id &&
-          (!bot.id.startsWith('ga-') || project.id === bot.ownerProjectId) ? project.id : undefined,
-      )
-      const engineId = bot.engine ?? 'pi'
+      // Group @ mentions only route to members; memory writes require a private chat target.
+      const assistantWriteScope = undefined
+      const groupModel = route.model && route.model !== '默认模型'
+        ? { engine: route.engine, model: route.model, thinkingLevel: route.thinkingLevel }
+        : resolveGroupRouteModel(bot)
+      const engineId = groupModel.engine ?? 'pi'
       const sessionKey = `${execHost.id}:group:${groupId}:${route.botId}`
       const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
         conversationId: groupId,
         sender: route.botId,
         text: '',
+        sourceMessageId,
       })
       assistantMessages.push(assistantMessage)
       sessionKeys[route.botId] = sessionKey
@@ -459,7 +464,8 @@ export class ChatOrchestrator {
       )
       const handoffDirectMsgs = allDirectMsgs.filter((m) => m.tabId && groupHandoffTabIds.has(m.tabId))
       const sourceDirectMsgs = handoffDirectMsgs.length > 0 ? handoffDirectMsgs : allDirectMsgs
-      const recentDirectProgress: DirectProgressItem[] = sourceDirectMsgs.slice(-4).map((m) => {
+      // A retry replays the saved route snapshot, not newer private-chat progress.
+      const recentDirectProgress: DirectProgressItem[] = (retry ? [] : sourceDirectMsgs.slice(-4)).map((m) => {
         const tabObj = m.tabId ? snapshot.directTabs.find((t) => t.id === m.tabId) : undefined
         const senderName = m.sender === 'me' ? '我' : (snapshot.people[m.sender]?.name ?? bot.name)
         const compactText = m.text.replace(/\s+/g, ' ').trim().slice(0, 320)
@@ -479,8 +485,8 @@ export class ChatOrchestrator {
         botId: route.botId,
         assistantWriteScope,
         engineId,
-        model: bot.model,
-        thinkingLevel: bot.thinkingLevel,
+        model: groupModel.model,
+        thinkingLevel: groupModel.thinkingLevel,
         cwd: effectiveCwd,
         systemPrompt: buildBotRuntimeSystemPrompt({
           bot,
@@ -637,6 +643,7 @@ export class ChatOrchestrator {
           break
         }
         case 'error': {
+          tracker.failed = true
           const formatted = `⚠️ ${event.message}`
           if (!tracker.text.trim()) {
             tracker.text = formatted
@@ -646,6 +653,7 @@ export class ChatOrchestrator {
           break
         }
         case 'turn_end': {
+          if (event.aborted || !tracker.text.trim()) tracker.failed = true
           let finalText = tracker.text
           const canWriteMemory = (scope: MemoryWriteScope): boolean => canWriteAssistantMemory(botId, scope, assistantWriteScope)
           const wikiTag = /<bot_chat_wiki_page\s+scope="(bot|project)"\s+file="([a-z0-9-]+\.md|MEMORY\.md)">([\s\S]*?)<\/bot_chat_wiki_page>/gi
@@ -699,10 +707,12 @@ export class ChatOrchestrator {
               finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
             }
           }
+          event.failed = Boolean(tracker.failed)
           event.finalText = finalText.trim() ||
             '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）'
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
             text: event.finalText,
+            failed: Boolean(tracker.failed),
             tools: tracker.tools.length ? tracker.tools : undefined,
             approval: tracker.approval,
           })
@@ -824,6 +834,10 @@ export class ChatOrchestrator {
       onEvent({ type: 'error', message: msg })
       onEvent({ type: 'turn_end', runId: 'dispatch-error', aborted: true })
     })
+  }
+
+  isGroupRouteActive(hostId: string, groupId: string, botId: string): boolean {
+    return this.activeRuns.has(`${hostId}:group:${groupId}:${botId}`)
   }
 
   async abort(sessionKey: string): Promise<void> {

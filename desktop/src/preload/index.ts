@@ -47,6 +47,11 @@ const desktopApi: DesktopApi = {
     createDir: (hostId, parentDir, name) =>
       ipcRenderer.invoke(IPC_CHANNELS.HOSTS_CREATE_DIR, hostId, parentDir, name),
   },
+  piRelay: {
+    get: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_GET, hostId),
+    apply: (hostId, draft, confirmed) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_APPLY, hostId, draft, confirmed),
+    lookupModel: (modelId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, modelId),
+  },
   workspace: {
     load: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LOAD, hostId),
     createBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_BOT, input),
@@ -63,6 +68,7 @@ const desktopApi: DesktopApi = {
     deleteSession: (botId, tabId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_SESSION, botId, tabId),
     updatePaneState: (botId, pane) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_PANE, botId, pane),
     sendMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SEND_MESSAGE, input),
+    retryGroupBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_RETRY_GROUP_BOT, input),
     resolveApproval: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_RESOLVE_APPROVAL, input),
     writeBotDoc: (botId, kind, content) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_WRITE_DOC, botId, kind, content),
     onBotDocChanged: (cb) => {

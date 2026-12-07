@@ -25,6 +25,7 @@ import {
   type ThinkingLevel,
   type ToolPermissionPolicy,
 } from '../../shared/types'
+import { resolveGroupRouteModel } from '../router/group-route-model'
 import type {
   CreateBotInput,
   CreateGroupInput,
@@ -181,8 +182,8 @@ export interface HostStore {
   deleteSession(host: HostConfig, botId: string, tabId: string): Promise<void>
   updatePaneState(host: HostConfig, botId: string, pane: BotPaneState): Promise<void>
   sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message>
-  insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string }): Promise<Message>
-  updateAssistantMessage(host: HostConfig, messageId: string, patch: { text?: string; tools?: Message['tools']; approval?: Message['approval'] }): Promise<void>
+  insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string; sourceMessageId?: string }): Promise<Message>
+  updateAssistantMessage(host: HostConfig, messageId: string, patch: { text?: string; tools?: Message['tools']; approval?: Message['approval']; failed?: boolean }): Promise<void>
   updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void>
   resolveApproval(host: HostConfig, messageId: string, decision: 'approved' | 'rejected'): Promise<Message | null>
   checkpointAndCloseAll(): void
@@ -619,6 +620,13 @@ export class LocalSqliteHostStore implements HostStore {
       })()
     }
 
+    const messageCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
+    if (!messageCols.some((column) => column.name === 'source_message_id')) {
+      db.exec('ALTER TABLE messages ADD COLUMN source_message_id TEXT')
+    }
+    if (!messageCols.some((column) => column.name === 'failed')) {
+      db.exec('ALTER TABLE messages ADD COLUMN failed INTEGER NOT NULL DEFAULT 0')
+    }
     this.dbs.set(host.id, db)
     return db
   }
@@ -799,6 +807,8 @@ export class LocalSqliteHostStore implements HostStore {
         text: String(r.text),
         time: String(r.time_label),
         label: r.label ? String(r.label) : undefined,
+        sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
+        failed: Boolean(r.failed),
         routes: safeJson(r.routes_json as string | null),
         tools: safeJson(r.tools_json as string | null),
         approval: safeJson(r.approval_json as string | null),
@@ -1727,6 +1737,8 @@ export class LocalSqliteHostStore implements HostStore {
         text: String(r.text),
         time: String(r.time_label),
         label: r.label ? String(r.label) : undefined,
+        sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
+        failed: Boolean(r.failed),
         routes: safeJson(r.routes_json as string | null),
         tools: safeJson(r.tools_json as string | null),
         approval: safeJson(r.approval_json as string | null),
@@ -1816,11 +1828,13 @@ export class LocalSqliteHostStore implements HostStore {
             for (const m of groupMsgs.filter((gm) => gm.sender !== botId && gm.artifacts?.length).slice(-2)) {
               for (const a of m.artifacts ?? []) artMap.set(a.id, a)
             }
+            const groupModel = resolveGroupRouteModel(bot)
             return {
               botId,
               name: bot.name,
-              engine: bot.engine ?? 'pi',
-              model: bot.model?.trim() || '默认模型',
+              engine: groupModel.engine ?? 'pi',
+              model: groupModel.model?.trim() || '默认模型',
+              thinkingLevel: groupModel.thinkingLevel,
               scope,
               contextItems,
               artifacts: Array.from(artMap.values()),
@@ -1898,7 +1912,7 @@ export class LocalSqliteHostStore implements HostStore {
 
   async insertAssistantMessage(
     host: HostConfig,
-    input: { conversationId: string; tabId?: string; sender: string; text?: string },
+    input: { conversationId: string; tabId?: string; sender: string; text?: string; sourceMessageId?: string },
   ): Promise<Message> {
     const db = this.openDb(host)
     const id = crypto.randomUUID()
@@ -1906,9 +1920,9 @@ export class LocalSqliteHostStore implements HostStore {
     const now = new Date().toISOString()
     const text = input.text ?? ''
     db.prepare(`
-      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
-    `).run(id, input.conversationId, input.tabId ?? null, input.sender, text, time, now)
+      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, created_at, source_message_id)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)
+    `).run(id, input.conversationId, input.tabId ?? null, input.sender, text, time, now, input.sourceMessageId ?? null)
     if (input.tabId) {
       db.prepare(`
         UPDATE direct_tabs
@@ -1925,6 +1939,7 @@ export class LocalSqliteHostStore implements HostStore {
       sender: input.sender,
       text,
       time,
+      sourceMessageId: input.sourceMessageId,
       streaming: true,
     }
   }
@@ -1932,7 +1947,7 @@ export class LocalSqliteHostStore implements HostStore {
   async updateAssistantMessage(
     host: HostConfig,
     messageId: string,
-    patch: { text?: string; tools?: Message['tools']; approval?: Message['approval'] },
+    patch: { text?: string; tools?: Message['tools']; approval?: Message['approval']; failed?: boolean },
   ): Promise<void> {
     const db = this.openDb(host)
     const row = db.prepare('SELECT tab_id, text, tools_json, approval_json FROM messages WHERE id = ?').get(messageId) as
@@ -1948,6 +1963,9 @@ export class LocalSqliteHostStore implements HostStore {
       nextApproval,
       messageId,
     )
+    if (patch.failed !== undefined) {
+      db.prepare('UPDATE messages SET failed = ? WHERE id = ?').run(patch.failed ? 1 : 0, messageId)
+    }
     if (row.tab_id && patch.text !== undefined && patch.text.trim()) {
       const preview = compactHistoryPreview(patch.text, 160)
       if (preview) {
