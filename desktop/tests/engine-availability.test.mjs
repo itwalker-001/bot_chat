@@ -29,15 +29,15 @@ test('engine detection includes agy and claude-code and only enables healthy ada
   } } }
   try {
     const available = await useWorkspaceStore.getState().refreshAvailableEngines()
-    assert.deepEqual(checked, ['pi', 'agy', 'claude-code', 'gemini'])
-    assert.deepEqual(available, ['pi', 'agy', 'claude-code'])
+    assert.deepEqual(checked, ['pi', 'agy', 'claude-code', 'codex', 'gemini'])
+    assert.deepEqual(available, ['pi', 'agy', 'claude-code', 'codex'])
     assert.deepEqual(useWorkspaceStore.getState().availableEngines, available)
 
     globalThis.window.desktopApi.chat.checkHealth = async (engine) => {
       if (engine === 'agy') throw new Error('CLI unavailable')
       return { available: true }
     }
-    assert.deepEqual(await useWorkspaceStore.getState().refreshAvailableEngines(), ['pi', 'claude-code', 'gemini'])
+    assert.deepEqual(await useWorkspaceStore.getState().refreshAvailableEngines(), ['pi', 'claude-code', 'codex', 'gemini'])
   } finally {
     globalThis.window = previousWindow
     useWorkspaceStore.setState({ availableEngines: [] })
@@ -54,7 +54,7 @@ test('proxy refresh includes agy and claude-code when the available engine list 
   try {
     useWorkspaceStore.setState({ availableEngines: [] })
     await useWorkspaceStore.getState().saveProxy(useWorkspaceStore.getState().proxy)
-    assert.deepEqual(refreshed, ['pi', 'agy', 'claude-code', 'gemini'])
+    assert.deepEqual(refreshed, ['pi', 'agy', 'claude-code', 'codex', 'gemini'])
   } finally {
     globalThis.window = previousWindow
     useWorkspaceStore.setState({ modelsByEngine: {} })

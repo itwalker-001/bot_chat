@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import type { GitBranchInfo } from '../../shared/composer-status'
 import type { HostConfig } from '../../shared/types'
 import { expandTilde, resolveLoginShellPath } from './path-resolver'
 import type { SshPool } from './ssh-pool'
@@ -102,6 +103,26 @@ export class GitWorktreeService {
       return { code: 1, stdout: '', stderr: `目录不存在：${resolved}` }
     }
     return execLocalGit(args, resolved)
+  }
+
+  async getCurrentBranch(host: HostConfig, cwd: string): Promise<GitBranchInfo> {
+    if (!cwd?.trim()) {
+      return { isGitRepo: false }
+    }
+    const res = await this.runGit(host, cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    if (res.code !== 0) {
+      return { isGitRepo: false }
+    }
+    const raw = res.stdout.trim()
+    if (!raw) {
+      return { isGitRepo: false }
+    }
+    if (raw === 'HEAD') {
+      const shaRes = await this.runGit(host, cwd, ['rev-parse', '--short', 'HEAD'])
+      const sha = shaRes.code === 0 ? shaRes.stdout.trim() : ''
+      return { isGitRepo: true, branch: sha ? `HEAD@${sha}` : '(detached)' }
+    }
+    return { isGitRepo: true, branch: raw }
   }
 
   async inspect(host: HostConfig, cwd: string): Promise<GitRepoInfo> {

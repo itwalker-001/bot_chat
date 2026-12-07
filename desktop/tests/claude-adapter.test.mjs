@@ -86,6 +86,19 @@ test('buildSpawnSpec configures flags for model, effort, resume, policy, and dis
     assert.ok(remoteSpec.args.includes('--resume') && remoteSpec.args.includes('c39bf97c-f916-4ae8-8952-0ce90e4a9020'))
     assert.ok(remoteSpec.args.includes('--dangerously-skip-permissions'))
     assert.ok(remoteSpec.args.includes('--disallowedTools') && remoteSpec.args.includes('Bash,Write,NotebookEdit'))
+
+    const readAskWriteSpec = await adapter.spec({
+      sessionKey: 'remote:dev-rw',
+      host: { id: 'remote-1', name: 'Remote', kind: 'remote', status: 'connected' },
+      botId: 'dev',
+      cwd: '/srv/app',
+      promptText: 'hello',
+      toolPolicy: { mode: 'allow-read-ask-write', allowTools: ['read'], denyTools: [] },
+    })
+    const permIdx = readAskWriteSpec.args.indexOf('--permission-mode')
+    assert.notEqual(permIdx, -1)
+    assert.equal(readAskWriteSpec.args[permIdx + 1], 'default')
+    assert.ok(!readAskWriteSpec.args.includes('acceptEdits'))
   } finally {
     await adapter.disposeAll()
   }

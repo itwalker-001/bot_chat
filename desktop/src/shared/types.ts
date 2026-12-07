@@ -321,7 +321,7 @@ export const contextScopeLabels: Record<ContextScope, string> = {
   all: '全部群消息',
 }
 
-export const ENABLED_ENGINES: EngineId[] = ['pi', 'agy', 'claude-code', 'gemini']
+export const ENABLED_ENGINES: EngineId[] = ['pi', 'agy', 'claude-code', 'codex', 'gemini']
 
 export const engineNames: Record<string, string> = {
   pi: 'Pi',

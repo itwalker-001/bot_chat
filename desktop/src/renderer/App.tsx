@@ -100,6 +100,7 @@ import { formatPickedWebElement, type PickedWebElement } from './components/brow
 import { SessionHistoryView } from './components/SessionHistoryView'
 import { TerminalView } from './components/TerminalView'
 import { PiRelaySettings } from './components/PiRelaySettings'
+import { ComposerStatusBar } from './components/ComposerStatusBar'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
 const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
@@ -1610,6 +1611,14 @@ export default function App() {
                   </button>
                 </div>
               )}
+              <ComposerStatusBar
+                execHostId={activeHost.id}
+                hostReady={activeHost.kind === 'local' || activeHost.status === 'connected'}
+                cwd={tab.cwd?.trim() || effectiveCwd}
+                engine={tabEngine}
+                model={tabModel}
+                compact={isSplit}
+              />
               <div
                 className={`composer ${dragOverKey === tab.id ? 'is-drag-over' : ''}`}
                 onDragOver={(e) => {
@@ -2475,6 +2484,23 @@ export default function App() {
                               ))}
                             </div>
                           )}
+                          {(() => {
+                            const groupBots = draftMentionedBots.length
+                              ? draftMentionedBots
+                              : conversation.members.filter((id) => id !== 'me' && Boolean(people[id]))
+                            const agyResolved = groupBots
+                              .map((id) => resolveGroupModel(people[id]))
+                              .find((r) => r.engine === 'agy')
+                            return (
+                              <ComposerStatusBar
+                                execHostId={activeHost.id}
+                                hostReady={activeHost.kind === 'local' || activeHost.status === 'connected'}
+                                cwd={activeProject?.rootPath?.trim() || ''}
+                                engine={agyResolved?.engine}
+                                model={agyResolved?.model}
+                              />
+                            )
+                          })()}
                           <div
                             className={`composer ${dragOverKey === conversation.id ? 'is-drag-over' : ''}`}
                             onDragOver={(e) => {
@@ -3780,7 +3806,6 @@ export default function App() {
                     )}
                   </div>
                   <AvatarChoices
-                    allowInitials
                     selected={activeHost.profileLogo ? undefined : activeHost.profileAvatarSeed}
                     onSelect={(seed) =>
                       void store.updateActiveHostProfile({ profileAvatarSeed: seed, profileLogo: '' })

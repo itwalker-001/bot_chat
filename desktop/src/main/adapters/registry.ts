@@ -4,7 +4,7 @@ import type { CliRelayStore } from '../storage/cli-relay-store'
 import { AgyAdapter } from './agy-adapter'
 import type { BaseAgentAdapter } from './base-adapter'
 import { ClaudeCodeAdapter } from './claude-adapter'
-import { CodexAdapter } from './codex-adapter'
+import { CodexAppServerAdapter } from './codex-app-server-adapter'
 import { GeminiAdapter } from './gemini-adapter'
 import { PiAdapter } from './pi-adapter'
 
@@ -15,7 +15,7 @@ export class AdapterRegistry {
     this.register(new PiAdapter(sshPool))
     this.register(new AgyAdapter(sshPool, cliRelayStore))
     this.register(new ClaudeCodeAdapter(sshPool, cliRelayStore))
-    this.register(new CodexAdapter(sshPool))
+    this.register(new CodexAppServerAdapter(sshPool))
     this.register(new GeminiAdapter(sshPool, cliRelayStore))
   }
 

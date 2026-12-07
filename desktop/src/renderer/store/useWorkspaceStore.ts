@@ -22,6 +22,7 @@ import {
   type ProxyConfig,
 } from '@shared/types'
 import type { ModelOption, ScopedAgentEvent } from '@shared/events'
+import type { EngineQuotaSnapshot, GitBranchInfo } from '@shared/composer-status'
 import { buildApprovalCardFromEvent } from '@shared/interactions'
 import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
 import type {
@@ -56,12 +57,17 @@ interface WorkspaceState {
   activeBotId: string
   modelsByEngine: Record<string, ModelOption[]>
   availableEngines: EngineId[]
+  gitBranchByKey: Record<string, GitBranchInfo>
+  quotaByKey: Record<string, EngineQuotaSnapshot>
+  statusRefreshTick: number
   /** Map<sessionKey, { messageId, conversationId, tabId?, botId }> */
   activeStreams: Record<string, { messageId: string; conversationId: string; tabId?: string; botId: string }>
 
   init(): Promise<void>
   refreshAvailableEngines(): Promise<EngineId[]>
   refreshModels(engine?: string): Promise<void>
+  refreshGitBranch(cwd: string): Promise<void>
+  refreshQuota(engine: EngineId, model?: string, force?: boolean): Promise<void>
   applySnapshot(snapshot: HostDbSnapshot): void
   switchHost(hostId: string): Promise<void>
   upsertHost(input: UpsertHostInput): Promise<void>
@@ -139,6 +145,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeBotId: '',
   modelsByEngine: {},
   availableEngines: [],
+  gitBranchByKey: {},
+  quotaByKey: {},
+  statusRefreshTick: 0,
   activeStreams: {},
   sendQueue: [],
 
@@ -162,6 +171,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async refreshModels(engine = 'pi') {
     const list = await window.desktopApi.chat.listModels(engine)
     set((s) => ({ modelsByEngine: { ...s.modelsByEngine, [engine]: list } }))
+  },
+
+  async refreshGitBranch(cwd) {
+    const trimmed = cwd.trim()
+    if (!trimmed) return
+    const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
+    const execHostId = activeProj?.hostId ?? 'local'
+    const key = `${execHostId}:${trimmed}`
+    try {
+      const info = await window.desktopApi.git.currentBranch(trimmed)
+      set((s) => ({
+        gitBranchByKey: { ...s.gitBranchByKey, [key]: info },
+      }))
+    } catch {
+      // Ignore transient git lookup failures
+    }
+  },
+
+  async refreshQuota(engine, model, force = false) {
+    const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
+    const execHostId = activeProj?.hostId ?? 'local'
+    const modelKey = model?.trim() ?? ''
+    const key = `${execHostId}:${engine}:${modelKey}`
+    try {
+      const snapshot = await window.desktopApi.chat.getQuota({ engine, model: modelKey || undefined, force })
+      set((s) => ({
+        quotaByKey: { ...s.quotaByKey, [key]: snapshot },
+      }))
+    } catch {
+      // Ignore transient quota lookup failures
+    }
   },
 
   applySnapshot(snapshot) {
@@ -229,6 +269,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }))
         const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
         if (ev.hostId === (activeProj?.hostId ?? 'local') && ev.status === 'connected') {
+          set((s) => ({ statusRefreshTick: s.statusRefreshTick + 1 }))
           void get()
             .refreshAvailableEngines()
             .then((available) => {
@@ -372,7 +413,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           }
           return { activeStreams: nextStreams, messages: nextMessages, directTabs: nextTabs }
         })
-        if (event.type === 'turn_end') get().drainSendQueue()
+        if (event.type === 'turn_end') {
+          set((s) => ({ statusRefreshTick: s.statusRefreshTick + 1 }))
+          get().drainSendQueue()
+        }
     }
     ipcCleanups.push(api.chat.onAgentEvent(handleAgentEvent))
   },

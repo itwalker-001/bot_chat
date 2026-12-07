@@ -4,6 +4,7 @@ import type {
   CliAdapterRelayDraft,
   CliRelayEngine,
 } from './cli-relay'
+import type { EngineQuotaSnapshot, GitBranchInfo } from './composer-status'
 import type {
   ArtifactRef,
   AuthMethod,
@@ -305,11 +306,13 @@ export const IPC_CHANNELS = {
   WORKSPACE_SAVE_ATTACHMENT: 'workspace:saveAttachment',
 
   GIT_INSPECT: 'git:inspect',
+  GIT_CURRENT_BRANCH: 'git:currentBranch',
   GIT_CREATE_WORKTREE: 'git:createWorktree',
   GIT_REMOVE_WORKTREE: 'git:removeWorktree',
 
   CHAT_CHECK_HEALTH: 'chat:checkHealth',
   CHAT_LIST_MODELS: 'chat:listModels',
+  CHAT_GET_QUOTA: 'chat:getQuota',
   CHAT_ABORT: 'chat:abort',
   CHAT_AGENT_EVENT: 'chat:agentEvent',
 
@@ -435,6 +438,7 @@ export interface DesktopApi {
   }
   git: {
     inspect(cwd: string): Promise<GitRepoInfo>
+    currentBranch(cwd: string): Promise<GitBranchInfo>
     createWorktree(input: {
       repoCwd: string
       branchName: string
@@ -449,6 +453,7 @@ export interface DesktopApi {
   chat: {
     checkHealth(engine: EngineId): Promise<AdapterHealth>
     listModels(engine: EngineId): Promise<ModelOption[]>
+    getQuota(input: { engine: EngineId; model?: string; force?: boolean }): Promise<EngineQuotaSnapshot>
     abort(sessionKey: string): Promise<void>
     onAgentEvent(cb: (ev: ScopedAgentEvent) => void): () => void
   }

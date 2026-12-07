@@ -8,6 +8,7 @@ import {
   OFFICIAL_PROFILE_ID,
   resolveEffectiveModelRoute,
 } from '../../shared/cli-relay'
+import { parseAgyUsageJson, type EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
@@ -222,6 +223,8 @@ function parseAgyModelsOutput(stdout: string): ModelOption[] {
 export class AgyAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'agy'
   private cachedModels = new Map<string, { at: number; models: ModelOption[] }>()
+  private cachedQuota = new Map<string, EngineQuotaSnapshot>()
+  private inFlightQuota = new Map<string, Promise<EngineQuotaSnapshot>>()
   private pendingSessionConfigs = new Map<string, AgySessionConfig>()
   private acpStates = new Map<string, AcpSessionState>()
   private startedTools = new Map<string, Set<string>>()
@@ -374,6 +377,121 @@ export class AgyAdapter extends BaseAgentAdapter {
     })
   }
 
+  private async runAgyUsageCommand(
+    host: HostConfig,
+    args: string[],
+    env: Record<string, string>,
+  ): Promise<EngineQuotaSnapshot> {
+    const mergedEnv = { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
+    if (host.kind === 'remote') {
+      if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+      try {
+        const pathPrefix = await this.buildRemotePathPrefix(host.id)
+        const envPrefix = Object.entries(mergedEnv)
+          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `)
+          .join('')
+        const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
+        const res = await this.sshPool.execCommand(
+          host.id,
+          `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`,
+          15_000,
+        )
+        if (res.code !== 0) {
+          return { available: false, buckets: {}, fetchedAt: Date.now(), error: res.stderr.trim() || undefined }
+        }
+        return parseAgyUsageJson(res.stdout)
+      } catch (err) {
+        return {
+          available: false,
+          buckets: {},
+          fetchedAt: Date.now(),
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    }
+
+    const bin = resolveExecutable('agy')
+    if (!bin) {
+      return { available: false, buckets: {}, fetchedAt: Date.now() }
+    }
+
+    return new Promise((resolve) => {
+      const cmd = unwrapWindowsCmdShim(bin, args)
+      execFile(
+        cmd.command,
+        cmd.args,
+        {
+          timeout: 15_000,
+          shell: cmd.shell,
+          windowsHide: true,
+          env: { ...process.env, PATH: resolveLoginShellPath(), ...mergedEnv },
+        },
+        (err, stdout) => {
+          if (err) {
+            resolve({ available: false, buckets: {}, fetchedAt: Date.now(), error: err.message })
+            return
+          }
+          resolve(parseAgyUsageJson(String(stdout ?? '')))
+        },
+      )
+    })
+  }
+
+  override async getQuotaUsage(host: HostConfig, model?: string, force = false): Promise<EngineQuotaSnapshot> {
+    if (this.cliRelayStore) {
+      const cfg = this.cliRelayStore.getResolvedConfig(host.id, 'agy')
+      const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+      const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+      try {
+        const route = resolveEffectiveModelRoute(
+          model,
+          cfg.activeProfileId,
+          enabledRelayIds,
+          cfg.officialEnabled,
+          disabledRelayIds,
+        )
+        if (route.mode !== 'official') {
+          return { available: false, buckets: {}, fetchedAt: Date.now() }
+        }
+      } catch {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+    }
+
+    const QUOTA_CACHE_TTL_MS = 60_000
+    const cached = this.cachedQuota.get(host.id)
+    if (!force && cached && Date.now() - cached.fetchedAt < QUOTA_CACHE_TTL_MS) {
+      return cached
+    }
+
+    const existingFlight = this.inFlightQuota.get(host.id)
+    if (existingFlight) {
+      return existingFlight
+    }
+
+    const task = this.runAgyUsageCommand(
+      host,
+      ['--settings', OFFICIAL_AGY_SETTINGS_JSON, 'usage', '--json'],
+      OFFICIAL_AGY_ENV,
+    )
+      .then((snapshot) => {
+        if (snapshot.available) {
+          this.cachedQuota.set(host.id, snapshot)
+        } else if (cached && Date.now() - cached.fetchedAt < 5 * 60_000) {
+          return cached
+        }
+        return snapshot
+      })
+      .finally(() => {
+        this.inFlightQuota.delete(host.id)
+      })
+
+    this.inFlightQuota.set(host.id, task)
+    return task
+  }
+
   async listModels(host: HostConfig): Promise<ModelOption[]> {
     // Always query on refresh: the gateway catalog can change during a running session.
     this.cachedModels.delete(host.id)
@@ -478,6 +596,9 @@ export class AgyAdapter extends BaseAgentAdapter {
   }
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
+    if (input.toolPolicy?.denyTools?.length) {
+      throw new Error('Antigravity ACP 适配器暂不支持逐工具禁用规则（denyTools），请调整工具策略后重试。')
+    }
     const globalArgs: string[] = []
     let env: Record<string, string> = {}
     let concreteModel: string | undefined
@@ -669,6 +790,8 @@ export class AgyAdapter extends BaseAgentAdapter {
     const state = this.getOrCreateAcpState(session.sessionKey)
 
     session.transport.onExit(() => {
+      if (this.acpStates.get(session.sessionKey) !== state) return
+      this.cancelPendingInteractions(session)
       this.cleanupAcpState(session.sessionKey, 'Antigravity ACP 进程已退出')
     })
 
@@ -791,15 +914,9 @@ export class AgyAdapter extends BaseAgentAdapter {
     session.externalSessionId = acpSessionId
     session.emit({ type: 'session_ready', externalSessionId: acpSessionId })
 
-    // Configure permission mode on ACP session
-    if (config?.permissionMode === 'allow-read-ask-write') {
-      await this.sendAcpRequest(
-        session,
-        'session/set_mode',
-        { sessionId: acpSessionId, modeId: 'accept-edits' },
-        10_000,
-      ).catch(() => {})
-    } else if (config?.permissionMode === 'ask') {
+    // Configure permission mode on ACP session.
+    // Note: `accept-edits` auto-approves file edits, so both interactive modes must use `default`.
+    if (config?.permissionMode === 'allow-read-ask-write' || config?.permissionMode === 'ask') {
       await this.sendAcpRequest(
         session,
         'session/set_mode',

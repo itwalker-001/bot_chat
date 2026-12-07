@@ -523,9 +523,8 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
     if (mode === 'allow-all') {
       args.push('--dangerously-skip-permissions')
-    } else if (mode === 'allow-read-ask-write') {
-      args.push('--permission-mode', 'acceptEdits')
     } else {
+      // acceptEdits auto-approves writes; both interactive modes must retain approvals.
       args.push('--permission-mode', 'default')
     }
 
@@ -586,6 +585,16 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       cwd,
       env: Object.keys(env).length > 0 ? env : undefined,
     }
+  }
+
+  protected override async onSessionStarted(session: ManagedSession, _input: AdapterSendInput): Promise<void> {
+    session.transport.onExit(() => {
+      if (this.sessions.get(session.sessionKey) !== session) return
+      this.cancelPendingControls(session)
+      this.streamedTextThisTurn.delete(session.sessionKey)
+      this.emittedTextThisTurn.delete(session.sessionKey)
+      this.startedTools.delete(session.sessionKey)
+    })
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {

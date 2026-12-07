@@ -108,12 +108,14 @@ const desktopApi: DesktopApi = {
   },
   git: {
     inspect: (cwd) => ipcRenderer.invoke(IPC_CHANNELS.GIT_INSPECT, cwd),
+    currentBranch: (cwd) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CURRENT_BRANCH, cwd),
     createWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CREATE_WORKTREE, input),
     removeWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_REMOVE_WORKTREE, input),
   },
   chat: {
     checkHealth: (engine) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine),
     listModels: (engine) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_LIST_MODELS, engine),
+    getQuota: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_GET_QUOTA, input),
     abort: (sessionKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ABORT, sessionKey),
     onAgentEvent: (cb) => {
       const listener = (_: unknown, ev: ScopedAgentEvent) => cb(ev)

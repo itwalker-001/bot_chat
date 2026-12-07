@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, AgentEvent, ModelOption } from '../../shared/events'
 import type {
   EngineId,
@@ -85,6 +86,10 @@ export abstract class BaseAgentAdapter {
 
   getSessionRouteKey(_hostId: string, _model?: string): string {
     return ''
+  }
+
+  async getQuotaUsage(_host: HostConfig, _model?: string, _force = false): Promise<EngineQuotaSnapshot> {
+    return { available: false, buckets: {}, fetchedAt: Date.now() }
   }
 
   protected sessions = new Map<string, ManagedSession>()

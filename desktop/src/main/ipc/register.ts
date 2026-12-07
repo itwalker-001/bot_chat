@@ -639,6 +639,14 @@ export function registerIpcHandlers(services: MainServices): void {
     return gitWorktree.inspect(execHost, cwd)
   })
 
+  ipcMain.handle(IPC_CHANNELS.GIT_CURRENT_BRANCH, async (_ev, cwd: string) => {
+    const execHost = await resolveProjectExecHost()
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return { isGitRepo: false }
+    }
+    return gitWorktree.getCurrentBranch(execHost, cwd)
+  })
+
   ipcMain.handle(
     IPC_CHANNELS.GIT_CREATE_WORKTREE,
     async (_ev, input: { repoCwd: string; branchName: string; baseRef?: string }) => {
@@ -677,6 +685,19 @@ export function registerIpcHandlers(services: MainServices): void {
     const execHost = await resolveProjectExecHost()
     return adapter.listModels(execHost)
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.CHAT_GET_QUOTA,
+    async (_ev, input: { engine: EngineId; model?: string; force?: boolean }) => {
+      const adapter = adapterRegistry.get(input.engine)
+      if (!adapter) return { available: false, buckets: {}, fetchedAt: Date.now() }
+      const execHost = await resolveProjectExecHost()
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+      return adapter.getQuotaUsage(execHost, input.model, input.force)
+    },
+  )
 
   ipcMain.handle(IPC_CHANNELS.CHAT_ABORT, async (_ev, sessionKey: string) => {
     await orchestrator.abort(sessionKey)

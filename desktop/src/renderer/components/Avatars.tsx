@@ -133,26 +133,12 @@ export function ActivityWave({ size = 13, className = '' }: { size?: number; cla
 export function AvatarChoices({
   selected,
   onSelect,
-  allowInitials = false,
 }: {
   selected?: string
   onSelect: (preset: string) => void
-  allowInitials?: boolean
 }) {
   return (
     <div className="avatar-library" role="group" aria-label="头像库">
-      {allowInitials && (
-        <button
-          type="button"
-          className={`avatar-choice ${!selected ? 'chosen-avatar' : ''}`}
-          title="文字头像"
-          aria-label="文字头像"
-          aria-pressed={!selected}
-          onClick={() => onSelect('')}
-        >
-          <span className="avatar self">我</span>
-        </button>
-      )}
       {avatarStyles.map((style) => (
         <div className="avatar-family" key={style.id}>
           <div className="library-caption">{style.label}</div>

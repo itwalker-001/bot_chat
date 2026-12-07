@@ -519,6 +519,8 @@ export class GeminiAdapter extends BaseAgentAdapter {
     const state = this.getOrCreateAcpState(session.sessionKey)
 
     session.transport.onExit(() => {
+      if (this.acpStates.get(session.sessionKey) !== state) return
+      cancelPendingAcpInteractions(session, this.pendingInteractions)
       this.cleanupAcpState(session.sessionKey, 'Gemini ACP 进程已退出')
     })
 

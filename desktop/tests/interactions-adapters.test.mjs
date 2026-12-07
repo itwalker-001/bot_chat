@@ -29,11 +29,13 @@ const { PiAdapter, DEFAULT_PI_PACKAGES, findMissingDefaultPiPackages } = loadTsM
 const { ClaudeCodeAdapter } = loadTsModule('../src/main/adapters/claude-adapter.ts')
 const { AgyAdapter, parseAcpElicitationForm } = loadTsModule('../src/main/adapters/agy-adapter.ts')
 const { GeminiAdapter } = loadTsModule('../src/main/adapters/gemini-adapter.ts')
+const { CodexAppServerAdapter } = loadTsModule('../src/main/adapters/codex-app-server-adapter.ts')
 const { BotFileStore } = loadTsModule('../src/main/storage/file-store.ts')
 
 function makeMockSession(sessionKey = 'local:dev', cwd = '/workspace') {
   const written = []
   const events = []
+  const exitHandlers = []
   const session = {
     sessionKey,
     hostId: 'local',
@@ -51,11 +53,11 @@ function makeMockSession(sessionKey = 'local:dev', cwd = '/workspace') {
       kill: () => {},
       onLine: () => {},
       onStderr: () => {},
-      onExit: () => {},
+      onExit: (cb) => { exitHandlers.push(cb) },
     },
     emit: (ev) => events.push(ev),
   }
-  return { session, written, events }
+  return { session, written, events, triggerExit: (code = 1) => { for (const cb of exitHandlers) cb(code) } }
 }
 
 class TestPiAdapter extends PiAdapter {
@@ -102,6 +104,156 @@ class TestGeminiAdapter extends GeminiAdapter {
     return this.dispatchInteractionReply(session, r)
   }
 }
+
+class TestCodexAdapter extends CodexAppServerAdapter {
+  spec(input) { return this.buildSpawnSpec(input) }
+  feed(session, obj) { this.handleProtocolLine(session, JSON.stringify(obj)) }
+  reply(session, value) { return this.dispatchInteractionReply(session, value) }
+  prompt(session, input, runId) { return this.dispatchPrompt(session, input, runId) }
+  abortTurn(session) { return this.dispatchAbort(session) }
+}
+
+test('Codex app-server handles initialize, question answers, approvals, streaming, and turn completion', async () => {
+  const adapter = new TestCodexAdapter()
+  const { session, written, events } = makeMockSession()
+  try {
+    const input = { sessionKey: session.sessionKey, host: { id: 'remote', kind: 'remote' }, cwd: '/workspace',
+      promptText: 'Hello', toolPolicy: { mode: 'allow-read-ask-write', denyTools: [], allowTools: [] } }
+    assert.deepEqual((await adapter.spec(input)).args, ['app-server'])
+    assert.equal(adapter.getCapabilities().toolApproval, true)
+    const started = adapter.onSessionStarted(session, input)
+    assert.equal(written[0].method, 'initialize')
+    adapter.feed(session, { id: written[0].id, result: {} })
+    await Promise.resolve()
+    assert.equal(written[1].method, 'initialized')
+    assert.equal(written[2].method, 'thread/start')
+    assert.equal(written[2].params.approvalPolicy, 'on-request')
+    assert.equal(written[2].params.sandbox, 'read-only')
+    adapter.feed(session, { id: written[2].id, result: { thread: { id: 'thread-1' } } })
+    await started
+    assert.equal(events.at(-1).externalSessionId, 'thread-1')
+    const sent = adapter.prompt(session, input, 'run-1')
+    assert.equal(written.at(-1).method, 'turn/start')
+    assert.equal(written.at(-1).params.sandboxPolicy.type, 'readOnly')
+    adapter.feed(session, { id: written.at(-1).id, result: { turn: { id: 'turn-1' } } })
+    await sent
+    adapter.feed(session, { method: 'item/tool/requestUserInput', id: 77, params: { threadId: 'thread-1',
+      questions: [{ id: 'db', header: 'Database', question: 'Which database?', isOther: true,
+        options: [{ label: 'SQLite', description: 'Embedded' }, { label: 'Postgres' }] }] } })
+    const question = events.at(-1)
+    assert.equal(question.kind, 'question')
+    assert.equal(question.questions[0].allowFreeText, true)
+    await adapter.reply(session, { requestId: question.requestId, answers: [{ questionId: 'db', optionIds: ['SQLite'] }] })
+    assert.deepEqual(written.at(-1), { id: 77, result: { answers: { db: { answers: ['SQLite'] } } } })
+    adapter.feed(session, { method: 'item/commandExecution/requestApproval', id: 78,
+      params: { threadId: 'thread-1', command: 'echo ok' } })
+    assert.equal(events.at(-1).kind, 'approval')
+    await adapter.reply(session, { requestId: 'codex-78', optionId: 'accept' })
+    assert.deepEqual(written.at(-1), { id: 78, result: { decision: 'accept' } })
+    adapter.feed(session, { method: 'item/fileChange/requestApproval', id: 79,
+      params: { threadId: 'thread-1', availableDecisions: ['accept', 'decline'] } })
+    assert.deepEqual(events.at(-1).options.map((o) => o.id), ['decline', 'accept'])
+    await assert.rejects(adapter.reply(session, { requestId: 'codex-79', optionId: 'acceptForSession' }), /无效/)
+    await adapter.reply(session, { requestId: 'codex-79', optionId: 'decline' })
+    assert.deepEqual(written.at(-1), { id: 79, result: { decision: 'decline' } })
+    adapter.feed(session, { method: 'item/agentMessage/delta', params: { threadId: 'thread-1', itemId: 'a', delta: 'Hi' } })
+    assert.equal(events.at(-1).delta, 'Hi')
+    adapter.feed(session, { method: 'turn/completed', params: { threadId: 'thread-1', turn: { status: 'completed' } } })
+    assert.equal(events.at(-1).type, 'turn_end')
+    assert.equal(session.busy, false)
+  } finally { await adapter.disposeAll() }
+})
+
+test('Codex app-server handles serverRequest/resolved, abort/exit prompt cleanup, foreign session IDs, and resume errors', async () => {
+  const adapter = new TestCodexAdapter()
+  const { session, written, events, triggerExit } = makeMockSession('remote:codex-lc')
+  try {
+    // Foreign .jsonl session ID should start a new thread instead of calling thread/resume
+    const input = {
+      sessionKey: session.sessionKey,
+      host: { id: 'remote', kind: 'remote' },
+      cwd: '/workspace',
+      externalSessionId: '/tmp/pi-session.jsonl',
+      promptText: 'Hello',
+      toolPolicy: { mode: 'allow-read-ask-write', denyTools: [], allowTools: [] },
+    }
+    await adapter.spec(input)
+    const started = adapter.onSessionStarted(session, input)
+    adapter.feed(session, { id: written[0].id, result: {} })
+    await Promise.resolve()
+    assert.equal(written[2].method, 'thread/start')
+    adapter.feed(session, { id: written[2].id, result: { thread: { id: 'thread-lc' } } })
+    await started
+
+    const sent = adapter.prompt(session, input, 'run-1')
+    adapter.feed(session, { id: written.at(-1).id, result: { turn: { id: 'turn-lc' } } })
+    await sent
+
+    // 1. serverRequest/resolved cancels pending prompt
+    adapter.feed(session, {
+      method: 'item/commandExecution/requestApproval',
+      id: 91,
+      params: { threadId: 'thread-lc', command: 'ls' },
+    })
+    assert.equal(events.at(-1).kind, 'approval')
+    adapter.feed(session, {
+      method: 'serverRequest/resolved',
+      params: { threadId: 'thread-lc', requestId: 91 },
+    })
+    assert.deepEqual(events.at(-1), { type: 'interaction_cancelled', runId: 'run-1', requestId: 'codex-91' })
+
+    // 2. dispatchAbort cancels pending prompts on wire before sending turn/interrupt
+    adapter.feed(session, {
+      method: 'item/tool/requestUserInput',
+      id: 92,
+      params: {
+        threadId: 'thread-lc',
+        questions: [{ id: 'q1', question: 'Pick one', options: [{ label: 'A' }] }],
+      },
+    })
+    await assert.rejects(
+      adapter.reply(session, { requestId: 'codex-92', answers: [{ questionId: 'q1', optionIds: [] }] }),
+      /不能为空/,
+    )
+    const abortPromise = adapter.abortTurn(session)
+    const cancelWire = written.find((m) => m.id === 92 && m.error?.code === -32001)
+    assert.ok(cancelWire)
+    assert.deepEqual(events.at(-1), { type: 'interaction_cancelled', runId: 'run-1', requestId: 'codex-92' })
+    const interruptReq = written.at(-1)
+    assert.equal(interruptReq.method, 'turn/interrupt')
+    adapter.feed(session, { id: interruptReq.id, result: {} })
+    await abortPromise
+
+    // 3. Unexpected process exit emits interaction_cancelled for pending prompts
+    adapter.feed(session, {
+      method: 'item/fileChange/requestApproval',
+      id: 93,
+      params: { threadId: 'thread-lc' },
+    })
+    triggerExit(1)
+    assert.deepEqual(events.at(-1), { type: 'interaction_cancelled', runId: 'run-1', requestId: 'codex-93' })
+
+    // 4. Failed thread/resume surfaces a clear error
+    const resumeMock = makeMockSession('remote:codex-resume')
+    const resumeInput = {
+      sessionKey: resumeMock.session.sessionKey,
+      host: { id: 'remote', kind: 'remote' },
+      cwd: '/workspace',
+      externalSessionId: 'thread-missing',
+      promptText: 'Hi',
+      toolPolicy: { mode: 'allow-read-ask-write', denyTools: [], allowTools: [] },
+    }
+    await adapter.spec(resumeInput)
+    const resumePromise = adapter.onSessionStarted(resumeMock.session, resumeInput)
+    adapter.feed(resumeMock.session, { id: resumeMock.written[0].id, result: {} })
+    await Promise.resolve()
+    assert.equal(resumeMock.written[2].method, 'thread/resume')
+    adapter.feed(resumeMock.session, { id: resumeMock.written[2].id, error: { message: 'thread not found' } })
+    await assert.rejects(resumePromise, /Codex 会话恢复失败.*thread not found/)
+  } finally {
+    await adapter.disposeAll()
+  }
+})
 
 test('PiAdapter handles guard 3-option approval, select, input, editor, notify, and unknown auto-cancel', async () => {
   const adapter = new TestPiAdapter()
@@ -523,6 +675,39 @@ test('AgyAdapter ACP handles request_permission (approval + interaction_*), elic
   const { session, written, events } = makeMockSession()
   try {
     assert.equal(adapter.getCapabilities().toolApproval, true)
+
+    // 0. denyTools must be rejected explicitly; allow-read-ask-write must use `default` mode (not `accept-edits`)
+    await assert.rejects(
+      adapter.spec({
+        sessionKey: 'remote:agy-deny',
+        host: { id: 'r1', name: 'R', kind: 'remote', status: 'connected' },
+        botId: 'dev',
+        cwd: '/srv/app',
+        promptText: 'hi',
+        toolPolicy: { mode: 'allow-read-ask-write', allowTools: [], denyTools: ['bash'] },
+      }),
+      /denyTools/,
+    )
+    const modeMock = makeMockSession('remote:agy-mode')
+    const modeInput = {
+      sessionKey: modeMock.session.sessionKey,
+      host: { id: 'r1', name: 'R', kind: 'remote', status: 'connected' },
+      botId: 'dev',
+      cwd: '/srv/app',
+      promptText: 'hi',
+      toolPolicy: { mode: 'allow-read-ask-write', allowTools: ['read'], denyTools: [] },
+    }
+    await adapter.spec(modeInput)
+    const modeStart = adapter.onSessionStarted(modeMock.session, modeInput)
+    adapter.feed(modeMock.session, { jsonrpc: '2.0', id: modeMock.written[0].id, result: {} })
+    await new Promise((r) => setImmediate(r))
+    adapter.feed(modeMock.session, { jsonrpc: '2.0', id: modeMock.written[1].id, result: { sessionId: 'agy-s1' } })
+    await new Promise((r) => setImmediate(r))
+    const setModeReq = modeMock.written.find((m) => m.method === 'session/set_mode')
+    assert.ok(setModeReq)
+    assert.equal(setModeReq.params.modeId, 'default')
+    adapter.feed(modeMock.session, { jsonrpc: '2.0', id: setModeReq.id, result: {} })
+    await modeStart
 
     // 1. Tool approval with agy.security.warning
     adapter.feed(session, {
