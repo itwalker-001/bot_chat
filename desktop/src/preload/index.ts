@@ -52,6 +52,11 @@ const desktopApi: DesktopApi = {
     apply: (hostId, draft, confirmed) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_APPLY, hostId, draft, confirmed),
     lookupModel: (modelId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, modelId),
   },
+  cliRelay: {
+    get: (hostId, engine) => ipcRenderer.invoke(IPC_CHANNELS.CLI_RELAY_GET, hostId, engine),
+    save: (hostId, engine, draft) => ipcRenderer.invoke(IPC_CHANNELS.CLI_RELAY_SAVE, hostId, engine, draft),
+    fetchGeminiModels: (input) => ipcRenderer.invoke(IPC_CHANNELS.CLI_RELAY_FETCH_GEMINI_MODELS, input),
+  },
   workspace: {
     load: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LOAD, hostId),
     createBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_BOT, input),

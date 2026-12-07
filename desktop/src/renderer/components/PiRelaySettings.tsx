@@ -17,14 +17,35 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react'
-import type { HostConfig } from '../../shared/types'
+import type { EngineId, HostConfig } from '../../shared/types'
 import type { PiExistingProvider, PiRelayDraft, PiRelayModel } from '../../shared/ipc'
+import type { CliRelayEngine } from '../../shared/cli-relay'
+import { CliAdapterRelayPanel } from './CliAdapterRelayPanel'
+import { EngineIcon, RelayBrandIcon } from './ModelFields'
+
+type AdapterTabId = 'pi' | CliRelayEngine
+
+const ADAPTER_TABS: { id: AdapterTabId; label: string }[] = [
+  { id: 'pi', label: 'Pi' },
+  { id: 'claude-code', label: 'Claude Code' },
+  { id: 'gemini', label: 'Gemini CLI' },
+  { id: 'agy', label: 'Antigravity' },
+]
 
 const emptyModel = (): PiRelayModel => ({ id: '', contextWindow: '', maxTokens: '', reasoning: false, imageInput: false })
 const blank = (): PiRelayDraft => ({ name: 'Pi 中转站', baseUrl: '', api: 'openai-completions', keys: [], removedProviderIds: [] })
 
-export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: boolean }) {
+export function PiRelaySettings({
+  hosts,
+  open,
+  onModelsChanged,
+}: {
+  hosts: HostConfig[]
+  open: boolean
+  onModelsChanged?: (engine: EngineId) => void
+}) {
   const [hostId, setHostId] = useState('local')
+  const [activeAdapter, setActiveAdapter] = useState<AdapterTabId>('pi')
   const [draft, setDraft] = useState<PiRelayDraft>(blank)
   const [configSource, setConfigSource] = useState<'botchat' | 'existing' | 'empty'>('empty')
   const [otherProviders, setOtherProviders] = useState<PiExistingProvider[]>([])
@@ -39,7 +60,7 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
   const isRemoteDisconnected = !!host && host.kind === 'remote' && host.status !== 'connected'
 
   useEffect(() => {
-    if (!open || !host) return
+    if (!open || !host || activeAdapter !== 'pi') return
     let cancelled = false
     setPhase('edit')
     setConfirmed(false)
@@ -94,7 +115,7 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
     return () => {
       cancelled = true
     }
-  }, [host?.id, host?.status, open])
+  }, [host?.id, host?.status, open, activeAdapter])
 
   function updateKey(id: string, patch: Partial<PiRelayDraft['keys'][number]>) {
     setDraft((d) => ({ ...d, keys: d.keys.map((k) => (k.id === id ? { ...k, ...patch } : k)) }))
@@ -211,6 +232,7 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
       }))
       setVisibleSecrets({})
       setPhase('edit')
+      onModelsChanged?.('pi')
     } catch (err) {
       setNotice({ tone: 'error', text: `应用失败：${String(err)}` })
     } finally {
@@ -265,9 +287,25 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
 
       <div className="pi-relay-main">
         <div className="pi-relay-adapter-bar">
-          <div className="pi-relay-adapter-tabs">
-            <span className="pi-relay-adapter-pill is-active">Pi 适配器</span>
-            <span className="pi-relay-adapter-pill is-soon">更多适配器即将接入</span>
+          <div className="pi-relay-adapter-tabs" role="tablist" aria-label="适配器配置">
+            {ADAPTER_TABS.map((tab) => {
+              const active = activeAdapter === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`pi-relay-adapter-pill ${active ? 'is-active' : 'is-clickable'}`}
+                  onClick={() => setActiveAdapter(tab.id)}
+                >
+                  <span className="pi-relay-adapter-pill-icon" aria-hidden="true">
+                    <EngineIcon engine={tab.id} />
+                  </span>
+                  <span>{tab.label}</span>
+                </button>
+              )
+            })}
           </div>
           {host && (
             <span className="pi-relay-target-badge">
@@ -277,7 +315,16 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
           )}
         </div>
 
-        <div className="pi-relay-scroll">
+        {activeAdapter !== 'pi' ? (
+          <CliAdapterRelayPanel
+            host={host}
+            engine={activeAdapter}
+            open={open}
+            onSaved={(eng) => onModelsChanged?.(eng)}
+          />
+        ) : (
+          <>
+            <div className="pi-relay-scroll">
           {loading ? (
             <div className="pi-relay-loading">
               <Loader2 size={18} className="spin" />
@@ -387,7 +434,13 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
                         <section className="pi-relay-key-card" key={key.id}>
                           <div className="pi-relay-key-head">
                             <div className="pi-relay-key-badge">
-                              <KeyRound size={13} />
+                              <RelayBrandIcon
+                                id={key.providerId}
+                                name={key.label || draft.name}
+                                baseUrl={draft.baseUrl}
+                                size={15}
+                                fallback={<KeyRound size={13} />}
+                              />
                               <span>{key.providerId ? `原有配置 · ${key.providerId}` : `Key #${i + 1}`}</span>
                               {key.label.trim() && key.label.trim() !== key.providerId && (
                                 <span className="pi-relay-key-label-tag">{key.label.trim()}</span>
@@ -584,6 +637,12 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
                     {otherProviders.map((p) => (
                       <div key={p.providerId} className="pi-relay-other-item">
                         <div className="pi-relay-other-top">
+                          <RelayBrandIcon
+                            id={p.providerId}
+                            name={p.name}
+                            baseUrl={p.baseUrl}
+                            size={14}
+                          />
                           <strong>{p.name || p.providerId}</strong>
                           <span className="pi-relay-key-label-tag">{p.api}</span>
                           {p.hasSecret && <span className="pi-relay-secret-saved-tag">已配置密钥</span>}
@@ -713,6 +772,8 @@ export function PiRelaySettings({ hosts, open }: { hosts: HostConfig[]; open: bo
             )}
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   )

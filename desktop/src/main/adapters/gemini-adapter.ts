@@ -3,9 +3,24 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
+import {
+  encodeOfficialModelId,
+  encodeRelayModelId,
+  OFFICIAL_PROFILE_ID,
+  resolveEffectiveModelRoute,
+} from '../../shared/cli-relay'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import type { SshPool } from '../runtime/ssh-pool'
+import type { CliRelayStore } from '../storage/cli-relay-store'
+import {
+  cancelPendingAcpInteractions,
+  handleAcpIncomingRequest,
+  handleAcpSessionUpdateNotification,
+  replyToAcpInteraction,
+  type PendingAcpInteraction,
+} from './acp-helpers'
 import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -104,27 +119,68 @@ export function parseGeminiModels(raw: string): ModelOption[] {
   return models
 }
 
-function summarizeParameters(parameters: unknown): string {
-  if (!parameters || typeof parameters !== 'object') return ''
-  const rec = parameters as Record<string, unknown>
-  for (const key of ['command', 'file_path', 'path', 'dir_path', 'pattern', 'query', 'url', 'description']) {
-    if (typeof rec[key] === 'string') return rec[key].slice(0, 140)
-  }
-  return JSON.stringify(parameters).slice(0, 140)
+const OFFICIAL_GEMINI_ENV: Record<string, string> = {
+  GEMINI_CLI_AUTH_OVERRIDE: 'oauth-personal',
+  GOOGLE_GEMINI_BASE_URL: '',
+  GEMINI_API_KEY: '',
+  GEMINI_MODEL: '',
 }
 
-function errorMessage(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (value && typeof value === 'object' && typeof (value as Record<string, unknown>).message === 'string') {
-    return (value as { message: string }).message
-  }
-  return ''
+interface GeminiSessionConfig {
+  externalSessionId?: string
+  permissionMode: 'allow-all' | 'allow-read-ask-write' | 'ask'
+  model?: string
 }
 
-/** One headless process per turn; subsequent turns use the exact init.session_id. */
+interface GeminiAcpState {
+  sessionId: string
+  systemInjected: boolean
+  nextRpcId: number
+  pendingClientRpc: Map<
+    string,
+    {
+      resolve: (result: unknown) => void
+      reject: (err: Error) => void
+      timer?: NodeJS.Timeout
+    }
+  >
+}
+
+/**
+ * Gemini CLI adapter using native Agent Client Protocol (`gemini --acp`)
+ * for persistent multi-turn sessions, streaming, tool approvals (`session/request_permission`),
+ * and interactive form prompts (`elicitation/create`).
+ */
 export class GeminiAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'gemini'
-  private readonly reportedErrors = new WeakSet<ManagedSession>()
+  private readonly pendingConfigs = new Map<string, GeminiSessionConfig>()
+  private readonly acpStates = new Map<string, GeminiAcpState>()
+  private readonly startedTools = new Map<string, Set<string>>()
+  private readonly pendingInteractions = new Map<string, Map<string, PendingAcpInteraction>>()
+  private readonly cliRelayStore?: CliRelayStore
+
+  constructor(sshPool?: SshPool, cliRelayStore?: CliRelayStore) {
+    super(sshPool)
+    this.cliRelayStore = cliRelayStore
+  }
+
+  override getSessionRouteKey(hostId: string, model?: string): string {
+    if (!this.cliRelayStore) return ''
+    const cfg = this.cliRelayStore.getResolvedConfig(hostId, 'gemini')
+    const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+    const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+    try {
+      return resolveEffectiveModelRoute(
+        model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      ).routeKey
+    } catch {
+      return 'invalid'
+    }
+  }
 
   getCapabilities(): AdapterCapabilities {
     return {
@@ -132,7 +188,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
       sessionResume: true,
       terminalAttach: true,
       customModelId: true,
-      toolApproval: false,
+      toolApproval: true,
       hotModelSwitch: false,
     }
   }
@@ -223,24 +279,23 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
   }
 
-  async listModels(host: HostConfig): Promise<ModelOption[]> {
-    // 1. If a custom Gemini gateway (GOOGLE_GEMINI_BASE_URL) is configured in ~/.gemini/.env,
-    //    query its live /v1beta/models endpoint first because `gemini --list-models` only prints hardcoded Google defaults.
-    const [configuredModel, gatewayModels] = await Promise.all([
-      this.readConfiguredModel(host),
-      this.fetchGatewayModels(host),
-    ])
-    if (gatewayModels.length > 0) {
-      return pinConfiguredModel(gatewayModels, configuredModel)
-    }
-
-    // 2. Otherwise query Gemini CLI's own catalog.
+  private async listOfficialModels(host: HostConfig, isolateOfficial: boolean): Promise<ModelOption[]> {
+    const configuredModel = isolateOfficial ? '' : await this.readConfiguredModel(host)
     try {
       let raw: string
       if (host.kind === 'remote') {
         if (!this.sshPool?.isConnected(host.id)) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         const prefix = await this.buildRemotePathPrefix(host.id)
-        const result = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${prefix}gemini --list-models`)}`, 15000)
+        const envPrefix = isolateOfficial
+          ? Object.entries(OFFICIAL_GEMINI_ENV)
+              .map(([k, v]) => `export ${k}=${shellQuote(v)}; `)
+              .join('')
+          : ''
+        const result = await this.sshPool.execCommand(
+          host.id,
+          `bash -lc ${shellQuote(`${prefix}${envPrefix}gemini --list-models`)}`,
+          15000,
+        )
         if (result.code !== 0) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         raw = result.stdout
       } else {
@@ -251,7 +306,11 @@ export class GeminiAdapter extends BaseAgentAdapter {
           timeout: 15000,
           shell: cmd.shell,
           windowsHide: true,
-          env: { ...process.env, PATH: resolveLoginShellPath() },
+          env: {
+            ...process.env,
+            PATH: resolveLoginShellPath(),
+            ...(isolateOfficial ? OFFICIAL_GEMINI_ENV : {}),
+          },
         })
         raw = result.stdout
       }
@@ -263,64 +322,392 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
   }
 
+  async listModels(host: HostConfig): Promise<ModelOption[]> {
+    if (!this.cliRelayStore) {
+      const [configuredModel, gatewayModels] = await Promise.all([
+        this.readConfiguredModel(host),
+        this.fetchGatewayModels(host),
+      ])
+      if (gatewayModels.length > 0) {
+        return pinConfiguredModel(gatewayModels, configuredModel)
+      }
+      return this.listOfficialModels(host, false)
+    }
+
+    const cfg = this.cliRelayStore.getResolvedConfig(host.id, 'gemini')
+    const enabledRelays = cfg.relays.filter((r) => r.enabled)
+    const includeOfficial =
+      cfg.officialEnabled && (cfg.coexistInModelPicker || cfg.activeProfileId === OFFICIAL_PROFILE_ID)
+    const officialRaw = includeOfficial ? await this.listOfficialModels(host, true) : []
+    const officialModels: ModelOption[] = officialRaw.map((m) => ({
+      ...m,
+      id: encodeOfficialModelId(m.modelId),
+      provider: '官方',
+    }))
+
+    const buildRelayOptions = (relay: typeof cfg.relays[number]): ModelOption[] => {
+      const ids = relay.models.length > 0 ? relay.models : ['auto']
+      return ids.map((mid) => ({
+        id: encodeRelayModelId(relay.id, mid),
+        provider: relay.name,
+        modelId: mid,
+        label: mid === 'auto' && relay.models.length === 0 ? '默认模型 (auto)' : mid,
+        supportedEfforts: [],
+      }))
+    }
+
+    if (!cfg.coexistInModelPicker) {
+      if (cfg.activeProfileId === OFFICIAL_PROFILE_ID) {
+        return officialModels
+      }
+      const activeRelay = enabledRelays.find((r) => r.id === cfg.activeProfileId)
+      return activeRelay ? buildRelayOptions(activeRelay) : officialModels
+    }
+
+    const out: ModelOption[] = []
+    if (cfg.activeProfileId === OFFICIAL_PROFILE_ID) {
+      out.push(...officialModels)
+      for (const relay of enabledRelays) {
+        out.push(...buildRelayOptions(relay))
+      }
+    } else {
+      const activeRelay = enabledRelays.find((r) => r.id === cfg.activeProfileId)
+      if (activeRelay) out.push(...buildRelayOptions(activeRelay))
+      out.push(...officialModels)
+      for (const relay of enabledRelays) {
+        if (relay.id !== cfg.activeProfileId) {
+          out.push(...buildRelayOptions(relay))
+        }
+      }
+    }
+    return out
+  }
+
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
     if (input.toolPolicy?.denyTools?.length) {
-      throw new Error('Gemini CLI 非交互适配器暂不支持逐工具禁用规则，拒绝启动以避免绕过权限策略。')
+      throw new Error('Gemini CLI 适配器暂不支持逐工具禁用规则，拒绝启动以避免绕过权限策略。')
     }
-    const args = ['--output-format', 'stream-json']
-    if (input.model?.trim()) args.push('--model', input.model.trim())
+    const args = ['--acp']
+    let env: Record<string, string> | undefined
+    let effectiveModel = input.model?.trim() ?? ''
+
+    if (this.cliRelayStore) {
+      const cfg = this.cliRelayStore.getResolvedConfig(input.host.id, 'gemini')
+      const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+      const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+      const route = resolveEffectiveModelRoute(
+        input.model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      )
+      effectiveModel = route.rawModelId
+      if (route.mode === 'relay') {
+        const relay = cfg.relays.find((r) => r.id === route.relayId)
+        if (!relay) {
+          throw new Error('所选 Gemini 中转站配置不存在，请在适配器设置中检查。')
+        }
+        if (!relay.secret) {
+          throw new Error(`Gemini 中转站「${relay.name}」未配置 API Key。`)
+        }
+        env = {
+          GEMINI_CLI_AUTH_OVERRIDE: 'gemini-api-key',
+          GOOGLE_GEMINI_BASE_URL: relay.baseUrl,
+          GEMINI_API_KEY: relay.secret,
+          GEMINI_MODEL: '',
+        }
+      } else {
+        env = { ...OFFICIAL_GEMINI_ENV }
+      }
+    }
+
+    if (effectiveModel) args.push('--model', effectiveModel)
+
     const sessionId = input.externalSessionId?.trim()
     // Never accept "latest", numeric indexes or a foreign engine's session path.
     if (sessionId) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) {
         throw new Error('无效的 Gemini 会话 ID，请新建会话后重试。')
       }
-      args.push('--resume', sessionId)
     }
-    // In default headless mode, tools requiring confirmation are denied rather
-    // than auto-approved. Do not map ask-write to auto_edit (which permits writes).
-    args.push('--approval-mode', input.toolPolicy?.mode === 'allow-all' ? 'yolo' : 'default')
-    if (input.host.kind === 'remote') return { command: 'gemini', args, cwd: input.cwd || '~' }
+
+    const permissionMode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
+    args.push('--approval-mode', permissionMode === 'allow-all' ? 'yolo' : 'default')
+
+    this.pendingConfigs.set(input.sessionKey, {
+      externalSessionId: sessionId || undefined,
+      permissionMode,
+      model: effectiveModel || undefined,
+    })
+
+    if (input.host.kind === 'remote') {
+      return { command: 'gemini', args, cwd: input.cwd || '~', ...(env ? { env } : {}) }
+    }
     const bin = resolveExecutable('gemini')
     if (!bin) throw new Error('未找到 gemini 可执行文件，请先安装并登录 Gemini CLI')
     const resolvedCwd = expandTilde(input.cwd || '~')
-    return { command: bin, args, cwd: fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir() }
+    return { command: bin, args, cwd: fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir(), ...(env ? { env } : {}) }
+  }
+
+  private getOrCreateAcpState(sessionKey: string): GeminiAcpState {
+    let state = this.acpStates.get(sessionKey)
+    if (!state) {
+      state = {
+        sessionId: '',
+        systemInjected: false,
+        nextRpcId: 1,
+        pendingClientRpc: new Map(),
+      }
+      this.acpStates.set(sessionKey, state)
+    }
+    return state
+  }
+
+  private sendAcpRequest(
+    session: ManagedSession,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number | null = 30_000,
+  ): Promise<unknown> {
+    const state = this.getOrCreateAcpState(session.sessionKey)
+    const id = state.nextRpcId++
+    const key = String(id)
+    return new Promise((resolve, reject) => {
+      const timer =
+        timeoutMs !== null
+          ? setTimeout(() => {
+              state.pendingClientRpc.delete(key)
+              reject(new Error(`Gemini ACP 请求超时 (${method})`))
+            }, timeoutMs)
+          : undefined
+      state.pendingClientRpc.set(key, { resolve, reject, timer })
+      try {
+        session.transport.writeLine(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method,
+            params,
+          }),
+        )
+      } catch (err) {
+        if (timer) clearTimeout(timer)
+        state.pendingClientRpc.delete(key)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
+  private cleanupAcpState(sessionKey: string, reason = 'Gemini ACP 会话已关闭'): void {
+    const state = this.acpStates.get(sessionKey)
+    if (state) {
+      for (const pending of state.pendingClientRpc.values()) {
+        if (pending.timer) clearTimeout(pending.timer)
+        pending.reject(new Error(reason))
+      }
+      state.pendingClientRpc.clear()
+      this.acpStates.delete(sessionKey)
+    }
+    this.pendingConfigs.delete(sessionKey)
+    this.startedTools.delete(sessionKey)
+    this.pendingInteractions.delete(sessionKey)
+  }
+
+  protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
+    const config = this.pendingConfigs.get(session.sessionKey)
+    const state = this.getOrCreateAcpState(session.sessionKey)
+
+    session.transport.onExit(() => {
+      this.cleanupAcpState(session.sessionKey, 'Gemini ACP 进程已退出')
+    })
+
+    await this.sendAcpRequest(
+      session,
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientCapabilities: {
+          elicitation: { form: {} },
+        },
+        clientInfo: {
+          name: 'bot-chat',
+          version: '0.4.0',
+        },
+      },
+      15_000,
+    )
+
+    let sessionCwd = session.cwd
+    if (input.host.kind === 'remote' && (!sessionCwd || sessionCwd === '~' || sessionCwd.startsWith('~/'))) {
+      if (this.sshPool?.isConnected(input.host.id)) {
+        try {
+          const remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
+          sessionCwd =
+            !sessionCwd || sessionCwd === '~'
+              ? remoteHome
+              : path.posix.join(remoteHome, sessionCwd.slice(2))
+        } catch {
+          // keep original cwd
+        }
+      }
+    } else if (input.host.kind !== 'remote') {
+      const expanded = expandTilde(sessionCwd || '~')
+      sessionCwd = fs.existsSync(expanded) ? expanded : os.homedir()
+    }
+
+    let acpSessionId = ''
+    if (config?.externalSessionId) {
+      try {
+        const loadRes = (await this.sendAcpRequest(
+          session,
+          'session/load',
+          {
+            sessionId: config.externalSessionId,
+            cwd: sessionCwd,
+            mcpServers: [],
+          },
+          20_000,
+        )) as Record<string, unknown> | undefined
+        acpSessionId =
+          typeof loadRes?.sessionId === 'string' && loadRes.sessionId
+            ? loadRes.sessionId
+            : config.externalSessionId
+      } catch {
+        // Session not found or expired: fall back to a fresh session
+      }
+    }
+
+    if (!acpSessionId) {
+      const newRes = (await this.sendAcpRequest(
+        session,
+        'session/new',
+        {
+          cwd: sessionCwd,
+          mcpServers: [],
+        },
+        20_000,
+      )) as Record<string, unknown> | undefined
+      acpSessionId = typeof newRes?.sessionId === 'string' ? newRes.sessionId : ''
+    }
+
+    if (!acpSessionId) {
+      throw new Error('Gemini ACP 未返回有效的 sessionId')
+    }
+
+    state.sessionId = acpSessionId
+    session.externalSessionId = acpSessionId
+    session.emit({ type: 'session_ready', externalSessionId: acpSessionId })
+
+    if (config?.permissionMode === 'allow-all') {
+      await this.sendAcpRequest(
+        session,
+        'session/set_mode',
+        { sessionId: acpSessionId, modeId: 'yolo' },
+        10_000,
+      ).catch(() => {})
+    }
+    if (config?.model) {
+      await this.sendAcpRequest(
+        session,
+        'session/set_model',
+        { sessionId: acpSessionId, modelId: config.model },
+        10_000,
+      ).catch(() => {})
+    }
+  }
+
+  protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {
+    await this.disposeSession(session.sessionKey)
   }
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
-    // Piped stdin selects headless mode and avoids command-line length limits.
-    // Refresh managed role/memory context on every turn, including resumed ones.
-    const payload = input.systemPrompt?.trim()
-      ? `<system_context>\n${input.systemPrompt.trim()}\n</system_context>\n\n${input.promptText}`
-      : input.promptText
-    session.emit({ type: 'turn_start', runId })
-    if (input.toolPolicy?.mode !== 'allow-all') {
-      session.emit({ type: 'status_notice', runId, text: 'Gemini CLI 非交互模式不支持桌面审批，需要确认的工具操作将被拒绝。' })
+    const state = this.acpStates.get(session.sessionKey)
+    if (!state?.sessionId) {
+      throw new Error('Gemini ACP 会话尚未就绪')
     }
-    session.transport.writeLine(payload)
-    session.transport.endStdin?.()
+
+    const shouldInjectSystem = Boolean(input.systemPrompt?.trim()) && !state.systemInjected
+    const textContent = shouldInjectSystem
+      ? `<system_context>\n${input.systemPrompt!.trim()}\n</system_context>\n\n${input.promptText}`
+      : input.promptText
+    if (shouldInjectSystem) {
+      state.systemInjected = true
+    }
+
+    const promptBlocks: Array<Record<string, unknown>> = []
+    const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
+    for (const att of imageAtts) {
+      promptBlocks.push({
+        type: 'image',
+        data: fs.readFileSync(att.path).toString('base64'),
+        mimeType: att.mimeType || 'image/png',
+      })
+    }
+    promptBlocks.push({
+      type: 'text',
+      text: textContent || '请查看附件内容。',
+    })
+
+    this.startedTools.set(session.sessionKey, new Set())
+    session.emit({ type: 'turn_start', runId })
+
+    void this.sendAcpRequest(
+      session,
+      'session/prompt',
+      {
+        sessionId: state.sessionId,
+        prompt: promptBlocks,
+      },
+      null,
+    )
+      .then((res) => {
+        if (session.activeRunId !== runId) return
+        const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
+        const stopReason = typeof rec?.stopReason === 'string' ? rec.stopReason : ''
+        cancelPendingAcpInteractions(session, this.pendingInteractions)
+        this.startedTools.delete(session.sessionKey)
+        session.busy = false
+        session.activeRunId = null
+        session.emit({
+          type: 'turn_end',
+          runId,
+          aborted: stopReason === 'cancelled',
+        })
+      })
+      .catch((err) => {
+        if (session.activeRunId !== runId) return
+        const msg = err instanceof Error ? err.message : String(err)
+        cancelPendingAcpInteractions(session, this.pendingInteractions)
+        this.startedTools.delete(session.sessionKey)
+        session.busy = false
+        session.activeRunId = null
+        session.emit({ type: 'error', runId, message: msg })
+        session.emit({ type: 'turn_end', runId, aborted: true })
+      })
   }
 
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
-    this.finishTurn(session, true)
-    session.transport.kill('SIGINT')
-    const timer = setTimeout(() => {
-      if (session.transport.isAlive()) session.transport.kill('SIGKILL')
-    }, 3000)
-    timer.unref()
+    cancelPendingAcpInteractions(session, this.pendingInteractions)
+    const state = this.acpStates.get(session.sessionKey)
+    if (state?.sessionId && session.transport?.isAlive()) {
+      try {
+        session.transport.writeLine(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'session/cancel',
+            params: { sessionId: state.sessionId },
+          }),
+        )
+      } catch {
+        // Ignore write error
+      }
+    }
+    this.startedTools.delete(session.sessionKey)
   }
 
-  protected async dispatchInteractionReply(_session: ManagedSession, _reply: InteractionReply): Promise<void> {
-    throw new Error('Gemini CLI 非交互模式不支持桌面审批回复')
-  }
-
-  private finishTurn(session: ManagedSession, aborted = false): void {
-    const runId = session.activeRunId
-    if (!runId) return
-    session.busy = false
-    session.activeRunId = null
-    if (this.sessions.get(session.sessionKey) === session) this.sessions.delete(session.sessionKey)
-    session.emit({ type: 'turn_end', runId, ...(aborted ? { aborted: true } : {}) })
+  protected async dispatchInteractionReply(session: ManagedSession, reply: InteractionReply): Promise<void> {
+    replyToAcpInteraction(session, this.pendingInteractions, reply)
   }
 
   protected handleProtocolLine(session: ManagedSession, line: string): void {
@@ -330,58 +717,44 @@ export class GeminiAdapter extends BaseAgentAdapter {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
       msg = parsed as Record<string, unknown>
     } catch {
-      return // Ignore CLI diagnostics on stdout, but never expose unparsed content.
+      return
     }
-    const runId = session.activeRunId
-    if (!runId) return
-    switch (msg.type) {
-      case 'init':
-        if (typeof msg.session_id === 'string' && msg.session_id) {
-          session.externalSessionId = msg.session_id
-          session.emit({ type: 'session_ready', externalSessionId: msg.session_id })
-        }
-        break
-      case 'message':
-        if (msg.role === 'assistant' && typeof msg.content === 'string' && msg.content) {
-          session.emit({ type: 'text_delta', runId, delta: msg.content })
-        }
-        break
-      case 'tool_use':
-        if (typeof msg.tool_id === 'string') {
-          session.emit({
-            type: 'tool_start', runId, toolId: msg.tool_id,
-            name: typeof msg.tool_name === 'string' ? msg.tool_name : 'tool',
-            target: summarizeParameters(msg.parameters),
-          })
-        }
-        break
-      case 'tool_result':
-        if (typeof msg.tool_id === 'string') {
-          const output = typeof msg.output === 'string' ? msg.output : ''
-          session.emit({
-            type: 'tool_end', runId, toolId: msg.tool_id,
-            output: (errorMessage(msg.error) || output).slice(0, 800),
-            ok: msg.status === 'success' && !msg.error,
-          })
-        }
-        break
-      case 'error':
-        if (msg.severity === 'warning' || msg.severity === 'info') {
-          session.emit({ type: 'status_notice', runId, text: errorMessage(msg.message) || 'Gemini CLI 警告' })
-        } else {
-          this.reportedErrors.add(session)
-          session.emit({ type: 'error', runId, message: errorMessage(msg.message) || errorMessage(msg.error) || 'Gemini CLI 执行失败' })
-        }
-        break
-      case 'result':
-        if ((msg.status === 'error' || msg.error) && !this.reportedErrors.has(session)) {
-          session.emit({
-            type: 'error', runId,
-            message: errorMessage(msg.error) || session.stderrTail.join('').trim().slice(-300) || 'Gemini CLI 执行失败',
-          })
-        }
-        this.finishTurn(session)
-        break
+
+    if (msg.id !== undefined && msg.method === undefined) {
+      const state = this.acpStates.get(session.sessionKey)
+      const pending = state?.pendingClientRpc.get(String(msg.id))
+      if (!pending) return
+      state!.pendingClientRpc.delete(String(msg.id))
+      if (pending.timer) clearTimeout(pending.timer)
+      if (msg.error && typeof msg.error === 'object') {
+        const errObj = msg.error as Record<string, unknown>
+        const errMsg =
+          (typeof errObj.message === 'string' && errObj.message) ||
+          JSON.stringify(errObj)
+        pending.reject(new Error(errMsg))
+      } else {
+        pending.resolve(msg.result)
+      }
+      return
+    }
+
+    if (msg.id !== undefined && typeof msg.method === 'string') {
+      const params =
+        msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+          ? (msg.params as Record<string, unknown>)
+          : {}
+      handleAcpIncomingRequest(
+        session,
+        this.pendingInteractions,
+        msg.id as string | number,
+        msg.method,
+        params,
+      )
+      return
+    }
+
+    if (msg.method === 'session/update' && msg.params && typeof msg.params === 'object') {
+      handleAcpSessionUpdateNotification(session, this.startedTools, msg.params as Record<string, unknown>)
     }
   }
 }

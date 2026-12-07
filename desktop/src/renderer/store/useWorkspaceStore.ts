@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import {
   DEFAULT_PROJECT_ID,
   DEFAULT_PROXY_CONFIG,
+  ENABLED_ENGINES,
   GENERAL_PROJECT_ID,
   defaultTabId,
   directConvId,
@@ -13,6 +14,7 @@ import {
   type GroupDraft,
   type HostConfig,
   type HostDbSnapshot,
+  type InteractionResolution,
   type Message,
   type MessageAttachment,
   type Person,
@@ -20,6 +22,7 @@ import {
   type ProxyConfig,
 } from '@shared/types'
 import type { ModelOption, ScopedAgentEvent } from '@shared/events'
+import { buildApprovalCardFromEvent } from '@shared/interactions'
 import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
 import type {
   CreateBotInput,
@@ -103,7 +106,10 @@ interface WorkspaceState {
   pickAttachments(): Promise<MessageAttachment[]>
   saveAttachment(input: SaveAttachmentInput): Promise<MessageAttachment>
   abortStream(sessionKey: string): Promise<void>
-  resolveApproval(messageId: string, decision: 'approved' | 'rejected'): Promise<void>
+  resolveApproval(
+    messageId: string,
+    decisionOrResolution: 'approved' | 'rejected' | InteractionResolution,
+  ): Promise<void>
   writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
 }
 
@@ -137,7 +143,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   sendQueue: [],
 
   async refreshAvailableEngines() {
-    const candidates: EngineId[] = ['pi', 'agy', 'gemini']
+    const candidates: EngineId[] = ENABLED_ENGINES
     const checks = await Promise.all(
       candidates.map(async (eng) => {
         try {
@@ -322,14 +328,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 m.id === messageId
                   ? {
                       ...m,
-                      approval: {
-                        id: event.requestId,
-                        tool: event.title,
-                        command: event.detail || event.command || event.title,
-                        cwd: event.cwd || '~',
-                        risk: 'high',
-                        status: 'pending',
-                      },
+                      approval: buildApprovalCardFromEvent(event),
+                    }
+                  : m,
+              )
+              break
+            case 'interaction_cancelled':
+              nextMessages = s.messages.map((m) =>
+                m.id === messageId && m.approval && m.approval.id === event.requestId && m.approval.status === 'pending'
+                  ? {
+                      ...m,
+                      approval: { ...m.approval, status: 'cancelled' },
                     }
                   : m,
               )
@@ -350,6 +359,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                   ...m,
                   streaming: false,
                   failed: event.failed ?? event.aborted ?? false,
+                  approval:
+                    m.approval && m.approval.status === 'pending'
+                      ? { ...m.approval, status: 'cancelled' }
+                      : m.approval,
                   text: cleaned || '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
                 }
               })
@@ -416,7 +429,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const saved = await window.desktopApi.proxy.set(config)
     set({ proxy: saved })
     const available = get().availableEngines
-    for (const eng of available.length ? available : (['pi', 'agy', 'gemini'] as EngineId[])) {
+    for (const eng of available.length ? available : ENABLED_ENGINES) {
       void get().refreshModels(eng)
     }
     return saved
@@ -959,8 +972,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await window.desktopApi.chat.abort(sessionKey)
   },
 
-  async resolveApproval(messageId, decision) {
-    const updated = await window.desktopApi.workspace.resolveApproval({ messageId, decision })
+  async resolveApproval(messageId, decisionOrResolution) {
+    const payload =
+      typeof decisionOrResolution === 'string'
+        ? { messageId, decision: decisionOrResolution }
+        : { messageId, resolution: decisionOrResolution }
+    const updated = await window.desktopApi.workspace.resolveApproval(payload)
     if (!updated) return
     set((s) => ({
       messages: s.messages.map((m) => (m.id === messageId ? { ...m, approval: updated.approval } : m)),

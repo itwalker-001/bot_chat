@@ -1,5 +1,10 @@
 import type { AdapterHealth, ModelOption, ScopedAgentEvent } from './events'
 import type {
+  CliAdapterRelayConfig,
+  CliAdapterRelayDraft,
+  CliRelayEngine,
+} from './cli-relay'
+import type {
   ArtifactRef,
   AuthMethod,
   BotPaneState,
@@ -11,6 +16,7 @@ import type {
   HostConfig,
   HostDbSnapshot,
   HostStatus,
+  InteractionResolution,
   Message,
   MessageAttachment,
   Person,
@@ -255,6 +261,9 @@ export const IPC_CHANNELS = {
   PI_RELAY_GET: 'piRelay:get',
   PI_RELAY_APPLY: 'piRelay:apply',
   PI_RELAY_LOOKUP_MODEL: 'piRelay:lookupModel',
+  CLI_RELAY_GET: 'cliRelay:get',
+  CLI_RELAY_SAVE: 'cliRelay:save',
+  CLI_RELAY_FETCH_GEMINI_MODELS: 'cliRelay:fetchGeminiModels',
 
   WORKSPACE_LOAD: 'workspace:load',
   WORKSPACE_CREATE_BOT: 'workspace:createBot',
@@ -350,6 +359,17 @@ export interface DesktopApi {
     apply(hostId: string, draft: PiRelayDraft, confirmed: boolean): Promise<{ backupPath: string | null }>
     lookupModel(modelId: string): Promise<PiModelLookupResult | null>
   }
+  cliRelay: {
+    get(hostId: string, engine: CliRelayEngine): Promise<CliAdapterRelayConfig>
+    save(hostId: string, engine: CliRelayEngine, draft: CliAdapterRelayDraft): Promise<CliAdapterRelayConfig>
+    fetchGeminiModels(input: {
+      hostId: string
+      engine: 'gemini' | 'agy'
+      baseUrl: string
+      secret?: string
+      relayId?: string
+    }): Promise<string[]>
+  }
   workspace: {
     load(hostId: string): Promise<HostDbSnapshot>
     createBot(input: CreateBotInput): Promise<{ bot: Person; conversation: Conversation; defaultTab: DirectTab }>
@@ -367,7 +387,11 @@ export interface DesktopApi {
     updatePaneState(botId: string, pane: BotPaneState): Promise<void>
     sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
     retryGroupBot(input: { userMessageId: string; botId: string }): Promise<{ assistantMessage: Message; sessionKey: string }>
-    resolveApproval(input: { messageId: string; decision: 'approved' | 'rejected' }): Promise<Message | null>
+    resolveApproval(input: {
+      messageId: string
+      decision?: 'approved' | 'rejected'
+      resolution?: InteractionResolution
+    }): Promise<Message | null>
     writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
     onBotDocChanged(cb: (ev: BotDocChangedEvent) => void): () => void
     listBotSkills(botId: string): Promise<BotSkillsResult>

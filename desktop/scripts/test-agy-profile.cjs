@@ -42,11 +42,12 @@ async function main() {
     assert.equal(commands[1].includes('magpie-agy'), true)
     assert.equal(commands[1].includes('export PATH='), true)
     const spec = await adapter.spec(input)
-    assert.deepEqual(spec.args.slice(0, 7), [
-      '--input-format', 'stream-json', '--output-format', 'stream-json', '--settings', settingsPath, '--model',
-    ])
-    assert.equal(spec.args[7], input.model)
-    assert.deepEqual(spec.env, { GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:3425', GEMINI_API_KEY: 'magpie-agy' })
+    assert.deepEqual(spec.args, ['--settings', settingsPath, 'acp'])
+    assert.deepEqual(spec.env, {
+      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:3425',
+      GEMINI_API_KEY: 'magpie-agy',
+      AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+    })
   } finally {
     await adapter.disposeAll()
   }
@@ -58,8 +59,9 @@ async function main() {
       : { code: 0, stdout: 'gemini-4-neon-high\tGemini 4 Neon (High)\n', stderr: '' },
   })
   try {
-    assert.deepEqual((await plain.spec(input)).env, {})
+    assert.deepEqual((await plain.spec(input)).env, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' })
     assert.equal((await plain.spec(input)).args.includes('--settings'), false)
+    assert.deepEqual((await plain.spec(input)).args, ['acp'])
     assert.equal((await plain.listModels(host))[0].id, 'gemini-4-neon')
   } finally {
     await plain.disposeAll()

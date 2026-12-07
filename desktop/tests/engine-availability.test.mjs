@@ -18,7 +18,7 @@ const storeModule = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(storeModule, storeModule.exports, require)
 const { useWorkspaceStore } = storeModule.exports
 
-test('engine detection includes agy and only enables healthy adapters', async () => {
+test('engine detection includes agy and claude-code and only enables healthy adapters', async () => {
   const previousWindow = globalThis.window
   const checked = []
   globalThis.window = { desktopApi: { chat: {
@@ -29,22 +29,22 @@ test('engine detection includes agy and only enables healthy adapters', async ()
   } } }
   try {
     const available = await useWorkspaceStore.getState().refreshAvailableEngines()
-    assert.deepEqual(checked, ['pi', 'agy', 'gemini'])
-    assert.deepEqual(available, ['pi', 'agy'])
+    assert.deepEqual(checked, ['pi', 'agy', 'claude-code', 'gemini'])
+    assert.deepEqual(available, ['pi', 'agy', 'claude-code'])
     assert.deepEqual(useWorkspaceStore.getState().availableEngines, available)
 
     globalThis.window.desktopApi.chat.checkHealth = async (engine) => {
       if (engine === 'agy') throw new Error('CLI unavailable')
       return { available: true }
     }
-    assert.deepEqual(await useWorkspaceStore.getState().refreshAvailableEngines(), ['pi', 'gemini'])
+    assert.deepEqual(await useWorkspaceStore.getState().refreshAvailableEngines(), ['pi', 'claude-code', 'gemini'])
   } finally {
     globalThis.window = previousWindow
     useWorkspaceStore.setState({ availableEngines: [] })
   }
 })
 
-test('proxy refresh includes agy when the available engine list is not loaded', async () => {
+test('proxy refresh includes agy and claude-code when the available engine list is not loaded', async () => {
   const previousWindow = globalThis.window
   const refreshed = []
   globalThis.window = { desktopApi: {
@@ -54,7 +54,7 @@ test('proxy refresh includes agy when the available engine list is not loaded', 
   try {
     useWorkspaceStore.setState({ availableEngines: [] })
     await useWorkspaceStore.getState().saveProxy(useWorkspaceStore.getState().proxy)
-    assert.deepEqual(refreshed, ['pi', 'agy', 'gemini'])
+    assert.deepEqual(refreshed, ['pi', 'agy', 'claude-code', 'gemini'])
   } finally {
     globalThis.window = previousWindow
     useWorkspaceStore.setState({ modelsByEngine: {} })

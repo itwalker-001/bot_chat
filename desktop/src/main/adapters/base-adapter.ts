@@ -1,6 +1,13 @@
 import crypto from 'crypto'
 import type { AdapterCapabilities, AdapterHealth, AgentEvent, ModelOption } from '../../shared/events'
-import type { EngineId, HostConfig, MessageAttachment, ThinkingLevel, ToolPermissionPolicy } from '../../shared/types'
+import type {
+  EngineId,
+  HostConfig,
+  InteractionQuestionAnswer,
+  MessageAttachment,
+  ThinkingLevel,
+  ToolPermissionPolicy,
+} from '../../shared/types'
 import type { SshPool } from '../runtime/ssh-pool'
 import { SshProcessTransport } from './ssh-transport'
 import { LocalProcessTransport, type ProcessTransport, type SpawnSpec } from './transport'
@@ -15,6 +22,7 @@ export interface AdapterSendInput {
   botId: string
   cwd: string
   model?: string
+  routeKey?: string
   thinkingLevel?: ThinkingLevel
   systemPrompt?: string
   promptText: string
@@ -32,6 +40,8 @@ export interface InteractionReply {
   requestId: string
   confirmed?: boolean
   value?: string
+  optionId?: string
+  answers?: InteractionQuestionAnswer[]
   cancelled?: boolean
 }
 
@@ -47,6 +57,7 @@ export interface ManagedSession {
   botId: string
   cwd: string
   model?: string
+  routeKey?: string
   thinkingLevel?: ThinkingLevel
   policySignature: string
   transport: ProcessTransport
@@ -71,6 +82,10 @@ export abstract class BaseAgentAdapter {
   abstract getCapabilities(): AdapterCapabilities
   abstract checkHealth(host: HostConfig): Promise<AdapterHealth>
   abstract listModels(host: HostConfig): Promise<ModelOption[]>
+
+  getSessionRouteKey(_hostId: string, _model?: string): string {
+    return ''
+  }
 
   protected sessions = new Map<string, ManagedSession>()
   protected readonly sshPool?: SshPool
@@ -143,6 +158,7 @@ export abstract class BaseAgentAdapter {
   private async ensureSession(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<ManagedSession> {
     const existing = this.sessions.get(input.sessionKey)
     const policySignature = JSON.stringify(input.toolPolicy ?? null)
+    const routeKey = this.getSessionRouteKey(input.host.id, input.model)
     const modelMatches =
       this.getCapabilities().hotModelSwitch ||
       input.model === undefined ||
@@ -152,6 +168,7 @@ export abstract class BaseAgentAdapter {
       existing.transport.isAlive() &&
       existing.cwd === input.cwd &&
       existing.policySignature === policySignature &&
+      existing.routeKey === routeKey &&
       existing.thinkingLevel === (input.thinkingLevel ?? '') &&
       modelMatches
     ) {
@@ -176,6 +193,7 @@ export abstract class BaseAgentAdapter {
       botId: input.botId,
       cwd: input.cwd,
       model: input.model,
+      routeKey,
       thinkingLevel: input.thinkingLevel ?? '',
       policySignature,
       transport,

@@ -17,6 +17,7 @@ import {
   type GroupDraft,
   type HostConfig,
   type HostDbSnapshot,
+  type InteractionResolution,
   type Message,
   type MessageAttachment,
   type Person,
@@ -25,6 +26,7 @@ import {
   type ThinkingLevel,
   type ToolPermissionPolicy,
 } from '../../shared/types'
+import { applyApprovalResolution } from '../../shared/interactions'
 import { resolveGroupRouteModel } from '../router/group-route-model'
 import type {
   CreateBotInput,
@@ -185,7 +187,11 @@ export interface HostStore {
   insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string; sourceMessageId?: string }): Promise<Message>
   updateAssistantMessage(host: HostConfig, messageId: string, patch: { text?: string; tools?: Message['tools']; approval?: Message['approval']; failed?: boolean }): Promise<void>
   updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void>
-  resolveApproval(host: HostConfig, messageId: string, decision: 'approved' | 'rejected'): Promise<Message | null>
+  resolveApproval(
+    host: HostConfig,
+    messageId: string,
+    decisionOrResolution: 'approved' | 'rejected' | InteractionResolution,
+  ): Promise<Message | null>
   checkpointAndCloseAll(): void
   closeHost(hostId: string): void
   setDataDir(nextDataDir: string): void
@@ -1983,13 +1989,21 @@ export class LocalSqliteHostStore implements HostStore {
     db.prepare('UPDATE direct_tabs SET external_session_id = ? WHERE id = ?').run(externalSessionId, tabId)
   }
 
-  async resolveApproval(host: HostConfig, messageId: string, decision: 'approved' | 'rejected'): Promise<Message | null> {
+  async resolveApproval(
+    host: HostConfig,
+    messageId: string,
+    decisionOrResolution: 'approved' | 'rejected' | InteractionResolution,
+  ): Promise<Message | null> {
     const db = this.openDb(host)
     const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as Record<string, unknown> | undefined
     if (!row || !row.approval_json) return null
     const approval = safeJson<Message['approval']>(String(row.approval_json))
     if (!approval) return null
-    const nextApproval = { ...approval, status: decision }
+    const resolution: InteractionResolution =
+      typeof decisionOrResolution === 'string'
+        ? { kind: 'option', optionId: decisionOrResolution === 'approved' ? 'allow' : 'deny' }
+        : decisionOrResolution
+    const nextApproval = applyApprovalResolution(approval, resolution)
     db.prepare('UPDATE messages SET approval_json = ? WHERE id = ?').run(JSON.stringify(nextApproval), messageId)
     return {
       id: String(row.id),

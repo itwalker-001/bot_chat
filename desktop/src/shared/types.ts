@@ -138,13 +138,60 @@ export interface ToolCallItem {
   output: string
 }
 
+export type InteractionOptionIntent =
+  | 'allow_once'
+  | 'allow_session'
+  | 'allow_always'
+  | 'reject_once'
+  | 'reject_always'
+  | 'cancel'
+  | 'neutral'
+
+export interface InteractionOption {
+  id: string
+  label: string
+  description?: string
+  intent?: InteractionOptionIntent
+}
+
+export interface InteractionQuestion {
+  id: string
+  header?: string
+  question: string
+  multiSelect?: boolean
+  options: InteractionOption[]
+  allowFreeText?: boolean
+  freeTextPlaceholder?: string
+  multiline?: boolean
+  initialValue?: string
+  skippable?: boolean
+}
+
+export interface InteractionQuestionAnswer {
+  questionId: string
+  optionIds: string[]
+  other?: string
+}
+
+export type InteractionResolution =
+  | { kind: 'option'; optionId: string }
+  | { kind: 'answers'; answers: InteractionQuestionAnswer[] }
+  | { kind: 'cancelled' }
+
 export interface ApprovalCard {
   id: string
+  kind?: 'approval' | 'question'
   tool: string
   command: string
   cwd: string
   risk: 'medium' | 'high'
-  status: 'pending' | 'approved' | 'rejected'
+  status: 'pending' | 'approved' | 'rejected' | 'answered' | 'cancelled'
+  description?: string
+  options?: InteractionOption[]
+  questions?: InteractionQuestion[]
+  selectedOptionId?: string
+  selectedOptionLabel?: string
+  answers?: InteractionQuestionAnswer[]
 }
 
 export type ToolPermissionMode = 'allow-read-ask-write' | 'ask' | 'allow-all'
@@ -274,6 +321,8 @@ export const contextScopeLabels: Record<ContextScope, string> = {
   all: '全部群消息',
 }
 
+export const ENABLED_ENGINES: EngineId[] = ['pi', 'agy', 'claude-code', 'gemini']
+
 export const engineNames: Record<string, string> = {
   pi: 'Pi',
   agy: 'Antigravity',
@@ -294,9 +343,9 @@ export const sampleModels: Record<string, { id: string; label: string }[]> = {
     { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
   ],
   'claude-code': [
-    { id: 'sonnet', label: 'Sonnet' },
-    { id: 'opus', label: 'Opus' },
-    { id: 'haiku', label: 'Haiku' },
+    { id: 'sonnet', label: 'Claude Sonnet' },
+    { id: 'opus', label: 'Claude Opus' },
+    { id: 'haiku', label: 'Claude Haiku' },
   ],
   codex: [
     { id: 'gpt-5.1-codex', label: 'GPT-5.1 Codex' },

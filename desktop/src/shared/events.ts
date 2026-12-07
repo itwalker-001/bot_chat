@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from './types'
+import type { InteractionOption, InteractionQuestion, ThinkingLevel } from './types'
 
 export interface AdapterCapabilities {
   streaming: boolean
@@ -42,12 +42,21 @@ export type AgentEvent =
       type: 'interaction_request'
       runId: string
       requestId: string
-      kind: 'confirm' | 'select' | 'input'
+      kind: 'approval' | 'question' | 'confirm' | 'select' | 'input'
       title: string
       detail?: string
+      description?: string
       command?: string
       cwd?: string
-      options?: string[]
+      risk?: 'medium' | 'high'
+      options?: Array<InteractionOption | string>
+      questions?: InteractionQuestion[]
+    }
+  | {
+      type: 'interaction_cancelled'
+      runId: string
+      requestId: string
+      reason?: string
     }
   | { type: 'status_notice'; runId?: string; text: string }
   | { type: 'turn_end'; runId: string; aborted?: boolean; finalText?: string; failed?: boolean }

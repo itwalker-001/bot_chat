@@ -3,9 +3,23 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
+import {
+  encodeOfficialModelId,
+  encodeRelayModelId,
+  OFFICIAL_PROFILE_ID,
+  resolveEffectiveModelRoute,
+} from '../../shared/cli-relay'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
-import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
+import type {
+  EngineId,
+  HostConfig,
+  InteractionOption,
+  InteractionQuestion,
+  ThinkingLevel,
+} from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import type { SshPool } from '../runtime/ssh-pool'
+import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -21,6 +35,8 @@ const FALLBACK_CLAUDE_MODELS: ModelOption[] = [
 
 interface ClaudeSettingsJson {
   model?: string
+  availableModels?: string[]
+  env?: Record<string, string | undefined>
   modelPicker?: {
     options?: Array<{
       model?: string
@@ -30,7 +46,39 @@ interface ClaudeSettingsJson {
   }
 }
 
-function parseClaudeSettingsModels(raw: string): ModelOption[] {
+const CLAUDE_TOOL_DENY_MAP: Record<string, string[]> = {
+  read: ['Read'],
+  grep: ['Grep'],
+  find: ['Glob'],
+  ls: ['Glob'],
+  edit: ['Edit'],
+  write: ['Write', 'NotebookEdit'],
+  bash: ['Bash'],
+}
+
+export function mapClaudeDisallowedTools(denyTools?: string[]): string[] {
+  if (!denyTools?.length) return []
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const raw of denyTools) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const mapped = CLAUDE_TOOL_DENY_MAP[trimmed.toLowerCase()] ?? [trimmed]
+    for (const tool of mapped) {
+      if (!seen.has(tool)) {
+        seen.add(tool)
+        result.push(tool)
+      }
+    }
+  }
+  return result
+}
+
+function effortsForClaudeModel(id: string): ThinkingLevel[] {
+  return /haiku/i.test(id) ? ['low', 'medium', 'high'] : STANDARD_EFFORTS
+}
+
+export function parseClaudeSettingsModels(raw: string): ModelOption[] {
   try {
     const parsed = JSON.parse(raw) as ClaudeSettingsJson
     const options: ModelOption[] = []
@@ -47,22 +95,43 @@ function parseClaudeSettingsModels(raw: string): ModelOption[] {
         modelId: id,
         label,
         reasoning: true,
-        supportedEfforts: STANDARD_EFFORTS,
+        supportedEfforts: effortsForClaudeModel(id),
       })
     }
     if (options.length > 0) return options
-    if (parsed.model?.trim()) {
-      const id = parsed.model.trim()
+
+    const configuredIds: string[] = []
+    const pushConfigured = (value: unknown): void => {
+      if (typeof value !== 'string') return
+      const id = value.trim()
+      if (!id || seen.has(id)) return
+      seen.add(id)
+      configuredIds.push(id)
+    }
+
+    pushConfigured(parsed.model)
+    for (const item of parsed.availableModels ?? []) {
+      pushConfigured(item)
+    }
+    const env = parsed.env
+    if (env && typeof env === 'object') {
+      pushConfigured(env.ANTHROPIC_MODEL)
+      pushConfigured(env.ANTHROPIC_DEFAULT_OPUS_MODEL)
+      pushConfigured(env.ANTHROPIC_DEFAULT_SONNET_MODEL)
+      pushConfigured(env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
+    }
+
+    if (configuredIds.length > 0) {
       return [
-        {
+        ...configuredIds.map((id) => ({
           id,
           provider: 'claude-code',
           modelId: id,
           label: id,
           reasoning: true,
-          supportedEfforts: STANDARD_EFFORTS,
-        },
-        ...FALLBACK_CLAUDE_MODELS.filter((m) => m.id !== id),
+          supportedEfforts: effortsForClaudeModel(id),
+        })),
+        ...FALLBACK_CLAUDE_MODELS.filter((m) => !seen.has(m.id)),
       ]
     }
   } catch {
@@ -107,14 +176,160 @@ function extractToolResultText(content: unknown): string {
   }
 }
 
+const OFFICIAL_CLAUDE_ENV: Record<string, string> = {
+  ANTHROPIC_BASE_URL: '',
+  ANTHROPIC_API_KEY: '',
+  ANTHROPIC_AUTH_TOKEN: '',
+}
+
+const OFFICIAL_CLAUDE_SETTINGS_JSON = JSON.stringify({
+  env: OFFICIAL_CLAUDE_ENV,
+})
+
+function buildRelayClaudeModels(relay: ResolvedCliRelayProfile): ModelOption[] {
+  if (relay.models.length > 0) {
+    return relay.models.map((mid) => ({
+      id: encodeRelayModelId(relay.id, mid),
+      provider: relay.name,
+      modelId: mid,
+      label: mid,
+      reasoning: true,
+      supportedEfforts: effortsForClaudeModel(mid),
+    }))
+  }
+  return [
+    {
+      id: encodeRelayModelId(relay.id, 'default'),
+      provider: relay.name,
+      modelId: 'default',
+      label: '默认模型 (中转站默认)',
+      reasoning: true,
+      supportedEfforts: STANDARD_EFFORTS,
+    },
+    ...FALLBACK_CLAUDE_MODELS.map((m) => ({
+      ...m,
+      id: encodeRelayModelId(relay.id, m.modelId),
+      provider: relay.name,
+    })),
+  ]
+}
+
+interface PendingClaudeQuestionEntry {
+  id: string
+  key: string
+  multiSelect: boolean
+  optionLabels: string[]
+}
+
+interface PendingClaudeControlRequest {
+  requestId: string
+  toolName: string
+  toolUseId?: string
+  input: Record<string, unknown>
+  suggestions: Array<Record<string, unknown>>
+  kind: 'approval' | 'question'
+  isPlan: boolean
+  questionEntries: PendingClaudeQuestionEntry[]
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function parseAskUserQuestions(input: Record<string, unknown>): {
+  questions: InteractionQuestion[]
+  entries: PendingClaudeQuestionEntry[]
+} {
+  const rawQuestions = Array.isArray(input.questions) ? input.questions : []
+  const questions: InteractionQuestion[] = []
+  const entries: PendingClaudeQuestionEntry[] = []
+
+  for (let i = 0; i < rawQuestions.length; i += 1) {
+    const raw = rawQuestions[i]
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const rec = raw as Record<string, unknown>
+    const qId = `q${entries.length + 1}`
+    const questionText = asNonEmptyString(rec.question) ?? asNonEmptyString(rec.header) ?? `问题 ${entries.length + 1}`
+    const key = asNonEmptyString(rec.question) ?? asNonEmptyString(rec.header) ?? `question-${entries.length + 1}`
+    const header = asNonEmptyString(rec.header)
+    const multiSelect = rec.multiSelect === true
+    const rawOpts = Array.isArray(rec.options) ? rec.options : []
+    const options: InteractionOption[] = []
+    const optionLabels: string[] = []
+    for (let j = 0; j < rawOpts.length; j += 1) {
+      const opt = rawOpts[j]
+      if (!opt || typeof opt !== 'object' || Array.isArray(opt)) continue
+      const oRec = opt as Record<string, unknown>
+      const label = asNonEmptyString(oRec.label)
+      if (!label) continue
+      optionLabels.push(label)
+      options.push({
+        id: `choice-${optionLabels.length}`,
+        label,
+        description: asNonEmptyString(oRec.description),
+      })
+    }
+    questions.push({
+      id: qId,
+      header,
+      question: questionText,
+      multiSelect,
+      options,
+      allowFreeText: true,
+    })
+    entries.push({ id: qId, key, multiSelect, optionLabels })
+  }
+
+  return { questions, entries }
+}
+
+function formatClaudeApprovalCommand(toolName: string, input: Record<string, unknown>): string {
+  if (toolName === 'ExitPlanMode' && typeof input.plan === 'string' && input.plan.trim()) {
+    return input.plan.trim().slice(0, 4000)
+  }
+  const summary = summarizeToolInput(input)
+  if (summary) return summary
+  try {
+    return JSON.stringify(input, null, 2).slice(0, 1200)
+  } catch {
+    return toolName
+  }
+}
+
 /**
  * Claude Code CLI adapter following Orca's bidirectional stream-json architecture:
- * `claude -p --verbose --input-format stream-json --output-format stream-json --include-partial-messages`
+ * `claude -p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --permission-prompt-tool=stdio`
  */
 export class ClaudeCodeAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'claude-code'
   private streamedTextThisTurn = new Set<string>()
+  private emittedTextThisTurn = new Set<string>()
   private startedTools = new Map<string, Set<string>>()
+  private pendingControls = new Map<string, Map<string, PendingClaudeControlRequest>>()
+  private readonly cliRelayStore?: CliRelayStore
+
+  constructor(sshPool?: SshPool, cliRelayStore?: CliRelayStore) {
+    super(sshPool)
+    this.cliRelayStore = cliRelayStore
+  }
+
+  override getSessionRouteKey(hostId: string, model?: string): string {
+    if (!this.cliRelayStore) return ''
+    const cfg = this.cliRelayStore.getResolvedConfig(hostId, 'claude-code')
+    const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+    const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+    try {
+      return resolveEffectiveModelRoute(
+        model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      ).routeKey
+    } catch {
+      return 'invalid'
+    }
+  }
 
   getCapabilities(): AdapterCapabilities {
     return {
@@ -122,7 +337,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       sessionResume: true,
       terminalAttach: true,
       customModelId: true,
-      toolApproval: false,
+      toolApproval: true,
       hotModelSwitch: false,
     }
   }
@@ -163,7 +378,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     }
   }
 
-  async listModels(host: HostConfig): Promise<ModelOption[]> {
+  private async readOfficialModels(host: HostConfig): Promise<ModelOption[]> {
     if (host.kind === 'remote') {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) return FALLBACK_CLAUDE_MODELS
       try {
@@ -188,6 +403,49 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     return FALLBACK_CLAUDE_MODELS
   }
 
+  async listModels(host: HostConfig): Promise<ModelOption[]> {
+    if (!this.cliRelayStore) {
+      return this.readOfficialModels(host)
+    }
+
+    const cfg = this.cliRelayStore.getResolvedConfig(host.id, 'claude-code')
+    const enabledRelays = cfg.relays.filter((r) => r.enabled)
+    const includeOfficial =
+      cfg.officialEnabled && (cfg.coexistInModelPicker || cfg.activeProfileId === OFFICIAL_PROFILE_ID)
+    const officialRaw = includeOfficial ? await this.readOfficialModels(host) : []
+    const officialModels: ModelOption[] = officialRaw.map((m) => ({
+      ...m,
+      id: encodeOfficialModelId(m.modelId),
+      provider: '官方',
+    }))
+
+    if (!cfg.coexistInModelPicker) {
+      if (cfg.activeProfileId === OFFICIAL_PROFILE_ID) {
+        return officialModels
+      }
+      const activeRelay = enabledRelays.find((r) => r.id === cfg.activeProfileId)
+      return activeRelay ? buildRelayClaudeModels(activeRelay) : officialModels
+    }
+
+    const out: ModelOption[] = []
+    if (cfg.activeProfileId === OFFICIAL_PROFILE_ID) {
+      out.push(...officialModels)
+      for (const relay of enabledRelays) {
+        out.push(...buildRelayClaudeModels(relay))
+      }
+    } else {
+      const activeRelay = enabledRelays.find((r) => r.id === cfg.activeProfileId)
+      if (activeRelay) out.push(...buildRelayClaudeModels(activeRelay))
+      out.push(...officialModels)
+      for (const relay of enabledRelays) {
+        if (relay.id !== cfg.activeProfileId) {
+          out.push(...buildRelayClaudeModels(relay))
+        }
+      }
+    }
+    return out
+  }
+
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
     const args: string[] = [
       '-p',
@@ -197,10 +455,59 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       '--output-format',
       'stream-json',
       '--include-partial-messages',
+      '--permission-prompt-tool=stdio',
     ]
 
-    if (input.model?.trim()) {
-      args.push('--model', input.model.trim())
+    const env: Record<string, string> = {}
+    let effectiveModel = input.model?.trim() ?? ''
+    let relayForRemoteConfig: ResolvedCliRelayProfile | undefined
+
+    if (this.cliRelayStore) {
+      const cfg = this.cliRelayStore.getResolvedConfig(input.host.id, 'claude-code')
+      const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+      const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+      const route = resolveEffectiveModelRoute(
+        input.model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      )
+      effectiveModel = route.rawModelId
+
+      if (route.mode === 'relay') {
+        const relay = cfg.relays.find((r) => r.id === route.relayId)
+        if (!relay) {
+          throw new Error('所选 Claude Code 中转站配置不存在，请在适配器设置中检查。')
+        }
+        if (!relay.secret) {
+          throw new Error(`Claude Code 中转站「${relay.name}」未配置 API Key。`)
+        }
+        const relayEnv: Record<string, string> = {
+          ANTHROPIC_BASE_URL: relay.baseUrl,
+          ...(relay.authHeaderMode === 'auth-token'
+            ? { ANTHROPIC_AUTH_TOKEN: relay.secret, ANTHROPIC_API_KEY: '' }
+            : { ANTHROPIC_API_KEY: relay.secret, ANTHROPIC_AUTH_TOKEN: '' }),
+        }
+        if (relay.defaultSonnetModel) relayEnv.ANTHROPIC_DEFAULT_SONNET_MODEL = relay.defaultSonnetModel
+        if (relay.defaultOpusModel) relayEnv.ANTHROPIC_DEFAULT_OPUS_MODEL = relay.defaultOpusModel
+        if (relay.defaultHaikuModel) relayEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = relay.defaultHaikuModel
+
+        args.push('--settings', JSON.stringify({ env: relayEnv }))
+        Object.assign(env, relayEnv)
+        if (input.host.kind === 'remote') {
+          relayForRemoteConfig = relay
+        } else {
+          env.CLAUDE_CONFIG_DIR = this.cliRelayStore.getClaudeRelayConfigDir(input.host.id, relay.id)
+        }
+      } else {
+        args.push('--settings', OFFICIAL_CLAUDE_SETTINGS_JSON)
+        Object.assign(env, OFFICIAL_CLAUDE_ENV)
+      }
+    }
+
+    if (effectiveModel && effectiveModel !== 'default') {
+      args.push('--model', effectiveModel)
     }
     if (input.thinkingLevel) {
       args.push('--effort', input.thinkingLevel)
@@ -222,17 +529,63 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       args.push('--permission-mode', 'default')
     }
 
+    const disallowedTools = mapClaudeDisallowedTools(input.toolPolicy?.denyTools)
+    if (disallowedTools.length > 0) {
+      args.push('--disallowedTools', disallowedTools.join(','))
+    }
+
     if (input.host.kind === 'remote') {
-      return { command: 'claude', args, cwd: input.cwd || '~' }
+      if (this.sshPool) {
+        let remoteHome: string | undefined
+        if (relayForRemoteConfig) {
+          remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
+          const safeRelayId = relayForRemoteConfig.id.replace(/[^a-zA-Z0-9_-]/g, '_')
+          const remoteConfigDir = `${remoteHome}/.bot_chat_remote/claude-relay/${safeRelayId}`
+          await this.sshPool.execCommand(
+            input.host.id,
+            `umask 077; mkdir -p ${shellQuote(remoteConfigDir)} && chmod 700 ${shellQuote(remoteConfigDir)}`,
+            5000,
+          )
+          env.CLAUDE_CONFIG_DIR = remoteConfigDir
+        }
+        if (input.skillsDir) {
+          try {
+            fs.mkdirSync(input.skillsDir, { recursive: true })
+            remoteHome = remoteHome ?? (await this.sshPool.resolveRemoteHome(input.host.id))
+            const remoteSkillsDir = `${remoteHome}/.bot_chat_remote/bots/${input.botId}/skills`
+            await this.sshPool.syncDirectory(input.host.id, input.skillsDir, remoteSkillsDir)
+            args.push('--add-dir', remoteSkillsDir)
+            env.BOT_CHAT_SKILLS_DIR = remoteSkillsDir
+          } catch {
+            // Non-fatal: continue starting remote Claude Code even if SFTP sync fails
+          }
+        }
+      }
+      return {
+        command: 'claude',
+        args,
+        cwd: input.cwd || '~',
+        env: Object.keys(env).length > 0 ? env : undefined,
+      }
     }
 
     const bin = resolveExecutable('claude')
     if (!bin) {
       throw new Error('未找到 claude 可执行文件，请先安装 Claude Code CLI')
     }
+    if (input.skillsDir) {
+      fs.mkdirSync(input.skillsDir, { recursive: true })
+      args.push('--add-dir', input.skillsDir)
+      env.BOT_CHAT_SKILLS_DIR = input.skillsDir
+    }
     const resolvedCwd = expandTilde(input.cwd || '~')
     const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
-    return { command: bin, args, cwd }
+    return {
+      command: bin,
+      args,
+      cwd,
+      env: Object.keys(env).length > 0 ? env : undefined,
+    }
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {
@@ -241,8 +594,20 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
     this.streamedTextThisTurn.delete(session.sessionKey)
+    this.emittedTextThisTurn.delete(session.sessionKey)
     this.startedTools.set(session.sessionKey, new Set())
     session.emit({ type: 'turn_start', runId })
+
+    if (input.host.kind === 'remote' && this.sshPool && input.skillsDir) {
+      try {
+        fs.mkdirSync(input.skillsDir, { recursive: true })
+        const remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
+        const remoteSkillsDir = `${remoteHome}/.bot_chat_remote/bots/${input.botId}/skills`
+        await this.sshPool.syncDirectory(input.host.id, input.skillsDir, remoteSkillsDir)
+      } catch {
+        // Non-fatal
+      }
+    }
 
     const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
     const content: unknown =
@@ -271,14 +636,162 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     )
   }
 
+  private writeControlSuccess(session: ManagedSession, requestId: string, response: Record<string, unknown>): void {
+    session.transport?.writeLine(
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: requestId,
+          response,
+        },
+      }),
+    )
+  }
+
+  private writeControlError(session: ManagedSession, requestId: string, error: string): void {
+    session.transport?.writeLine(
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'error',
+          request_id: requestId,
+          error,
+        },
+      }),
+    )
+  }
+
+  private cancelPendingControls(session: ManagedSession): void {
+    const map = this.pendingControls.get(session.sessionKey)
+    if (!map || map.size === 0) return
+    const runId = session.activeRunId ?? 'unknown'
+    for (const pending of map.values()) {
+      try {
+        if (session.transport?.isAlive()) {
+          this.writeControlSuccess(session, pending.requestId, {
+            behavior: 'deny',
+            message:
+              pending.kind === 'question'
+                ? 'The user dismissed these questions without answering. End your turn and wait for them.'
+                : 'User denied this action.',
+            ...(pending.toolUseId ? { toolUseID: pending.toolUseId } : {}),
+          })
+        }
+      } catch {
+        // Ignore write errors during cancellation
+      }
+      session.emit({ type: 'interaction_cancelled', runId, requestId: pending.requestId })
+    }
+    map.clear()
+    this.pendingControls.delete(session.sessionKey)
+  }
+
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
+    this.cancelPendingControls(session)
     session.transport.kill('SIGINT')
+    const termTimer = setTimeout(() => {
+      if (session.transport.isAlive()) {
+        session.transport.kill('SIGTERM')
+      }
+    }, 1500)
+    termTimer.unref()
     this.streamedTextThisTurn.delete(session.sessionKey)
+    this.emittedTextThisTurn.delete(session.sessionKey)
     this.startedTools.delete(session.sessionKey)
   }
 
-  protected async dispatchInteractionReply(_session: ManagedSession, _reply: InteractionReply): Promise<void> {
-    // Claude Code stream-json permissions are controlled via --permission-mode / --dangerously-skip-permissions
+  protected async dispatchInteractionReply(session: ManagedSession, reply: InteractionReply): Promise<void> {
+    const map = this.pendingControls.get(session.sessionKey)
+    const pending = map?.get(reply.requestId)
+    if (!pending) return
+    map!.delete(reply.requestId)
+
+    const toolUseIdField = pending.toolUseId ? { toolUseID: pending.toolUseId } : {}
+
+    if (pending.kind === 'question') {
+      if (reply.cancelled || !reply.answers?.length) {
+        this.writeControlSuccess(session, pending.requestId, {
+          behavior: 'deny',
+          message: 'The user dismissed these questions without answering. End your turn and wait for them.',
+          ...toolUseIdField,
+        })
+        return
+      }
+      const answersObj: Record<string, string | string[]> = {}
+      for (const entry of pending.questionEntries) {
+        const answer = reply.answers.find((a) => a.questionId === entry.id)
+        if (!answer) continue
+        const labels = answer.optionIds
+          .map((oid) => {
+            const match = /^choice-(\d+)$/.exec(oid)
+            if (match) {
+              const idx = Number(match[1]) - 1
+              return entry.optionLabels[idx] ?? oid
+            }
+            return oid
+          })
+          .filter(Boolean)
+        const other = answer.other?.trim()
+        if (entry.multiSelect) {
+          const combined = [...labels, ...(other ? [other] : [])]
+          if (combined.length > 0) answersObj[entry.key] = combined
+        } else {
+          const single = other || labels[0]
+          if (single) answersObj[entry.key] = single
+        }
+      }
+      if (Object.keys(answersObj).length === 0) {
+        this.writeControlSuccess(session, pending.requestId, {
+          behavior: 'deny',
+          message: 'The user dismissed these questions without answering. End your turn and wait for them.',
+          ...toolUseIdField,
+        })
+        return
+      }
+      this.writeControlSuccess(session, pending.requestId, {
+        behavior: 'allow',
+        updatedInput: { ...pending.input, answers: answersObj },
+        ...toolUseIdField,
+      })
+      return
+    }
+
+    if (reply.cancelled || reply.optionId === 'cancel') {
+      this.writeControlSuccess(session, pending.requestId, {
+        behavior: 'deny',
+        message: pending.isPlan
+          ? 'The user dismissed this plan without approving it. End your turn and wait for them to say what to change.'
+          : 'User denied this action.',
+        ...toolUseIdField,
+      })
+      return
+    }
+
+    const decision = reply.optionId ?? (reply.confirmed ? 'allow' : 'deny')
+    if (decision === 'allow' || decision === 'allowForSession') {
+      const allowPayload: Record<string, unknown> = {
+        behavior: 'allow',
+        updatedInput: pending.input,
+        ...toolUseIdField,
+      }
+      if (decision === 'allowForSession' && !pending.isPlan && pending.suggestions.length > 0) {
+        allowPayload.updatedPermissions = pending.suggestions.map((s) => ({
+          ...s,
+          destination: 'session',
+        }))
+      }
+      this.writeControlSuccess(session, pending.requestId, allowPayload)
+      return
+    }
+
+    this.writeControlSuccess(session, pending.requestId, {
+      behavior: 'deny',
+      message: pending.isPlan
+        ? 'The user asked you to keep planning. Revise the plan and call ExitPlanMode again.'
+        : 'User denied this action.',
+      ...toolUseIdField,
+    })
   }
 
   protected handleProtocolLine(session: ManagedSession, line: string): void {
@@ -291,6 +804,114 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
 
     const type = String(msg.type ?? '')
     const runId = session.activeRunId ?? 'unknown'
+
+    if (type === 'control_request' && typeof msg.request_id === 'string' && msg.request && typeof msg.request === 'object') {
+      const requestId = msg.request_id
+      const req = msg.request as Record<string, unknown>
+      const subtype = String(req.subtype ?? '')
+
+      if (subtype === 'can_use_tool') {
+        const toolName = asNonEmptyString(req.tool_name) ?? 'tool'
+        const input =
+          req.input && typeof req.input === 'object' && !Array.isArray(req.input)
+            ? (req.input as Record<string, unknown>)
+            : {}
+        const toolUseId = asNonEmptyString(req.tool_use_id)
+        const suggestions = Array.isArray(req.permission_suggestions)
+          ? req.permission_suggestions.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+          : []
+        const isPlan = toolName === 'ExitPlanMode'
+
+        let map = this.pendingControls.get(session.sessionKey)
+        if (!map) {
+          map = new Map()
+          this.pendingControls.set(session.sessionKey, map)
+        }
+
+        if (toolName === 'AskUserQuestion') {
+          const { questions, entries } = parseAskUserQuestions(input)
+          if (questions.length > 0) {
+            map.set(requestId, {
+              requestId,
+              toolName,
+              toolUseId,
+              input,
+              suggestions,
+              kind: 'question',
+              isPlan: false,
+              questionEntries: entries,
+            })
+            session.emit({
+              type: 'interaction_request',
+              runId,
+              requestId,
+              kind: 'question',
+              title: asNonEmptyString(req.title) ?? '需要你的选择',
+              description: asNonEmptyString(req.description),
+              cwd: session.cwd,
+              risk: 'medium',
+              questions,
+            })
+            return
+          }
+        }
+
+        map.set(requestId, {
+          requestId,
+          toolName,
+          toolUseId,
+          input,
+          suggestions,
+          kind: 'approval',
+          isPlan,
+          questionEntries: [],
+        })
+
+        const descParts = [
+          asNonEmptyString(req.description),
+          asNonEmptyString(req.decision_reason),
+          asNonEmptyString(req.blocked_path) ? `受限路径：${asNonEmptyString(req.blocked_path)}` : undefined,
+        ].filter(Boolean)
+
+        const options: InteractionOption[] = [
+          { id: 'deny', label: isPlan ? '继续修改计划' : '拒绝', intent: 'reject_once' },
+          ...(!isPlan && suggestions.length > 0
+            ? [{ id: 'allowForSession', label: '本会话允许', intent: 'allow_session' as const }]
+            : []),
+          { id: 'allow', label: isPlan ? '批准计划' : '允许本次', intent: 'allow_once' },
+        ]
+
+        session.emit({
+          type: 'interaction_request',
+          runId,
+          requestId,
+          kind: 'approval',
+          title: asNonEmptyString(req.title) ?? asNonEmptyString(req.display_name) ?? (isPlan ? '审核实施计划' : toolName),
+          description: descParts.length ? descParts.join('\n') : undefined,
+          command: formatClaudeApprovalCommand(toolName, input),
+          cwd: session.cwd,
+          risk: isPlan ? 'medium' : 'high',
+          options,
+        })
+        return
+      }
+
+      if (subtype === 'elicitation') {
+        this.writeControlSuccess(session, requestId, { action: 'decline' })
+        return
+      }
+
+      this.writeControlError(session, requestId, `Unsupported control request subtype: ${subtype}`)
+      return
+    }
+
+    if (type === 'control_cancel_request' && typeof msg.request_id === 'string') {
+      const map = this.pendingControls.get(session.sessionKey)
+      if (map?.delete(msg.request_id)) {
+        session.emit({ type: 'interaction_cancelled', runId, requestId: msg.request_id })
+      }
+      return
+    }
 
     if (type === 'system' && msg.subtype === 'init') {
       const sid = typeof msg.session_id === 'string' ? msg.session_id : ''
@@ -307,6 +928,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
         const delta = ev.delta as Record<string, unknown>
         if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length > 0) {
           this.streamedTextThisTurn.add(session.sessionKey)
+          this.emittedTextThisTurn.add(session.sessionKey)
           session.emit({ type: 'text_delta', runId, delta: delta.text })
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking.length > 0) {
           session.emit({ type: 'thinking_delta', runId, delta: delta.thinking })
@@ -316,6 +938,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     }
 
     if (type === 'assistant' && msg.message && typeof msg.message === 'object') {
+      const isApiError = Boolean(msg.is_api_error_message) || Boolean(msg.error)
       const message = msg.message as Record<string, unknown>
       const content = Array.isArray(message.content) ? message.content : []
       let seen = this.startedTools.get(session.sessionKey)
@@ -338,9 +961,10 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
               target: summarizeToolInput(b.input),
             })
           }
-        } else if (b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) {
+        } else if (!isApiError && b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) {
           // Fallback only if partial stream_event deltas were not emitted
           if (!this.streamedTextThisTurn.has(session.sessionKey)) {
+            this.emittedTextThisTurn.add(session.sessionKey)
             session.emit({ type: 'text_delta', runId, delta: b.text })
           }
         }
@@ -384,8 +1008,17 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
           session.stderrTail.join('').trim().slice(-300) ||
           `Claude Code 执行失败 (${subtype || 'error'})`
         session.emit({ type: 'error', runId, message: errMsg })
+      } else if (
+        !this.emittedTextThisTurn.has(session.sessionKey) &&
+        typeof msg.result === 'string' &&
+        msg.result.trim()
+      ) {
+        session.emit({ type: 'text_delta', runId, delta: msg.result })
       }
+      this.cancelPendingControls(session)
       this.streamedTextThisTurn.delete(session.sessionKey)
+      this.emittedTextThisTurn.delete(session.sessionKey)
+      this.startedTools.delete(session.sessionKey)
       session.busy = false
       session.activeRunId = null
       session.emit({ type: 'turn_end', runId })

@@ -1,11 +1,17 @@
 import path from 'path'
 import type { AgentEvent, ScopedAgentEvent } from '../../shared/events'
 import {
+  applyApprovalResolution,
+  buildApprovalCardFromEvent,
+  isRejectOption,
+} from '../../shared/interactions'
+import {
   DEFAULT_PROJECT_ID,
   defaultTabId,
   directConvId,
   type ApprovalCard,
   type HostConfig,
+  type InteractionResolution,
   type Message,
   type MessageAttachment,
   type RoutePreview,
@@ -36,24 +42,43 @@ interface DirectProgressItem {
   text: string
 }
 
-function encodeExternalSessionId(engineId: string, hostId: string, rawId: string): string {
+export function encodeExternalSessionId(
+  engineId: string,
+  hostId: string,
+  rawId: string,
+  routeKey?: string,
+): string {
   const trimmed = rawId.trim()
   if (!trimmed) return ''
-  return `${engineId}@${hostId}::${trimmed}`
+  const scopedEngine = routeKey?.trim() ? `${engineId}:${routeKey.trim()}` : engineId
+  return `${scopedEngine}@${hostId}::${trimmed}`
 }
 
-function decodeExternalSessionId(stored: string | undefined, engineId: string, host: HostConfig): string | undefined {
+export function decodeExternalSessionId(
+  stored: string | undefined,
+  engineId: string,
+  host: HostConfig,
+  routeKey?: string,
+): string | undefined {
   const trimmed = stored?.trim()
   if (!trimmed) return undefined
-  const scopedMatch = trimmed.match(/^([a-z0-9_-]+)@([^:]+)::([\s\S]+)$/i)
+  const scopedMatch = trimmed.match(/^([a-z0-9_-]+)(?::([a-z0-9_.-]+))?@([^:]+)::([\s\S]+)$/i)
   if (scopedMatch) {
-    const [, savedEngine, savedHostId, rawId] = scopedMatch
+    const [, savedEngine, savedRouteKey, savedHostId, rawId] = scopedMatch
     if (savedEngine !== engineId || savedHostId !== host.id) {
+      return undefined
+    }
+    const expectedRoute = routeKey?.trim() || 'official'
+    const actualRoute = savedRouteKey?.trim() || 'official'
+    if (routeKey?.trim() && actualRoute !== expectedRoute) {
       return undefined
     }
     return rawId.trim() || undefined
   }
-  // Legacy untagged session IDs from older versions: validate format against target engine & host
+  // Legacy untagged session IDs from older versions: only reuse for default/official route
+  if (routeKey?.trim() && routeKey.trim() !== 'official') {
+    return undefined
+  }
   const looksLikePath = /[\\/]/.test(trimmed) || trimmed.endsWith('.jsonl')
   if (engineId === 'pi') {
     if (!trimmed.endsWith('.jsonl')) return undefined
@@ -238,7 +263,10 @@ export class ChatOrchestrator {
   private readonly pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
   private readonly syncRemoteWiki?: (execHostId: string, storageHostId: string, scope: 'bot' | 'project', id: string) => Promise<string>
   private readonly activeRuns = new Map<string, ActiveRunTracker>()
-  private readonly pendingApprovals = new Map<string, { sessionKey: string; engineId: string; requestId: string }>()
+  private readonly pendingApprovals = new Map<
+    string,
+    { sessionKey: string; engineId: string; requestId: string; card: ApprovalCard }
+  >()
   private readonly directHandoffInjected = new Map<string, string>()
 
   constructor(deps: {
@@ -303,8 +331,9 @@ export class ChatOrchestrator {
     const effectiveModel = tab?.model !== undefined ? tab.model : bot.model
     const effectiveThinkingLevel = tab?.thinkingLevel !== undefined ? tab.thinkingLevel : bot.thinkingLevel
     const sessionKey = `${execHost.id}:${effectiveProjectId}:${tabId}`
-    const externalSessionId = decodeExternalSessionId(tab?.externalSessionId, engineId, execHost)
-    const engineHostScope = `${engineId}@${execHost.id}`
+    const routeKey = this.registry.get(engineId)?.getSessionRouteKey(execHost.id, effectiveModel) ?? ''
+    const externalSessionId = decodeExternalSessionId(tab?.externalSessionId, engineId, execHost, routeKey)
+    const engineHostScope = routeKey ? `${engineId}:${routeKey}@${execHost.id}` : `${engineId}@${execHost.id}`
 
     let directHandoff: { priorMessages: Message[]; botName: string } | undefined
     if (externalSessionId) {
@@ -359,6 +388,7 @@ export class ChatOrchestrator {
       botId,
       assistantWriteScope,
       engineId,
+      routeKey,
       model: effectiveModel,
       thinkingLevel: effectiveThinkingLevel,
       cwd: effectiveCwd,
@@ -532,6 +562,7 @@ export class ChatOrchestrator {
     botId: string
     assistantWriteScope?: MemoryWriteScope
     engineId: string
+    routeKey?: string
     model?: string
     thinkingLevel?: import('../../shared/types').ThinkingLevel
     cwd: string
@@ -557,6 +588,7 @@ export class ChatOrchestrator {
       botId,
       assistantWriteScope,
       engineId,
+      routeKey,
       model,
       thinkingLevel,
       cwd,
@@ -591,7 +623,7 @@ export class ChatOrchestrator {
             void this.hostStore.updateTabSessionId(
               storageHost,
               tabId,
-              encodeExternalSessionId(engineId, execHost.id, event.externalSessionId),
+              encodeExternalSessionId(engineId, execHost.id, event.externalSessionId, routeKey),
             )
           }
           break
@@ -621,25 +653,34 @@ export class ChatOrchestrator {
           break
         }
         case 'interaction_request': {
-          const card: ApprovalCard = {
-            id: event.requestId,
-            tool: event.title,
-            command: event.detail || event.command || event.title,
-            cwd: event.cwd || cwd,
-            risk: 'high',
-            status: 'pending',
-          }
+          const card = buildApprovalCardFromEvent(event, cwd)
           tracker.approval = card
           this.pendingApprovals.set(assistantMessage.id, {
             sessionKey,
             engineId,
             requestId: event.requestId,
+            card,
           })
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
             text: tracker.text,
             tools: tracker.tools,
             approval: card,
           })
+          break
+        }
+        case 'interaction_cancelled': {
+          const pending = this.pendingApprovals.get(assistantMessage.id)
+          if (pending && pending.requestId === event.requestId) {
+            this.pendingApprovals.delete(assistantMessage.id)
+          }
+          if (tracker.approval && tracker.approval.id === event.requestId && tracker.approval.status === 'pending') {
+            tracker.approval = { ...tracker.approval, status: 'cancelled' }
+            void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
+              text: tracker.text,
+              tools: tracker.tools,
+              approval: tracker.approval,
+            })
+          }
           break
         }
         case 'error': {
@@ -706,6 +747,10 @@ export class ChatOrchestrator {
               }
               finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
             }
+          }
+          this.pendingApprovals.delete(assistantMessage.id)
+          if (tracker.approval && tracker.approval.status === 'pending') {
+            tracker.approval = { ...tracker.approval, status: 'cancelled' }
           }
           event.failed = Boolean(tracker.failed)
           event.finalText = finalText.trim() ||
@@ -849,20 +894,43 @@ export class ChatOrchestrator {
     }
   }
 
-  async replyApproval(messageId: string, decision: 'approved' | 'rejected'): Promise<void> {
+  async replyApproval(
+    messageId: string,
+    decisionOrResolution: 'approved' | 'rejected' | InteractionResolution,
+  ): Promise<void> {
     const pending = this.pendingApprovals.get(messageId)
     if (!pending) return
     this.pendingApprovals.delete(messageId)
+    const resolution: InteractionResolution =
+      typeof decisionOrResolution === 'string'
+        ? { kind: 'option', optionId: decisionOrResolution === 'approved' ? 'allow' : 'deny' }
+        : decisionOrResolution
     const tracker = this.activeRuns.get(pending.sessionKey)
     if (tracker && tracker.messageId === messageId && tracker.approval) {
-      tracker.approval = { ...tracker.approval, status: decision }
+      tracker.approval = applyApprovalResolution(tracker.approval, resolution)
     }
     const adapter = this.registry.get(pending.engineId)
-    if (adapter) {
+    if (!adapter) return
+    if (resolution.kind === 'cancelled') {
       await adapter.replyInteraction(pending.sessionKey, {
         requestId: pending.requestId,
-        confirmed: decision === 'approved',
+        cancelled: true,
       })
+      return
     }
+    if (resolution.kind === 'answers') {
+      await adapter.replyInteraction(pending.sessionKey, {
+        requestId: pending.requestId,
+        answers: resolution.answers,
+      })
+      return
+    }
+    const matched = pending.card.options?.find((opt) => opt.id === resolution.optionId)
+    const rejected = isRejectOption(matched, resolution.optionId)
+    await adapter.replyInteraction(pending.sessionKey, {
+      requestId: pending.requestId,
+      optionId: resolution.optionId,
+      confirmed: !rejected,
+    })
   }
 }

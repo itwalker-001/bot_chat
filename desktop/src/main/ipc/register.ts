@@ -1,6 +1,8 @@
 import path from 'path'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { normalizeResolveInput, type ResolveApprovalInput } from '../../shared/interactions'
 import { IPC_CHANNELS } from '../../shared/ipc'
+import { isCliRelayEngine, type CliAdapterRelayDraft, type CliRelayEngine } from '../../shared/cli-relay'
 import type {
   CreateBotInput,
   CreateGroupInput,
@@ -21,6 +23,7 @@ import type { PtyManager } from '../runtime/pty-manager'
 import type { SshPool } from '../runtime/ssh-pool'
 import { browseRemoteDirectory, createRemoteDirectory } from '../runtime/ssh-remote-browse'
 import type { BootstrapStorage } from '../storage/bootstrap'
+import type { CliRelayStore } from '../storage/cli-relay-store'
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import type { HostsRegistry } from '../storage/hosts-registry'
@@ -30,6 +33,7 @@ import { PiRelayService } from '../storage/pi-relay'
 export interface MainServices {
   bootstrap: BootstrapStorage
   hostsRegistry: HostsRegistry
+  cliRelayStore: CliRelayStore
   fileStore: BotFileStore
   hostStore: HostStore
   sshPool: SshPool
@@ -44,6 +48,7 @@ export function registerIpcHandlers(services: MainServices): void {
   const {
     bootstrap,
     hostsRegistry,
+    cliRelayStore,
     fileStore,
     hostStore,
     sshPool,
@@ -63,6 +68,55 @@ export function registerIpcHandlers(services: MainServices): void {
   ipcMain.handle(IPC_CHANNELS.PI_RELAY_GET, (_ev, hostId: string) => piRelay.get(relayHost(hostId)))
   ipcMain.handle(IPC_CHANNELS.PI_RELAY_APPLY, (_ev, hostId: string, draft: PiRelayDraft, confirmed: boolean) => piRelay.apply(relayHost(hostId), draft, confirmed))
   ipcMain.handle(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, (_ev, modelId: string) => lookupModelFromModelsDev(modelId))
+
+  const assertCliRelayEngine = (engine: string): CliRelayEngine => {
+    if (!isCliRelayEngine(engine)) throw new Error(`不支持的 CLI 适配器：${engine}`)
+    return engine
+  }
+  ipcMain.handle(IPC_CHANNELS.CLI_RELAY_GET, async (_ev, hostId: string, engine: CliRelayEngine) => {
+    const host = relayHost(hostId)
+    const validEngine = assertCliRelayEngine(engine)
+    const cfg = cliRelayStore.getPublicConfig(host.id, validEngine)
+    const diagnostics = await cliRelayStore.inspectHostDiagnostics(host, validEngine, sshPool)
+    return { ...cfg, diagnostics }
+  })
+  ipcMain.handle(
+    IPC_CHANNELS.CLI_RELAY_SAVE,
+    async (_ev, hostId: string, engine: CliRelayEngine, draft: CliAdapterRelayDraft) => {
+      const host = relayHost(hostId)
+      const validEngine = assertCliRelayEngine(engine)
+      const saved = cliRelayStore.save(host.id, validEngine, draft)
+      await adapterRegistry.disposeHostEngine(host.id, validEngine)
+      const diagnostics = await cliRelayStore.inspectHostDiagnostics(host, validEngine, sshPool)
+      return { ...saved, diagnostics }
+    },
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.CLI_RELAY_FETCH_GEMINI_MODELS,
+    async (
+      _ev,
+      input: {
+        hostId: string
+        engine: 'gemini' | 'agy'
+        baseUrl: string
+        secret?: string
+        relayId?: string
+      },
+    ) => {
+      const host = relayHost(input.hostId)
+      if (input.engine !== 'gemini' && input.engine !== 'agy') {
+        throw new Error('仅 Gemini CLI 与 Antigravity 支持拉取 /v1beta/models 列表')
+      }
+      return cliRelayStore.fetchGeminiEndpointModels({
+        host,
+        engine: input.engine,
+        baseUrl: input.baseUrl,
+        secret: input.secret,
+        relayId: input.relayId,
+        sshPool,
+      })
+    },
+  )
 
   const broadcast = (channel: string, payload: unknown) => {
     const win = getMainWindow()
@@ -105,6 +159,7 @@ export function registerIpcHandlers(services: MainServices): void {
           fileStore.setDataDir(next)
           hostStore.setDataDir(next)
           hostsRegistry.reload(next)
+          cliRelayStore.reload(next)
         },
       )
     },
@@ -377,9 +432,10 @@ export function registerIpcHandlers(services: MainServices): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_RESOLVE_APPROVAL,
-    async (_ev, input: { messageId: string; decision: 'approved' | 'rejected' }) => {
-      const updated = await hostStore.resolveApproval(hostsRegistry.getActiveHost(), input.messageId, input.decision)
-      await orchestrator.replyApproval(input.messageId, input.decision)
+    async (_ev, input: ResolveApprovalInput) => {
+      const resolution = normalizeResolveInput(input)
+      const updated = await hostStore.resolveApproval(hostsRegistry.getActiveHost(), input.messageId, resolution)
+      await orchestrator.replyApproval(input.messageId, resolution)
       return updated
     },
   )

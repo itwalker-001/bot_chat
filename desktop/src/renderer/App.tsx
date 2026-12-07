@@ -3681,14 +3681,20 @@ export default function App() {
                 <div>
                   <Dialog.Title>适配器设置</Dialog.Title>
                   <Dialog.Description id="adapter-dialog-description">
-                    选择目标主机，管理 Pi 中转站、密钥与模型配置。
+                    选择目标主机与适配器，分别管理官方账号与自定义中转站配置并随时切换。
                   </Dialog.Description>
                 </div>
                 <Dialog.Close className="icon-btn" aria-label="关闭适配器设置">
                   <X size={18} />
                 </Dialog.Close>
               </div>
-              <PiRelaySettings hosts={hosts} open={relayOpen} />
+              <PiRelaySettings
+                hosts={hosts}
+                open={relayOpen}
+                onModelsChanged={(eng) => {
+                  void store.refreshModels(eng)
+                }}
+              />
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>

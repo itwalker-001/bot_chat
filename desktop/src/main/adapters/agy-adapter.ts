@@ -2,19 +2,136 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import {
+  encodeOfficialModelId,
+  encodeRelayModelId,
+  OFFICIAL_PROFILE_ID,
+  resolveEffectiveModelRoute,
+} from '../../shared/cli-relay'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import type { SshPool } from '../runtime/ssh-pool'
+import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
+import {
+  cancelPendingAcpInteractions,
+  handleAcpIncomingRequest,
+  handleAcpSessionUpdateNotification,
+  parseAcpElicitationForm,
+  replyToAcpInteraction,
+  type PendingAcpInteraction,
+} from './acp-helpers'
 import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
+
+export { parseAcpElicitationForm }
 
 const EFFORT_ORDER: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh']
 const EFFORT_ID_RE = /^(.+)-(low|medium|high|xhigh)$/
 const EFFORT_LABEL_RE = /\s*\((Low|Medium|High|XHigh)\)\s*$/i
+const OFFICIAL_AGY_SETTINGS_JSON = JSON.stringify({ modelProvider: '' })
+const OFFICIAL_AGY_ENV: Record<string, string> = {
+  GOOGLE_GEMINI_BASE_URL: '',
+  GEMINI_API_KEY: '',
+}
+const BUILTIN_AGY_GEMINI_MODEL_RE = /^gemini-(4-(neon|hydrogen|carbon|argon)|3\.(8|7|6)-flash|3\.1-pro)(-(low|medium|high|xhigh))?$/i
+
+function defaultEffortsForAgyBase(baseId: string): ThinkingLevel[] {
+  if (/^gemini-4-(neon|hydrogen)$/i.test(baseId)) {
+    return ['low', 'medium', 'high', 'xhigh']
+  }
+  if (/^gemini-(4-(carbon|argon)|3\.(8|7|6)-flash)$/i.test(baseId)) {
+    return ['low', 'medium', 'high']
+  }
+  if (/^gemini-3\.1-pro$/i.test(baseId)) {
+    return ['low', 'high']
+  }
+  return []
+}
+
+function buildRelayAgyModels(relay: ResolvedCliRelayProfile): ModelOption[] {
+  const rawList = relay.models.length > 0 ? relay.models : ['gemini-4-neon']
+  const grouped = new Map<string, ModelOption>()
+  const order: string[] = []
+
+  for (const rawEntry of rawList) {
+    const rawId = rawEntry.trim()
+    if (!rawId) continue
+    const match = rawId.match(EFFORT_ID_RE)
+    if (match) {
+      const baseId = match[1]
+      const effort = match[2] as ThinkingLevel
+      const fullId = encodeRelayModelId(relay.id, baseId)
+      let existing = grouped.get(baseId)
+      if (!existing) {
+        existing = {
+          id: fullId,
+          modelId: baseId,
+          label: baseId,
+          provider: relay.name,
+          reasoning: true,
+          supportedEfforts: [],
+          effortModelMap: {},
+        }
+        grouped.set(baseId, existing)
+        order.push(baseId)
+      }
+      if (!existing.supportedEfforts!.includes(effort)) {
+        existing.supportedEfforts!.push(effort)
+        existing.supportedEfforts!.sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b))
+      }
+      existing.effortModelMap![effort] = rawId
+      continue
+    }
+
+    const existing = grouped.get(rawId)
+    if (!existing) {
+      const defaults = defaultEffortsForAgyBase(rawId)
+      const effortModelMap: Partial<Record<ThinkingLevel, string>> = {}
+      for (const eff of defaults) {
+        effortModelMap[eff] = `${rawId}-${eff}`
+      }
+      grouped.set(rawId, {
+        id: encodeRelayModelId(relay.id, rawId),
+        modelId: rawId,
+        label: rawId,
+        provider: relay.name,
+        reasoning: defaults.length > 0,
+        ...(defaults.length > 0 ? { supportedEfforts: defaults, effortModelMap } : {}),
+      })
+      order.push(rawId)
+    }
+  }
+
+  return order.map((k) => grouped.get(k)!).filter(Boolean)
+}
 
 interface AgyProfile {
   settingsPath?: string
   env: Record<string, string>
+}
+
+interface AgySessionConfig {
+  concreteModel?: string
+  effort?: ThinkingLevel
+  permissionMode: 'allow-all' | 'allow-read-ask-write' | 'ask'
+  systemPrompt?: string
+  externalSessionId?: string
+}
+
+interface AcpSessionState {
+  sessionId: string
+  supportsSystemPromptAppend: boolean
+  systemInjected: boolean
+  nextRpcId: number
+  pendingClientRpc: Map<
+    string,
+    {
+      resolve: (result: unknown) => void
+      reject: (err: Error) => void
+      timer?: NodeJS.Timeout
+    }
+  >
 }
 
 // Read gateway credentials as data, never source ~/.gemini/.env in a shell.
@@ -97,80 +214,42 @@ function parseAgyModelsOutput(stdout: string): ModelOption[] {
   return order.map((id) => grouped.get(id)!).filter(Boolean)
 }
 
-const TARGET_PARAM_KEYS = [
-  'CommandLine',
-  'command',
-  'cmd',
-  'AbsolutePath',
-  'TargetFile',
-  'file_path',
-  'path',
-  'DirectoryPath',
-  'SearchDirectory',
-  'SearchPath',
-  'Query',
-  'query',
-  'Pattern',
-  'pattern',
-  'Url',
-  'url',
-  'File',
-  'file',
-  'Title',
-  'title',
-  'Description',
-  'description',
-]
-
-function pickParamTarget(obj: unknown): string {
-  if (!obj || typeof obj !== 'object') return ''
-  const rec = obj as Record<string, unknown>
-  for (const key of TARGET_PARAM_KEYS) {
-    if (typeof rec[key] === 'string' && (rec[key] as string).trim()) {
-      return (rec[key] as string).trim().slice(0, 140)
-    }
-  }
-  const compact = Object.entries(rec)
-    .filter(([, v]) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
-    .slice(0, 3)
-    .map(([k, v]) => `${k}=${String(v)}`)
-    .join(' ')
-  return compact ? compact.slice(0, 140) : ''
-}
-
-function summarizeStepTarget(step: Record<string, unknown>): string {
-  const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : undefined
-  const fromParams = pickParamTarget(toolInfo?.parameters)
-  if (fromParams) return fromParams
-  const fromArgs = pickParamTarget(step.args)
-  if (fromArgs) return fromArgs
-  for (const key of TARGET_PARAM_KEYS) {
-    if (typeof step[key] === 'string' && (step[key] as string).trim()) {
-      return (step[key] as string).trim().slice(0, 140)
-    }
-  }
-  return ''
-}
-
-function extractStepOutput(step: Record<string, unknown>): string {
-  const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : undefined
-  const raw = toolInfo?.output ?? toolInfo?.error ?? step.output ?? step.error ?? step.text_delta
-  if (typeof raw === 'string') return raw
-  if (raw != null) {
-    try {
-      return JSON.stringify(raw, null, 2)
-    } catch {
-      return String(raw)
-    }
-  }
-  return ''
-}
-
+/**
+ * Antigravity (`agy`) CLI adapter using Agent Client Protocol (`agy acp`),
+ * aligned with Orca's ACP architecture for streaming, tool calls,
+ * interactive approvals (`session/request_permission`), and form questions (`elicitation/create`).
+ */
 export class AgyAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'agy'
   private cachedModels = new Map<string, { at: number; models: ModelOption[] }>()
-  private injectedSystemSessions = new Set<string>()
-  private startedSteps = new Map<string, Set<number>>()
+  private pendingSessionConfigs = new Map<string, AgySessionConfig>()
+  private acpStates = new Map<string, AcpSessionState>()
+  private startedTools = new Map<string, Set<string>>()
+  private pendingInteractions = new Map<string, Map<string, PendingAcpInteraction>>()
+  private readonly cliRelayStore?: CliRelayStore
+
+  constructor(sshPool?: SshPool, cliRelayStore?: CliRelayStore) {
+    super(sshPool)
+    this.cliRelayStore = cliRelayStore
+  }
+
+  override getSessionRouteKey(hostId: string, model?: string): string {
+    if (!this.cliRelayStore) return ''
+    const cfg = this.cliRelayStore.getResolvedConfig(hostId, 'agy')
+    const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+    const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+    try {
+      return resolveEffectiveModelRoute(
+        model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      ).routeKey
+    } catch {
+      return 'invalid'
+    }
+  }
 
   getCapabilities(): AdapterCapabilities {
     return {
@@ -178,7 +257,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       sessionResume: true,
       terminalAttach: true,
       customModelId: true,
-      toolApproval: false,
+      toolApproval: true,
       hotModelSwitch: false,
     }
   }
@@ -189,7 +268,10 @@ export class AgyAdapter extends BaseAgentAdapter {
       try {
         const result = await this.sshPool.execCommand(
           host.id,
-          'bash -lc ' + shellQuote('if [ -f "$HOME/.gemini/antigravity-cli/magpie-settings.json" ]; then printf "BOT_CHAT_AGY_PROFILE:%s\\n" "$HOME/.gemini/antigravity-cli/magpie-settings.json"; fi; if [ -f "$HOME/.gemini/.env" ]; then cat "$HOME/.gemini/.env"; fi'),
+          'bash -lc ' +
+            shellQuote(
+              'if [ -f "$HOME/.gemini/antigravity-cli/magpie-settings.json" ]; then printf "BOT_CHAT_AGY_PROFILE:%s\\n" "$HOME/.gemini/antigravity-cli/magpie-settings.json"; fi; if [ -f "$HOME/.gemini/.env" ]; then cat "$HOME/.gemini/.env"; fi',
+            ),
           5000,
         )
         if (result.code !== 0) return { env: {} }
@@ -246,24 +328,22 @@ export class AgyAdapter extends BaseAgentAdapter {
     return { available: true, binaryPath: bin, version: 'agy CLI' }
   }
 
-  async listModels(host: HostConfig): Promise<ModelOption[]> {
-    // Always query on refresh: the gateway catalog can change during a running session.
-    this.cachedModels.delete(host.id)
-
-    const profile = await this.loadProfile(host)
-    const args = [...(profile.settingsPath ? ['--settings', profile.settingsPath] : []), 'models']
+  private async runAgyModelsCommand(
+    host: HostConfig,
+    args: string[],
+    env: Record<string, string>,
+  ): Promise<ModelOption[]> {
     if (host.kind === 'remote') {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
       try {
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = Object.entries(profile.env)
-          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `).join('')
+        const envPrefix = Object.entries(env)
+          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `)
+          .join('')
         const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
         const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`, 12_000)
         if (res.code !== 0) return []
-        const models = parseAgyModelsOutput(res.stdout)
-        if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })
-        return models
+        return parseAgyModelsOutput(res.stdout)
       } catch {
         return []
       }
@@ -281,25 +361,77 @@ export class AgyAdapter extends BaseAgentAdapter {
           timeout: 25_000,
           shell: cmd.shell,
           windowsHide: true,
-          env: { ...process.env, PATH: resolveLoginShellPath(), ...profile.env },
+          env: { ...process.env, PATH: resolveLoginShellPath(), ...env },
         },
         (err, stdout) => {
           if (err) {
             resolve([])
             return
           }
-          const models = parseAgyModelsOutput(String(stdout ?? ''))
-          if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })
-          resolve(models)
+          resolve(parseAgyModelsOutput(String(stdout ?? '')))
         },
       )
     })
+  }
+
+  async listModels(host: HostConfig): Promise<ModelOption[]> {
+    // Always query on refresh: the gateway catalog can change during a running session.
+    this.cachedModels.delete(host.id)
+
+    if (!this.cliRelayStore) {
+      const profile = await this.loadProfile(host)
+      const args = [...(profile.settingsPath ? ['--settings', profile.settingsPath] : []), 'models']
+      const models = await this.runAgyModelsCommand(host, args, profile.env)
+      if (models.length) this.cachedModels.set(host.id, { at: Date.now(), models })
+      return models
+    }
+
+    const cfg = this.cliRelayStore.getResolvedConfig(host.id, 'agy')
+    const enabledRelays = cfg.relays.filter((r) => r.enabled)
+    const includeOfficial =
+      cfg.officialEnabled && (cfg.coexistInModelPicker || cfg.activeProfileId === OFFICIAL_PROFILE_ID)
+    const officialRaw = includeOfficial
+      ? await this.runAgyModelsCommand(host, ['--settings', OFFICIAL_AGY_SETTINGS_JSON, 'models'], OFFICIAL_AGY_ENV)
+      : []
+    const officialModels: ModelOption[] = officialRaw.map((m) => ({
+      ...m,
+      id: encodeOfficialModelId(m.modelId),
+      provider: '官方',
+    }))
+
+    let merged: ModelOption[] = []
+    if (!cfg.coexistInModelPicker) {
+      if (cfg.activeProfileId === OFFICIAL_PROFILE_ID) {
+        merged = officialModels
+      } else {
+        const activeRelay = enabledRelays.find((r) => r.id === cfg.activeProfileId)
+        merged = activeRelay ? buildRelayAgyModels(activeRelay) : officialModels
+      }
+    } else if (cfg.activeProfileId === OFFICIAL_PROFILE_ID) {
+      merged = [...officialModels]
+      for (const relay of enabledRelays) {
+        merged.push(...buildRelayAgyModels(relay))
+      }
+    } else {
+      const activeRelay = enabledRelays.find((r) => r.id === cfg.activeProfileId)
+      if (activeRelay) merged.push(...buildRelayAgyModels(activeRelay))
+      merged.push(...officialModels)
+      for (const relay of enabledRelays) {
+        if (relay.id !== cfg.activeProfileId) {
+          merged.push(...buildRelayAgyModels(relay))
+        }
+      }
+    }
+
+    if (merged.length) this.cachedModels.set(host.id, { at: Date.now(), models: merged })
+    return merged
   }
 
   private resolveModelAndEffort(
     hostId: string,
     rawModel?: string,
     thinkingLevel?: ThinkingLevel,
+    fullOptionId?: string,
   ): { concreteModel?: string; effort?: ThinkingLevel } {
     const trimmed = rawModel?.trim()
     if (!trimmed) {
@@ -312,7 +444,9 @@ export class AgyAdapter extends BaseAgentAdapter {
     const requestedEffort = thinkingLevel || embeddedEffort
 
     const cached = this.cachedModels.get(hostId)?.models ?? []
-    const option = cached.find((m) => m.id === baseId || m.modelId === baseId)
+    const option =
+      (fullOptionId ? cached.find((m) => m.id === fullOptionId) : undefined) ??
+      cached.find((m) => m.id === baseId || m.modelId === baseId)
 
     if (option?.effortModelMap && Object.keys(option.effortModelMap).length > 0) {
       const map = option.effortModelMap
@@ -332,7 +466,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
 
     // If cache is cold and user selected a known base model without suffix, map to concrete agy ID
-    if (!legacyMatch && /^(gemini-4-|claude-)/.test(trimmed)) {
+    if (!legacyMatch && /^(gemini-4-|gemini-3\.(8|7|6)-flash|claude-)/.test(trimmed)) {
       const eff: ThinkingLevel = requestedEffort || 'medium'
       return { concreteModel: `${trimmed}-${eff}`, effort: requestedEffort || undefined }
     }
@@ -344,31 +478,97 @@ export class AgyAdapter extends BaseAgentAdapter {
   }
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
-    const args: string[] = ['--input-format', 'stream-json', '--output-format', 'stream-json']
-    const profile = await this.loadProfile(input.host)
-    if (profile.settingsPath) args.push('--settings', profile.settingsPath)
+    const globalArgs: string[] = []
+    let env: Record<string, string> = {}
+    let concreteModel: string | undefined
+    let effort: ThinkingLevel | undefined
 
-    const { concreteModel, effort } = this.resolveModelAndEffort(input.host.id, input.model, input.thinkingLevel)
-    if (concreteModel) {
-      args.push('--model', concreteModel)
-    }
-    if (effort) {
-      args.push('--effort', effort)
-    }
-    const safeSessionId = input.externalSessionId?.trim()
-    if (safeSessionId && !/[\\/]/.test(safeSessionId) && !safeSessionId.endsWith('.jsonl')) {
-      args.push('--conversation', safeSessionId)
+    if (this.cliRelayStore) {
+      const cfg = this.cliRelayStore.getResolvedConfig(input.host.id, 'agy')
+      const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+      const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+      const route = resolveEffectiveModelRoute(
+        input.model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      )
+
+      const resolved = this.resolveModelAndEffort(
+        input.host.id,
+        route.rawModelId,
+        input.thinkingLevel,
+        input.model?.trim(),
+      )
+      concreteModel = resolved.concreteModel
+      effort = resolved.effort
+
+      if (route.mode === 'relay') {
+        const relay = cfg.relays.find((r) => r.id === route.relayId)
+        if (!relay) {
+          throw new Error('所选 Antigravity 中转站配置不存在，请在适配器设置中检查。')
+        }
+        if (!relay.secret) {
+          throw new Error(`Antigravity 中转站「${relay.name}」未配置 API Key。`)
+        }
+        const settingsPayload: Record<string, unknown> = {
+          modelProvider: 'gemini',
+        }
+        if (concreteModel && !BUILTIN_AGY_GEMINI_MODEL_RE.test(concreteModel)) {
+          settingsPayload.customModelsConfig = {
+            customModels: {
+              [concreteModel]: {
+                modelName: `gemini-api://${relay.baseUrl}/models/${concreteModel}`,
+                label: concreteModel,
+              },
+            },
+          }
+        }
+        globalArgs.push('--settings', JSON.stringify(settingsPayload))
+        env = {
+          GOOGLE_GEMINI_BASE_URL: relay.baseUrl,
+          GEMINI_API_KEY: relay.secret,
+        }
+      } else {
+        globalArgs.push('--settings', OFFICIAL_AGY_SETTINGS_JSON)
+        env = { ...OFFICIAL_AGY_ENV }
+      }
+    } else {
+      const profile = await this.loadProfile(input.host)
+      if (profile.settingsPath) globalArgs.push('--settings', profile.settingsPath)
+      env = profile.env
+
+      const resolved = this.resolveModelAndEffort(input.host.id, input.model, input.thinkingLevel)
+      concreteModel = resolved.concreteModel
+      effort = resolved.effort
     }
 
-    const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
-    if (mode === 'allow-all') {
+    const permissionMode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
+    const args: string[] = [...globalArgs, 'acp']
+    if (permissionMode === 'allow-all') {
       args.push('--dangerously-skip-permissions')
-    } else if (mode === 'allow-read-ask-write') {
-      args.push('--mode', 'auto')
     }
+
+    const safeSessionId = input.externalSessionId?.trim()
+    this.pendingSessionConfigs.set(input.sessionKey, {
+      concreteModel,
+      effort,
+      permissionMode,
+      systemPrompt: input.systemPrompt?.trim() || undefined,
+      externalSessionId:
+        safeSessionId && !/[\\/]/.test(safeSessionId) && !safeSessionId.endsWith('.jsonl')
+          ? safeSessionId
+          : undefined,
+    })
 
     if (input.host.kind === 'remote') {
-      return { command: 'agy', args, cwd: input.cwd || '~', env: profile.env }
+      return {
+        command: 'agy',
+        args,
+        cwd: input.cwd || '~',
+        env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+      }
     }
 
     const bin = resolveExecutable('agy')
@@ -377,43 +577,355 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
     const resolvedCwd = expandTilde(input.cwd || '~')
     const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
-    return { command: bin, args, cwd, env: profile.env }
-  }
-
-  protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {
-    // agy CLI selects model via --model flag at spawn time; dispose so next turn respawns with --conversation
-    await this.disposeSession(session.sessionKey)
-  }
-
-  protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
-    const shouldInjectSystem =
-      Boolean(input.systemPrompt?.trim()) && !this.injectedSystemSessions.has(session.sessionKey)
-    const content = shouldInjectSystem
-      ? `<system_context>\n${input.systemPrompt!.trim()}\n</system_context>\n\n${input.promptText}`
-      : input.promptText
-
-    if (shouldInjectSystem) {
-      this.injectedSystemSessions.add(session.sessionKey)
+    return {
+      command: bin,
+      args,
+      cwd,
+      env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
     }
+  }
 
-    this.startedSteps.set(session.sessionKey, new Set())
-    session.emit({ type: 'turn_start', runId })
-    session.transport.writeLine(
+  private getOrCreateAcpState(sessionKey: string): AcpSessionState {
+    let state = this.acpStates.get(sessionKey)
+    if (!state) {
+      state = {
+        sessionId: '',
+        supportsSystemPromptAppend: false,
+        systemInjected: false,
+        nextRpcId: 1,
+        pendingClientRpc: new Map(),
+      }
+      this.acpStates.set(sessionKey, state)
+    }
+    return state
+  }
+
+  private sendAcpRequest(
+    session: ManagedSession,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number | null = 30_000,
+  ): Promise<unknown> {
+    const state = this.getOrCreateAcpState(session.sessionKey)
+    const id = state.nextRpcId++
+    const key = String(id)
+    return new Promise((resolve, reject) => {
+      const timer =
+        timeoutMs !== null
+          ? setTimeout(() => {
+              state.pendingClientRpc.delete(key)
+              reject(new Error(`Antigravity ACP 请求超时 (${method})`))
+            }, timeoutMs)
+          : undefined
+      state.pendingClientRpc.set(key, { resolve, reject, timer })
+      try {
+        session.transport.writeLine(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method,
+            params,
+          }),
+        )
+      } catch (err) {
+        if (timer) clearTimeout(timer)
+        state.pendingClientRpc.delete(key)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
+  private sendAcpNotification(session: ManagedSession, method: string, params: Record<string, unknown>): void {
+    session.transport?.writeLine(
       JSON.stringify({
-        event: 'user',
-        message: { content },
+        jsonrpc: '2.0',
+        method,
+        params,
       }),
     )
   }
 
-  protected async dispatchAbort(session: ManagedSession): Promise<void> {
-    session.transport.kill('SIGINT')
-    this.injectedSystemSessions.delete(session.sessionKey)
-    this.startedSteps.delete(session.sessionKey)
+  private cleanupAcpState(sessionKey: string, reason = 'Antigravity 会话已关闭'): void {
+    const state = this.acpStates.get(sessionKey)
+    if (state) {
+      for (const pending of state.pendingClientRpc.values()) {
+        if (pending.timer) clearTimeout(pending.timer)
+        pending.reject(new Error(reason))
+      }
+      state.pendingClientRpc.clear()
+      this.acpStates.delete(sessionKey)
+    }
+    this.pendingSessionConfigs.delete(sessionKey)
+    this.startedTools.delete(sessionKey)
+    this.pendingInteractions.delete(sessionKey)
   }
 
-  protected async dispatchInteractionReply(_session: ManagedSession, _reply: InteractionReply): Promise<void> {
-    // agy stream-json currently handles permissions via --mode / --dangerously-skip-permissions
+  private cancelPendingInteractions(session: ManagedSession): void {
+    cancelPendingAcpInteractions(session, this.pendingInteractions)
+  }
+
+  protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
+    const config = this.pendingSessionConfigs.get(session.sessionKey)
+    const state = this.getOrCreateAcpState(session.sessionKey)
+
+    session.transport.onExit(() => {
+      this.cleanupAcpState(session.sessionKey, 'Antigravity ACP 进程已退出')
+    })
+
+    const initRes = (await this.sendAcpRequest(
+      session,
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientCapabilities: {
+          elicitation: { form: {} },
+        },
+        clientInfo: {
+          name: 'bot-chat',
+          version: '0.4.0',
+        },
+      },
+      15_000,
+    )) as Record<string, unknown> | undefined
+
+    const agentCaps =
+      initRes?.agentCapabilities && typeof initRes.agentCapabilities === 'object'
+        ? (initRes.agentCapabilities as Record<string, unknown>)
+        : undefined
+    const agyMeta =
+      agentCaps?._meta && typeof agentCaps._meta === 'object'
+        ? ((agentCaps._meta as Record<string, unknown>).antigravity as Record<string, unknown> | undefined)
+        : undefined
+    const sysPromptCap =
+      agyMeta?.systemPrompt && typeof agyMeta.systemPrompt === 'object'
+        ? (agyMeta.systemPrompt as Record<string, unknown>)
+        : undefined
+    state.supportsSystemPromptAppend = sysPromptCap?.append === true
+
+    let sessionCwd = session.cwd
+    if (input.host.kind === 'remote' && (!sessionCwd || sessionCwd === '~' || sessionCwd.startsWith('~/'))) {
+      if (this.sshPool?.isConnected(input.host.id)) {
+        try {
+          const remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
+          sessionCwd =
+            !sessionCwd || sessionCwd === '~'
+              ? remoteHome
+              : path.posix.join(remoteHome, sessionCwd.slice(2))
+        } catch {
+          // keep original cwd
+        }
+      }
+    } else if (input.host.kind !== 'remote') {
+      const expanded = expandTilde(sessionCwd || '~')
+      sessionCwd = fs.existsSync(expanded) ? expanded : os.homedir()
+    }
+
+    const sessionMeta =
+      state.supportsSystemPromptAppend && config?.systemPrompt
+        ? { _meta: { antigravity: { systemPrompt: { append: config.systemPrompt } } } }
+        : {}
+
+    let acpSessionId = ''
+    if (config?.externalSessionId) {
+      try {
+        const resumeRes = (await this.sendAcpRequest(
+          session,
+          'session/resume',
+          {
+            sessionId: config.externalSessionId,
+            cwd: sessionCwd,
+            mcpServers: [],
+            ...sessionMeta,
+          },
+          20_000,
+        )) as Record<string, unknown> | undefined
+        acpSessionId =
+          typeof resumeRes?.sessionId === 'string' && resumeRes.sessionId
+            ? resumeRes.sessionId
+            : config.externalSessionId
+      } catch {
+        try {
+          const loadRes = (await this.sendAcpRequest(
+            session,
+            'session/load',
+            {
+              sessionId: config.externalSessionId,
+              cwd: sessionCwd,
+              mcpServers: [],
+              ...sessionMeta,
+            },
+            20_000,
+          )) as Record<string, unknown> | undefined
+          acpSessionId =
+            typeof loadRes?.sessionId === 'string' && loadRes.sessionId
+              ? loadRes.sessionId
+              : config.externalSessionId
+        } catch {
+          // Session not found or expired: start a fresh session
+        }
+      }
+    }
+
+    if (!acpSessionId) {
+      const newRes = (await this.sendAcpRequest(
+        session,
+        'session/new',
+        {
+          cwd: sessionCwd,
+          mcpServers: [],
+          ...sessionMeta,
+        },
+        20_000,
+      )) as Record<string, unknown> | undefined
+      acpSessionId = typeof newRes?.sessionId === 'string' ? newRes.sessionId : ''
+    }
+
+    if (!acpSessionId) {
+      throw new Error('Antigravity ACP 未返回有效的 sessionId')
+    }
+
+    state.sessionId = acpSessionId
+    if (state.supportsSystemPromptAppend && config?.systemPrompt) {
+      state.systemInjected = true
+    }
+    session.externalSessionId = acpSessionId
+    session.emit({ type: 'session_ready', externalSessionId: acpSessionId })
+
+    // Configure permission mode on ACP session
+    if (config?.permissionMode === 'allow-read-ask-write') {
+      await this.sendAcpRequest(
+        session,
+        'session/set_mode',
+        { sessionId: acpSessionId, modeId: 'accept-edits' },
+        10_000,
+      ).catch(() => {})
+    } else if (config?.permissionMode === 'ask') {
+      await this.sendAcpRequest(
+        session,
+        'session/set_mode',
+        { sessionId: acpSessionId, modeId: 'default' },
+        10_000,
+      ).catch(() => {})
+    }
+
+    // Configure model & thinking effort
+    if (config?.concreteModel) {
+      await this.sendAcpRequest(
+        session,
+        'session/set_model',
+        { sessionId: acpSessionId, modelId: config.concreteModel },
+        10_000,
+      ).catch(() => {})
+    }
+    if (config?.effort) {
+      await this.sendAcpRequest(
+        session,
+        'session/set_config_option',
+        { sessionId: acpSessionId, configId: 'thought_level', value: config.effort },
+        10_000,
+      ).catch(() => {})
+    }
+  }
+
+  protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {
+    await this.disposeSession(session.sessionKey)
+  }
+
+  protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
+    const state = this.acpStates.get(session.sessionKey)
+    if (!state?.sessionId) {
+      throw new Error('Antigravity ACP 会话尚未就绪')
+    }
+
+    const shouldInjectSystem = Boolean(input.systemPrompt?.trim()) && !state.systemInjected
+    const textContent = shouldInjectSystem
+      ? `<system_context>\n${input.systemPrompt!.trim()}\n</system_context>\n\n${input.promptText}`
+      : input.promptText
+    if (shouldInjectSystem) {
+      state.systemInjected = true
+    }
+
+    const promptBlocks: Array<Record<string, unknown>> = []
+    const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
+    for (const att of imageAtts) {
+      promptBlocks.push({
+        type: 'image',
+        data: fs.readFileSync(att.path).toString('base64'),
+        mimeType: att.mimeType || 'image/png',
+      })
+    }
+    promptBlocks.push({
+      type: 'text',
+      text: textContent || '请查看附件内容。',
+    })
+
+    this.startedTools.set(session.sessionKey, new Set())
+    session.emit({ type: 'turn_start', runId })
+
+    // ACP `session/prompt` resolves when the full turn completes; keep dispatchPrompt non-blocking.
+    void this.sendAcpRequest(
+      session,
+      'session/prompt',
+      {
+        sessionId: state.sessionId,
+        prompt: promptBlocks,
+      },
+      null,
+    )
+      .then((res) => {
+        if (session.activeRunId !== runId) return
+        const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
+        const stopReason = typeof rec?.stopReason === 'string' ? rec.stopReason : ''
+        this.cancelPendingInteractions(session)
+        this.startedTools.delete(session.sessionKey)
+        session.busy = false
+        session.activeRunId = null
+        session.emit({
+          type: 'turn_end',
+          runId,
+          aborted: stopReason === 'cancelled',
+        })
+      })
+      .catch((err) => {
+        if (session.activeRunId !== runId) return
+        const msg = err instanceof Error ? err.message : String(err)
+        this.cancelPendingInteractions(session)
+        this.startedTools.delete(session.sessionKey)
+        session.busy = false
+        session.activeRunId = null
+        session.emit({ type: 'error', runId, message: msg })
+        session.emit({ type: 'turn_end', runId, aborted: true })
+      })
+  }
+
+  protected async dispatchAbort(session: ManagedSession): Promise<void> {
+    this.cancelPendingInteractions(session)
+    const state = this.acpStates.get(session.sessionKey)
+    if (state?.sessionId && session.transport?.isAlive()) {
+      try {
+        this.sendAcpNotification(session, 'session/cancel', { sessionId: state.sessionId })
+      } catch {
+        // Ignore write error
+      }
+    }
+    this.startedTools.delete(session.sessionKey)
+  }
+
+  protected async dispatchInteractionReply(session: ManagedSession, reply: InteractionReply): Promise<void> {
+    replyToAcpInteraction(session, this.pendingInteractions, reply)
+  }
+
+  private handleAcpServerRequest(
+    session: ManagedSession,
+    rpcId: string | number,
+    method: string,
+    params: Record<string, unknown>,
+  ): void {
+    handleAcpIncomingRequest(session, this.pendingInteractions, rpcId, method, params)
+  }
+
+  private handleAcpSessionUpdate(session: ManagedSession, params: Record<string, unknown>): void {
+    handleAcpSessionUpdateNotification(session, this.startedTools, params)
   }
 
   protected handleProtocolLine(session: ManagedSession, line: string): void {
@@ -424,97 +936,38 @@ export class AgyAdapter extends BaseAgentAdapter {
       return
     }
 
-    const eventType = String(msg.event ?? '')
-    const runId = session.activeRunId ?? 'unknown'
-
-    if (eventType === 'init') {
-      const convId = typeof msg.conversation_id === 'string' ? msg.conversation_id : ''
-      if (convId) {
-        session.externalSessionId = convId
-        session.emit({ type: 'session_ready', externalSessionId: convId })
-      }
-      return
-    }
-
-    if (eventType === 'step_update' && msg.step_update && typeof msg.step_update === 'object') {
-      const step = msg.step_update as Record<string, unknown>
-      const stepType = String(step.step_type ?? '')
-      const state = String(step.state ?? '')
-      const stepIdx = typeof step.step_index === 'number' ? step.step_index : -1
-
-      if (stepType === 'user_input') return
-
-      if (stepType === 'agent_response') {
-        if (typeof step.text_delta === 'string' && step.text_delta.length > 0) {
-          session.emit({ type: 'text_delta', runId, delta: step.text_delta })
-        }
-        return
-      }
-
-      if (stepType === 'thinking') {
-        if (typeof step.thinking_delta === 'string' && step.thinking_delta.length > 0) {
-          session.emit({ type: 'thinking_delta', runId, delta: step.thinking_delta })
-        }
-        return
-      }
-
-      // Tool execution steps
-      if (stepIdx >= 0) {
-        const toolInfo =
-          step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : undefined
-        const toolName =
-          (typeof step.tool_name === 'string' && step.tool_name.trim()) ||
-          (typeof toolInfo?.name === 'string' && toolInfo.name.trim()) ||
-          stepType ||
-          'tool'
-        const isTerminal = state === 'DONE' || state === 'ERROR' || state === 'CANCELLED'
-        const toolId = `agy-step-${runId}-${stepIdx}`
-        let seen = this.startedSteps.get(session.sessionKey)
-        if (!seen) {
-          seen = new Set()
-          this.startedSteps.set(session.sessionKey, seen)
-        }
-        if (!seen.has(stepIdx) && (toolName !== 'tool' || Boolean(toolInfo) || isTerminal)) {
-          seen.add(stepIdx)
-          session.emit({
-            type: 'tool_start',
-            runId,
-            toolId,
-            name: toolName,
-            target: summarizeStepTarget(step),
-          })
-        }
-        if (isTerminal) {
-          const output = extractStepOutput(step)
-          session.emit({
-            type: 'tool_end',
-            runId,
-            toolId,
-            output: output.slice(0, 1200),
-            ok: state === 'DONE',
-          })
-        }
-      }
-      return
-    }
-
-    if (eventType === 'result' && msg.result && typeof msg.result === 'object') {
-      const result = msg.result as Record<string, unknown>
-      const convId = typeof result.conversation_id === 'string' ? result.conversation_id : ''
-      if (convId && !session.externalSessionId) {
-        session.externalSessionId = convId
-        session.emit({ type: 'session_ready', externalSessionId: convId })
-      }
-      if (result.status && result.status !== 'SUCCESS' && result.status !== 'COMPLETED') {
+    // 1. JSON-RPC response to our outgoing ACP request
+    if (msg.id !== undefined && msg.method === undefined) {
+      const state = this.acpStates.get(session.sessionKey)
+      const pending = state?.pendingClientRpc.get(String(msg.id))
+      if (!pending) return
+      state!.pendingClientRpc.delete(String(msg.id))
+      if (pending.timer) clearTimeout(pending.timer)
+      if (msg.error && typeof msg.error === 'object') {
+        const errObj = msg.error as Record<string, unknown>
         const errMsg =
-          (typeof result.error === 'string' && result.error.trim()) ||
-          session.stderrTail.join('').trim().slice(-300) ||
-          `Antigravity 执行失败 (${String(result.status)})`
-        session.emit({ type: 'error', runId, message: errMsg })
+          (typeof errObj.message === 'string' && errObj.message) ||
+          JSON.stringify(errObj)
+        pending.reject(new Error(errMsg))
+      } else {
+        pending.resolve(msg.result)
       }
-      session.busy = false
-      session.activeRunId = null
-      session.emit({ type: 'turn_end', runId })
+      return
+    }
+
+    // 2. JSON-RPC server-to-client request (permission / elicitation)
+    if (msg.id !== undefined && typeof msg.method === 'string') {
+      const params =
+        msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+          ? (msg.params as Record<string, unknown>)
+          : {}
+      this.handleAcpServerRequest(session, msg.id as string | number, msg.method, params)
+      return
+    }
+
+    // 3. JSON-RPC notification from server (`session/update`)
+    if (msg.method === 'session/update' && msg.params && typeof msg.params === 'object') {
+      this.handleAcpSessionUpdate(session, msg.params as Record<string, unknown>)
     }
   }
 }

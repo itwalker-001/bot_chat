@@ -9,6 +9,7 @@ import { applyProxyConfig } from './runtime/proxy'
 import { PtyManager } from './runtime/pty-manager'
 import { SshPool } from './runtime/ssh-pool'
 import { BootstrapStorage } from './storage/bootstrap'
+import { CliRelayStore } from './storage/cli-relay-store'
 import { BotFileStore } from './storage/file-store'
 import { LocalSqliteHostStore } from './storage/host-store'
 import { HostsRegistry, type SecretCipher } from './storage/hosts-registry'
@@ -113,6 +114,7 @@ app.whenReady().then(() => {
 
   const dataDir = bootstrap.getDataDir()
   const hostsRegistry = new HostsRegistry(dataDir, electronSecretCipher)
+  const cliRelayStore = new CliRelayStore(dataDir, electronSecretCipher)
   const fileStore = new BotFileStore(
     dataDir,
     (ev) => {
@@ -141,7 +143,7 @@ app.whenReady().then(() => {
     onData: (ev) => sendToRenderer(IPC_CHANNELS.TERMINAL_DATA, ev),
     onExit: (ev) => sendToRenderer(IPC_CHANNELS.TERMINAL_EXIT, ev),
   })
-  const adapterRegistry = new AdapterRegistry(sshPool)
+  const adapterRegistry = new AdapterRegistry(sshPool, cliRelayStore)
   const orchestrator = new ChatOrchestrator({
     hostStore,
     fileStore,
@@ -198,6 +200,7 @@ app.whenReady().then(() => {
   registerIpcHandlers({
     bootstrap,
     hostsRegistry,
+    cliRelayStore,
     fileStore,
     hostStore,
     sshPool,

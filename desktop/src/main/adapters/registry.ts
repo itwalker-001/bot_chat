@@ -1,5 +1,6 @@
 import type { EngineId } from '../../shared/types'
 import type { SshPool } from '../runtime/ssh-pool'
+import type { CliRelayStore } from '../storage/cli-relay-store'
 import { AgyAdapter } from './agy-adapter'
 import type { BaseAgentAdapter } from './base-adapter'
 import { ClaudeCodeAdapter } from './claude-adapter'
@@ -10,12 +11,12 @@ import { PiAdapter } from './pi-adapter'
 export class AdapterRegistry {
   private readonly adapters = new Map<EngineId, BaseAgentAdapter>()
 
-  constructor(sshPool?: SshPool) {
+  constructor(sshPool?: SshPool, cliRelayStore?: CliRelayStore) {
     this.register(new PiAdapter(sshPool))
-    this.register(new AgyAdapter(sshPool))
-    this.register(new ClaudeCodeAdapter(sshPool))
+    this.register(new AgyAdapter(sshPool, cliRelayStore))
+    this.register(new ClaudeCodeAdapter(sshPool, cliRelayStore))
     this.register(new CodexAdapter(sshPool))
-    this.register(new GeminiAdapter(sshPool))
+    this.register(new GeminiAdapter(sshPool, cliRelayStore))
   }
 
   register(adapter: BaseAgentAdapter): void {
@@ -36,6 +37,13 @@ export class AdapterRegistry {
 
   async disposeHost(hostId: string): Promise<void> {
     await Promise.all(Array.from(this.adapters.values()).map((a) => a.disposeHostSessions(hostId)))
+  }
+
+  async disposeHostEngine(hostId: string, engineId: EngineId): Promise<void> {
+    const adapter = this.adapters.get(engineId)
+    if (adapter) {
+      await adapter.disposeHostSessions(hostId)
+    }
   }
 
   async disposeBot(hostId: string, botId: string): Promise<void> {

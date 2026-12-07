@@ -4,6 +4,13 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Bot, Check, ChevronDown, Code2, Eye, RefreshCw } from 'lucide-react'
 import {
+  encodeOfficialModelId,
+  encodeRelayModelId,
+  isCliRelayEngine,
+  parseRoutedModelId,
+} from '@shared/cli-relay'
+import {
+  ENABLED_ENGINES,
   engineNames,
   sampleModels,
   thinkingLevelLabels,
@@ -30,14 +37,31 @@ export function resolveModelOption(
   dynamicModels?: ModelOption[],
 ): ModelOption | undefined {
   if (!model?.trim() || !dynamicModels?.length) return undefined
-  const direct = dynamicModels.find((o) => o.id === model || o.modelId === model)
-  if (direct) return direct
-  // Backward compatibility: match legacy concrete IDs like gemini-4-neon-high -> gemini-4-neon
+  // 1. Exact ID match first (crucial when official:<id> and relay:<rid>:<id> coexist)
+  const exact = dynamicModels.find((o) => o.id === model)
+  if (exact) return exact
+
+  const parsed = parseRoutedModelId(model)
+  // 2. Effort-suffixed match preserving route scope
+  const m = parsed.rawModelId.match(EFFORT_ID_RE)
+  if (parsed.route === 'official') {
+    const baseOfficial = m ? encodeOfficialModelId(m[1]) : encodeOfficialModelId(parsed.rawModelId)
+    return dynamicModels.find((o) => o.id === baseOfficial)
+  }
+  if (parsed.route === 'relay' && parsed.relayId) {
+    const baseRelay = m
+      ? encodeRelayModelId(parsed.relayId, m[1])
+      : encodeRelayModelId(parsed.relayId, parsed.rawModelId)
+    return dynamicModels.find((o) => o.id === baseRelay)
+  }
+
+  // 3. Bare / legacy model ID: match first option in active-profile-first order
+  const directModel = dynamicModels.find((o) => o.modelId === model)
+  if (directModel) return directModel
   const viaMap = dynamicModels.find(
     (o) => o.effortModelMap && Object.values(o.effortModelMap).includes(model),
   )
   if (viaMap) return viaMap
-  const m = model.match(EFFORT_ID_RE)
   if (m) {
     return dynamicModels.find((o) => o.id === m[1] || o.modelId === m[1])
   }
@@ -65,18 +89,57 @@ export function getSupportedEfforts(
 
 export function displayModel(engine: EngineId, model?: string, dynamicModels?: ModelOption[]): string {
   const dynamic = resolveModelOption(engine, model, dynamicModels)
-  if (dynamic) return dynamic.label
+  if (dynamic) {
+    const showBadge =
+      isCliRelayEngine(engine) &&
+      dynamic.provider &&
+      dynamic.provider !== engine &&
+      new Set((dynamicModels ?? []).map((m) => m.provider).filter(Boolean)).size > 1
+    return showBadge ? `${dynamic.label} · ${dynamic.provider}` : dynamic.label
+  }
+  const raw = parseRoutedModelId(model).rawModelId
   const list = sampleModels[engine] ?? []
-  const exact = list.find((o) => o.id === model)
+  const exact = list.find((o) => o.id === raw)
   if (exact) return exact.label
-  if (model) {
-    const m = model.match(EFFORT_ID_RE)
+  if (raw) {
+    const m = raw.match(EFFORT_ID_RE)
     if (m) {
       const baseSample = list.find((o) => o.id === m[1])
       if (baseSample) return baseSample.label
     }
   }
-  return model?.trim() || '未选模型'
+  return raw || '未选模型'
+}
+
+export function isMicuBrand(info: { id?: string; name?: string; baseUrl?: string }): boolean {
+  const hay = `${info.id ?? ''} ${info.name ?? ''} ${info.baseUrl ?? ''}`.toLowerCase()
+  return hay.includes('micu') || hay.includes('米醋')
+}
+
+export function RelayBrandIcon({
+  id,
+  name,
+  baseUrl,
+  size = 14,
+  fallback,
+}: {
+  id?: string
+  name?: string
+  baseUrl?: string
+  size?: number
+  fallback?: React.ReactNode
+}) {
+  if (isMicuBrand({ id, name, baseUrl })) {
+    return (
+      <img
+        className="relay-brand-logo"
+        src="./micu-logo.png"
+        alt=""
+        style={{ width: size, height: size }}
+      />
+    )
+  }
+  return <>{fallback ?? null}</>
 }
 
 export function EngineIcon({ engine }: { engine: EngineId }) {
@@ -277,8 +340,10 @@ export function ModelFields({
 }) {
   const [customEditing, setCustomEditing] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [sourceFilter, setSourceFilter] = useState<string>('all')
 
   useEffect(() => {
+    setSourceFilter('all')
     if (onRefreshModels && (!dynamicModels || dynamicModels.length === 0)) {
       setRefreshing(true)
       void onRefreshModels(engine).catch(() => {}).finally(() => setRefreshing(false))
@@ -286,10 +351,10 @@ export function ModelFields({
   }, [engine])
 
   const detected = availableEngines ?? []
-  const visibleEngines: EngineId[] = ['pi', 'agy', 'gemini']
+  const visibleEngines: EngineId[] = ENABLED_ENGINES
   const engineAvailable = visibleEngines.includes(engine) && detected.includes(engine)
 
-  const options: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
+  const allOptions: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
     dynamicModels && dynamicModels.length > 0
       ? dynamicModels.map((m) => ({
           id: m.id,
@@ -301,11 +366,58 @@ export function ModelFields({
         ? []
         : (sampleModels[engine] ?? []).map((m) => ({ id: m.id, label: m.label }))
 
+  const cliRelaySources: { key: string; label: string }[] = []
+  if (isCliRelayEngine(engine) && dynamicModels && dynamicModels.length > 0) {
+    const seenSources = new Set<string>()
+    for (const m of dynamicModels) {
+      const parsed = parseRoutedModelId(m.id)
+      const key =
+        parsed.route === 'official'
+          ? 'official'
+          : parsed.route === 'relay' && parsed.relayId
+            ? `relay:${parsed.relayId}`
+            : ''
+      if (!key || seenSources.has(key)) continue
+      seenSources.add(key)
+      cliRelaySources.push({ key, label: m.provider || (key === 'official' ? '官方' : key) })
+    }
+  }
+  const hasMultipleSources = cliRelaySources.length > 1
+  const options =
+    hasMultipleSources && sourceFilter !== 'all'
+      ? allOptions.filter((o) => {
+          const parsed = parseRoutedModelId(o.id)
+          const key =
+            parsed.route === 'official'
+              ? 'official'
+              : parsed.route === 'relay' && parsed.relayId
+                ? `relay:${parsed.relayId}`
+                : ''
+          return key === sourceFilter
+        })
+      : allOptions
+
   const matchedOption = resolveModelOption(engine, model, dynamicModels)
   const activeOptionId = matchedOption?.id ?? model
-  const custom = customEditing || (Boolean(model) && !options.some((o) => o.id === activeOptionId))
+  const custom = customEditing || (Boolean(model) && !allOptions.some((o) => o.id === activeOptionId))
   const supportedEfforts = getSupportedEfforts(engine, model, dynamicModels)
   const activeEffort: ThinkingLevel = supportedEfforts.includes(thinkingLevel) ? thinkingLevel : ''
+
+  const parsedCustom = parseRoutedModelId(model)
+  const customRouteKey =
+    parsedCustom.route === 'official'
+      ? 'official'
+      : parsedCustom.route === 'relay' && parsedCustom.relayId
+        ? `relay:${parsedCustom.relayId}`
+        : 'inherit'
+
+  const encodeCustomWithRoute = (routeKey: string, rawId: string): string => {
+    const trimmed = rawId.trim()
+    if (!trimmed) return ''
+    if (routeKey === 'official') return encodeOfficialModelId(trimmed)
+    if (routeKey.startsWith('relay:')) return encodeRelayModelId(routeKey.slice(6), trimmed)
+    return trimmed
+  }
 
   return (
     <div className="model-picker">
@@ -364,6 +476,32 @@ export function ModelFields({
         </p>
       ) : (
         <>
+          {hasMultipleSources && (
+            <div className="model-source-filter" role="tablist" aria-label="模型来源筛选">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sourceFilter === 'all'}
+                className={`model-source-pill ${sourceFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setSourceFilter('all')}
+              >
+                全部
+              </button>
+              {cliRelaySources.map((src) => (
+                <button
+                  key={src.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceFilter === src.key}
+                  className={`model-source-pill ${sourceFilter === src.key ? 'active' : ''}`}
+                  onClick={() => setSourceFilter(src.key)}
+                >
+                  <RelayBrandIcon id={src.key} name={src.label} size={12} />
+                  <span>{src.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="model-option-list" role="listbox" aria-label="模型列表">
             {engine === 'agy' && options.length === 0 && (
               <p className="model-list-empty" role="status">
@@ -392,7 +530,19 @@ export function ModelFields({
                   }}
                 >
                   <span className="model-option-name">{option.label}</span>
-                  {option.sub && <span className="model-option-provider">{option.sub}</span>}
+                  {option.sub && (
+                    isMicuBrand({ id: option.id, name: option.sub }) ? (
+                      <span
+                        className="model-option-provider is-icon-only"
+                        title={option.sub}
+                        aria-label={option.sub}
+                      >
+                        <RelayBrandIcon id={option.id} name={option.sub} size={15} />
+                      </span>
+                    ) : (
+                      <span className="model-option-provider">{option.sub}</span>
+                    )
+                  )}
                   {selected && <Check size={14} className="runtime-selected" />}
                 </button>
               )
@@ -427,21 +577,44 @@ export function ModelFields({
 
           <div className="model-picker-foot">
             {custom ? (
-              <input
-                id={`${prefix}-custom`}
-                aria-label="自定义模型 ID"
-                className="field-input model-custom-input"
-                placeholder="输入自定义模型 ID，回车确认"
-                value={model}
-                autoFocus
-                onChange={(e) => onModel(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && model.trim()) {
-                    setCustomEditing(false)
-                    onSelectDone?.()
+              <div className="model-custom-row">
+                {cliRelaySources.length > 0 && (
+                  <select
+                    aria-label="自定义模型来源"
+                    className="field-input model-custom-source"
+                    value={customRouteKey}
+                    onChange={(e) => onModel(encodeCustomWithRoute(e.target.value, parsedCustom.rawModelId))}
+                  >
+                    <option value="inherit">默认</option>
+                    {cliRelaySources.map((src) => (
+                      <option key={src.key} value={src.key}>
+                        {src.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  id={`${prefix}-custom`}
+                  aria-label="自定义模型 ID"
+                  className="field-input model-custom-input"
+                  placeholder="输入自定义模型 ID，回车确认"
+                  value={cliRelaySources.length > 0 ? parsedCustom.rawModelId : model}
+                  autoFocus
+                  onChange={(e) =>
+                    onModel(
+                      cliRelaySources.length > 0
+                        ? encodeCustomWithRoute(customRouteKey, e.target.value)
+                        : e.target.value,
+                    )
                   }
-                }}
-              />
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && parsedCustom.rawModelId.trim()) {
+                      setCustomEditing(false)
+                      onSelectDone?.()
+                    }
+                  }}
+                />
+              </div>
             ) : (
               <button
                 type="button"
