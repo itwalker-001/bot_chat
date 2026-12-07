@@ -20,6 +20,7 @@ const desktopApi: DesktopApi = {
       return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_STATE_CHANGED, listener)
     },
     openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, url),
+    copyImage: (dataUrl) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_COPY_IMAGE, dataUrl),
   },
   storage: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),

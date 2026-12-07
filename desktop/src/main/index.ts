@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
@@ -238,6 +238,19 @@ app.whenReady().then(() => {
       return shell.openExternal(url)
     }
     return undefined
+  })
+  ipcMain.handle(IPC_CHANNELS.WINDOW_COPY_IMAGE, (_ev, dataUrl: string) => {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      return false
+    }
+    try {
+      const img = nativeImage.createFromDataURL(dataUrl)
+      if (img.isEmpty()) return false
+      clipboard.writeImage(img)
+      return true
+    } catch {
+      return false
+    }
   })
 
   app.on('web-contents-created', (_event, contents) => {

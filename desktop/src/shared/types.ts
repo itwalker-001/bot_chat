@@ -81,6 +81,9 @@ export interface GroupHandoff {
   triggerTime: string
   items: ContextSnapshotItem[]
   artifacts?: ArtifactRef[]
+  replyMessageId?: string
+  replyText?: string
+  replyTime?: string
 }
 
 export interface Project {

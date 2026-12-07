@@ -73,6 +73,7 @@ import {
   type Person,
   type RoutePreview,
 } from '@shared/types'
+import { matchGroupRouteCards } from '@shared/group-route-match'
 import {
   accessories,
   ActivitySpinner,
@@ -89,7 +90,7 @@ import { BotDocDialog } from './components/BotDocDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ProjectRailList } from './components/ProjectRailList'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
-import { MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
+import { ImageLightbox, MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
 import {
   BrowserPreviewPane,
   fallbackTabTitle,
@@ -203,6 +204,7 @@ export default function App() {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [pickedElements, setPickedElements] = useState<Record<string, Array<PickedWebElement & { id: string }>>>({})
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
+  const [composerLightbox, setComposerLightbox] = useState<{ src: string; name: string } | null>(null)
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
   const [showMembers, setShowMembers] = useState(true)
   const [browserState, setBrowserState] = useState<{
@@ -997,13 +999,14 @@ export default function App() {
     setEditingTabId(null)
   }
 
-  async function openHandoffTab(route: RoutePreview, msg: Message) {
+  async function openHandoffTab(route: RoutePreview, msg: Message, replyMsg?: Message) {
     if (!conversation) return
     const bot = people[route.botId]
     if (!bot) return
     const pKey = directPaneKey(effectiveProjectId, route.botId)
     // A group message and target Bot identify one handoff session; never reuse another message's session.
     const tabId = groupHandoffTabId(conversation.id, msg.id, route.botId)
+    const replyText = replyMsg?.text?.trim() ? replyMsg.text : undefined
     const handoff: GroupHandoff = {
       sourceGroupId: conversation.id,
       sourceGroupName: conversation.name,
@@ -1012,8 +1015,12 @@ export default function App() {
       triggerTime: msg.time,
       items: route.contextItems ?? [],
       artifacts: route.artifacts ?? [],
+      replyMessageId: replyText ? replyMsg?.id : undefined,
+      replyText,
+      replyTime: replyText ? replyMsg?.time : undefined,
     }
-    if (!useWorkspaceStore.getState().directTabs.some((tab) => tab.id === tabId)) {
+    const existingTab = useWorkspaceStore.getState().directTabs.find((tab) => tab.id === tabId)
+    if (!existingTab) {
       // A closed handoff may still have messages in session history. Restore it instead of overwriting it.
       const restored = await store.restoreSession(route.botId, tabId, pKey)
       if (!restored) {
@@ -1025,7 +1032,22 @@ export default function App() {
           kind: 'chat',
           handoff,
         })
+      } else if (handoff.replyText) {
+        const restoredTab = useWorkspaceStore.getState().directTabs.find((tab) => tab.id === tabId)
+        if (
+          restoredTab &&
+          (restoredTab.handoff?.replyMessageId !== handoff.replyMessageId ||
+            restoredTab.handoff?.replyText !== handoff.replyText)
+        ) {
+          await store.upsertTab({ ...restoredTab, handoff })
+        }
       }
+    } else if (
+      handoff.replyText &&
+      (existingTab.handoff?.replyMessageId !== handoff.replyMessageId ||
+        existingTab.handoff?.replyText !== handoff.replyText)
+    ) {
+      await store.upsertTab({ ...existingTab, handoff })
     }
     await store.updatePaneState(pKey, { activeTabId: tabId, splitTabId: null })
     handleSelectConversation(directConvId(effectiveProjectId, route.botId))
@@ -1117,7 +1139,14 @@ export default function App() {
         {list.map((att) => (
           <div className={`composer-attach-item ${att.kind === 'image' ? 'is-image' : ''}`} key={att.id}>
             {att.kind === 'image' && att.previewDataUrl ? (
-              <img src={att.previewDataUrl} alt={att.name} title={att.name} />
+              <button
+                type="button"
+                className="composer-attach-img-btn"
+                title={`点击查看大图：${att.name}`}
+                onClick={() => setComposerLightbox({ src: att.previewDataUrl!, name: att.name })}
+              >
+                <img src={att.previewDataUrl} alt={att.name} />
+              </button>
             ) : (
               <span className="composer-attach-file" title={att.name}>
                 <FileText size={13} />
@@ -1464,6 +1493,7 @@ export default function App() {
                         <span className="handoff-badge">
                           {contextScopeLabels[tab.handoff.scope]} · {tab.handoff.items.length} 条
                           {tab.handoff.artifacts?.length ? ` · ${tab.handoff.artifacts.length} 个产物` : ''}
+                          {tab.handoff.replyText ? ' · 含本次回复' : ''}
                         </span>
                       </div>
                       <button
@@ -1478,6 +1508,12 @@ export default function App() {
                       <span>触发指令（{tab.handoff.triggerTime}）：</span>
                       {tab.handoff.triggerText}
                     </div>
+                    {tab.handoff.replyText && (
+                      <div className="handoff-reply">
+                        <span>本次群聊回复{tab.handoff.replyTime ? `（${tab.handoff.replyTime}）` : ''}：</span>
+                        <div className="handoff-reply-body">{tab.handoff.replyText}</div>
+                      </div>
+                    )}
                     {tab.handoff.artifacts && tab.handoff.artifacts.length > 0 && (
                       <div className="handoff-artifacts">
                         {tab.handoff.artifacts.map((art) => (
@@ -2333,7 +2369,12 @@ export default function App() {
                                 </span>
                               </div>
                             </div>
-                            {visible.map((m) => (
+                            {(() => {
+                              const { byReplyId, unmatchedBySourceId } = matchGroupRouteCards(visible)
+                              return visible.map((m) => {
+                                const matchedRoute = m.sender !== 'me' ? byReplyId.get(m.id) : undefined
+                                const unmatchedRoutes = m.sender === 'me' ? unmatchedBySourceId.get(m.id) : undefined
+                                return (
                               <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id}>
                                 <Avatar id={m.sender} size="small" />
                                 <div className="message-content">
@@ -2371,47 +2412,54 @@ export default function App() {
                                     onUnpinArtifact={(aid) => unpinArtifact(conversation.id, aid)}
                                     onResolveApproval={(mid, dec) => void store.resolveApproval(mid, dec)}
                                   />
-                                  {m.routes?.length ? (
-                                    <div className="route-card">
-                                      <div className="route-card-head">
-                                        <span>路由交接 · {m.routes.length} 个目标 Bot</span>
-                                        <button
-                                          type="button"
-                                          className="route-toggle"
-                                          onClick={() => setExpandedRouteMsgId((id) => (id === m.id ? null : m.id))}
-                                        >
-                                          {expandedRouteMsgId === m.id ? '收起带入内容' : '查看带入内容'}
-                                        </button>
-                                      </div>
-                                      <div className="route-list">
-                                        {m.routes.map((route) => (
-                                          <div className="route-item" key={route.botId}>
-                                            <span className="route-target">
-                                              <strong>@{route.name}</strong>
-                                              <small>
-                                                {route.model} · 带入{' '}
-                                                {route.contextItems?.length ?? 0} 条前情
-                                                {route.artifacts?.length ? ` + ${route.artifacts.length} 个产物引用` : ''}（
-                                                {contextScopeLabels[route.scope ?? 'sinceLast']}）
-                                              </small>
-                                            </span>
+                                  {matchedRoute && (() => {
+                                    const { source, route } = matchedRoute
+                                    const hasReply = !m.streaming && Boolean(m.text.trim())
+                                    return (
+                                      <div className="route-card">
+                                        <div className="route-card-inline">
+                                          <div className="route-target">
+                                            <small>
+                                              <strong>@{route.name}</strong> · {route.model} · 带入{' '}
+                                              {route.contextItems?.length ?? 0} 条前情
+                                              {route.artifacts?.length ? ` + ${route.artifacts.length} 个产物` : ''}（
+                                              {contextScopeLabels[route.scope ?? 'sinceLast']}）
+                                            </small>
                                             <button
                                               type="button"
-                                              className="route-handoff-btn"
-                                              onClick={() => void openHandoffTab(route, m)}
+                                              className="route-toggle"
+                                              onClick={() => setExpandedRouteMsgId((id) => (id === m.id ? null : m.id))}
                                             >
-                                              私聊标签接续 <ArrowRight size={12} />
+                                              {expandedRouteMsgId === m.id ? '收起带入内容' : '查看带入内容'}
                                             </button>
                                           </div>
-                                        ))}
-                                      </div>
-                                      {expandedRouteMsgId === m.id && (
-                                        <div className="route-context-box">
-                                          {m.routes.map((route) => (
-                                            <div className="route-context-group" key={route.botId}>
+                                          <button
+                                            type="button"
+                                            className="route-handoff-btn"
+                                            disabled={Boolean(m.streaming)}
+                                            title={
+                                              m.streaming
+                                                ? '等待本次回复完成后即可接续'
+                                                : `带着本次群聊前情与 @${route.name} 的回复结果进入私聊继续`
+                                            }
+                                            onClick={() => void openHandoffTab(route, source, m)}
+                                          >
+                                            {m.streaming ? (
+                                              '回复中…'
+                                            ) : (
+                                              <>
+                                                私聊标签接续 <ArrowRight size={12} />
+                                              </>
+                                            )}
+                                          </button>
+                                        </div>
+                                        {expandedRouteMsgId === m.id && (
+                                          <div className="route-context-box">
+                                            <div className="route-context-group">
                                               <div className="route-context-title">
                                                 注入给 @{route.name} 的交接信封（{route.contextItems?.length ?? 0} 条前情
-                                                {route.artifacts?.length ? ` · ${route.artifacts.length} 个产物` : ''}）
+                                                {route.artifacts?.length ? ` · ${route.artifacts.length} 个产物` : ''}
+                                                {hasReply ? ' · 接续将含上方本次回复' : ''}）
                                               </div>
                                               {route.artifacts && route.artifacts.length > 0 && (
                                                 <div className="handoff-artifacts">
@@ -2441,14 +2489,38 @@ export default function App() {
                                                 <div className="route-context-empty">暂无历史群消息，仅发送当前指令。</div>
                                               )}
                                             </div>
-                                          ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )
+                                  })()}
+                                  {unmatchedRoutes?.length ? (
+                                    <div className="route-card">
+                                      {unmatchedRoutes.map((route) => (
+                                        <div className="route-card-inline" key={route.botId}>
+                                          <div className="route-target">
+                                            <small>
+                                              <strong>@{route.name}</strong> · {route.model} · 带入{' '}
+                                              {route.contextItems?.length ?? 0} 条前情（
+                                              {contextScopeLabels[route.scope ?? 'sinceLast']}）
+                                            </small>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            className="route-handoff-btn"
+                                            onClick={() => void openHandoffTab(route, m)}
+                                          >
+                                            私聊标签接续 <ArrowRight size={12} />
+                                          </button>
                                         </div>
-                                      )}
+                                      ))}
                                     </div>
                                   ) : null}
                                 </div>
                               </div>
-                            ))}
+                                )
+                              })
+                            })()}
                             {!visible.length && (
                               <div className="empty-chat">
                                 <MessageCircle size={24} />
@@ -4369,6 +4441,13 @@ export default function App() {
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
+        {composerLightbox && (
+          <ImageLightbox
+            src={composerLightbox.src}
+            name={composerLightbox.name}
+            onClose={() => setComposerLightbox(null)}
+          />
+        )}
         </div>
       </div>
     </PeopleContext.Provider>

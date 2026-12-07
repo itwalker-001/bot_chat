@@ -404,7 +404,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                     m.approval && m.approval.status === 'pending'
                       ? { ...m.approval, status: 'cancelled' }
                       : m.approval,
-                  text: cleaned || '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）',
+                  text:
+                    cleaned ||
+                    (event.aborted
+                      ? '已取消本次回复'
+                      : '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）'),
                 }
               })
               break

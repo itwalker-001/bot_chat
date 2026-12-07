@@ -10,6 +10,7 @@ import {
   defaultTabId,
   directConvId,
   type ApprovalCard,
+  type GroupHandoff,
   type HostConfig,
   type InteractionResolution,
   type Message,
@@ -23,6 +24,7 @@ import type { HostStore } from '../storage/host-store'
 import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
 import { canWriteAssistantMemory, memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
 import { resolveGroupRouteModel } from './group-route-model'
+import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -32,6 +34,7 @@ interface ActiveRunTracker {
   text: string
   tools: ToolCallItem[]
   failed?: boolean
+  abortedByUser?: boolean
   approval?: ApprovalCard
 }
 
@@ -336,9 +339,13 @@ export class ChatOrchestrator {
     const engineHostScope = routeKey ? `${engineId}:${routeKey}@${execHost.id}` : `${engineId}@${execHost.id}`
 
     let directHandoff: { priorMessages: Message[]; botName: string } | undefined
+    let groupHandoff: { handoff: GroupHandoff; botName: string } | undefined
     if (externalSessionId) {
       this.directHandoffInjected.set(tabId, engineHostScope)
     } else if (effectiveModel?.trim() && this.directHandoffInjected.get(tabId) !== engineHostScope) {
+      if (tab?.handoff) {
+        groupHandoff = { handoff: tab.handoff, botName: bot.name }
+      }
       const defaultTid = defaultTabId(botId, effectiveProjectId)
       const priorMessages = snapshot.messages.filter(
         (m) =>
@@ -413,6 +420,7 @@ export class ChatOrchestrator {
       wikiIndexPaths: [memoryFilePath, projectMemoryFilePath].filter((p): p is string => Boolean(p)),
       promptText: userText,
       directHandoff,
+      groupHandoff,
       attachments,
       externalSessionId,
       sessionDir,
@@ -570,6 +578,7 @@ export class ChatOrchestrator {
     wikiIndexPaths?: string[]
     promptText: string
     directHandoff?: { priorMessages: Message[]; botName: string }
+    groupHandoff?: { handoff: GroupHandoff; botName: string }
     attachments?: MessageAttachment[]
     externalSessionId?: string
     sessionDir: string
@@ -596,6 +605,7 @@ export class ChatOrchestrator {
       wikiIndexPaths,
       promptText,
       directHandoff,
+      groupHandoff,
       attachments,
       externalSessionId,
       sessionDir,
@@ -694,7 +704,9 @@ export class ChatOrchestrator {
           break
         }
         case 'turn_end': {
-          if (event.aborted || !tracker.text.trim()) tracker.failed = true
+          const isAborted = Boolean(tracker.abortedByUser || event.aborted)
+          if (isAborted) event.aborted = true
+          if (isAborted || !tracker.text.trim()) tracker.failed = true
           let finalText = tracker.text
           const canWriteMemory = (scope: MemoryWriteScope): boolean => canWriteAssistantMemory(botId, scope, assistantWriteScope)
           const wikiTag = /<bot_chat_wiki_page\s+scope="(bot|project)"\s+file="([a-z0-9-]+\.md|MEMORY\.md)">([\s\S]*?)<\/bot_chat_wiki_page>/gi
@@ -753,8 +765,11 @@ export class ChatOrchestrator {
             tracker.approval = { ...tracker.approval, status: 'cancelled' }
           }
           event.failed = Boolean(tracker.failed)
-          event.finalText = finalText.trim() ||
-            '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）'
+          event.finalText =
+            finalText.trim() ||
+            (isAborted
+              ? '已取消本次回复'
+              : '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）')
           void this.hostStore.updateAssistantMessage(storageHost, assistantMessage.id, {
             text: event.finalText,
             failed: Boolean(tracker.failed),
@@ -847,6 +862,13 @@ export class ChatOrchestrator {
           mergedAttachments = combined
         }
       }
+      if (groupHandoff) {
+        basePromptText = buildGroupToDirectHandoffPrompt(
+          groupHandoff.handoff,
+          groupHandoff.botName,
+          basePromptText,
+        )
+      }
 
       const finalPromptText = appendAttachmentHint(
         basePromptText,
@@ -888,6 +910,7 @@ export class ChatOrchestrator {
   async abort(sessionKey: string): Promise<void> {
     const tracker = this.activeRuns.get(sessionKey)
     if (!tracker) return
+    tracker.abortedByUser = true
     const adapter = this.registry.get(tracker.engineId)
     if (adapter) {
       await adapter.abort(sessionKey)
