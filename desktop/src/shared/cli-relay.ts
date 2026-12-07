@@ -1,8 +1,8 @@
-export type CliRelayEngine = 'claude-code' | 'gemini' | 'agy'
+export type CliRelayEngine = 'claude-code' | 'gemini' | 'agy' | 'codex'
 
 export type ClaudeAuthHeaderMode = 'api-key' | 'auth-token'
 
-export const CLI_RELAY_ENGINES: CliRelayEngine[] = ['claude-code', 'gemini', 'agy']
+export const CLI_RELAY_ENGINES: CliRelayEngine[] = ['claude-code', 'gemini', 'agy', 'codex']
 
 export const OFFICIAL_PROFILE_ID = 'official'
 export const OFFICIAL_MODEL_PREFIX = 'official:'
@@ -63,7 +63,7 @@ export interface ResolvedModelRoute {
 }
 
 export function isCliRelayEngine(engine: string): engine is CliRelayEngine {
-  return engine === 'claude-code' || engine === 'gemini' || engine === 'agy'
+  return engine === 'claude-code' || engine === 'gemini' || engine === 'agy' || engine === 'codex'
 }
 
 export function encodeOfficialModelId(rawModelId: string): string {

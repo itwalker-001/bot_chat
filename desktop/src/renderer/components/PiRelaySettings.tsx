@@ -30,6 +30,7 @@ const ADAPTER_TABS: { id: AdapterTabId; label: string }[] = [
   { id: 'claude-code', label: 'Claude Code' },
   { id: 'gemini', label: 'Gemini CLI' },
   { id: 'agy', label: 'Antigravity' },
+  { id: 'codex', label: 'Codex' },
 ]
 
 const emptyModel = (): PiRelayModel => ({ id: '', contextWindow: '', maxTokens: '', reasoning: false, imageInput: false })

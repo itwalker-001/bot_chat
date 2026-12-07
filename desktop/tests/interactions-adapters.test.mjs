@@ -113,6 +113,33 @@ class TestCodexAdapter extends CodexAppServerAdapter {
   abortTurn(session) { return this.dispatchAbort(session) }
 }
 
+test('Codex routes official and relay models with isolated process overrides', async () => {
+  const cfg = {
+    officialEnabled: true, activeProfileId: 'relay-1', coexistInModelPicker: true,
+    relays: [{ id: 'relay-1', name: 'Test gateway', baseUrl: 'https://example.test/v1', secret: 'test-secret',
+      enabled: true, models: ['gpt-test'] }],
+  }
+  const adapter = new TestCodexAdapter(undefined, { getResolvedConfig: () => cfg })
+  const input = { sessionKey: 'remote:codex-route', host: { id: 'remote', kind: 'remote' }, cwd: '/workspace',
+    toolPolicy: { mode: 'ask', denyTools: [], allowTools: [] } }
+  try {
+    assert.equal(adapter.getSessionRouteKey('remote', 'official:gpt-5.2-codex'), 'official')
+    assert.equal(adapter.getSessionRouteKey('remote', 'relay:relay-1:gpt-test'), 'relay-relay-1')
+    const options = await adapter.listModels(input.host)
+    assert.equal(options[0].id, 'relay:relay-1:gpt-test')
+    assert(options.some((m) => m.id === 'official:gpt-5.2-codex'))
+    const official = await adapter.spec({ ...input, model: 'official:gpt-5.2-codex' })
+    assert(official.args.includes('model_provider="openai"'))
+    assert.equal(official.env.BOTCHAT_CODEX_RELAY_KEY, undefined)
+    const relay = await adapter.spec({ ...input, model: 'relay:relay-1:gpt-test' })
+    assert(relay.args.includes('model_provider="botchat_relay"'))
+    assert(relay.args.includes('model_providers.botchat_relay.base_url="https://example.test/v1"'))
+    assert.equal(relay.env.BOTCHAT_CODEX_RELAY_KEY, 'test-secret')
+    cfg.relays[0].enabled = false
+    await assert.rejects(adapter.spec({ ...input, model: 'relay:relay-1:gpt-test' }), /中转站已停用/)
+  } finally { await adapter.disposeAll() }
+})
+
 test('Codex app-server handles initialize, question answers, approvals, streaming, and turn completion', async () => {
   const adapter = new TestCodexAdapter()
   const { session, written, events } = makeMockSession()

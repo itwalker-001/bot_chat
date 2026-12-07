@@ -1,7 +1,11 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import type { AdapterCapabilities } from '../../shared/events'
+import { encodeOfficialModelId, encodeRelayModelId, OFFICIAL_PROFILE_ID, resolveEffectiveModelRoute } from '../../shared/cli-relay'
+import type { AdapterCapabilities, ModelOption } from '../../shared/events'
+import type { HostConfig } from '../../shared/types'
+import type { SshPool } from '../runtime/ssh-pool'
+import type { CliRelayStore } from '../storage/cli-relay-store'
 import type { InteractionQuestion, ToolPermissionPolicy } from '../../shared/types'
 import { expandTilde, resolveExecutable } from '../runtime/path-resolver'
 import { CodexAdapter } from './codex-adapter'
@@ -30,6 +34,46 @@ const str = (value: unknown): string => typeof value === 'string' ? value : ''
 export class CodexAppServerAdapter extends CodexAdapter {
   private states = new Map<string, State>()
 
+  constructor(sshPool?: SshPool, private readonly cliRelayStore?: CliRelayStore) {
+    super(sshPool)
+  }
+
+  override getSessionRouteKey(hostId: string, model?: string): string {
+    if (!this.cliRelayStore) return ''
+    const cfg = this.cliRelayStore.getResolvedConfig(hostId, 'codex')
+    try {
+      return resolveEffectiveModelRoute(
+        model, cfg.activeProfileId,
+        cfg.relays.filter((r) => r.enabled).map((r) => r.id), cfg.officialEnabled,
+        cfg.relays.filter((r) => !r.enabled).map((r) => r.id),
+      ).routeKey
+    } catch {
+      return 'invalid'
+    }
+  }
+
+  override async listModels(host: HostConfig): Promise<ModelOption[]> {
+    const official = await super.listModels(host)
+    if (!this.cliRelayStore) return official
+    const cfg = this.cliRelayStore.getResolvedConfig(host.id, 'codex')
+    const officialModels = cfg.officialEnabled && (cfg.coexistInModelPicker || cfg.activeProfileId === OFFICIAL_PROFILE_ID)
+      ? official.map((m) => ({ ...m, id: encodeOfficialModelId(m.modelId), provider: '官方' })) : []
+    const relayModels = (relay: (typeof cfg.relays)[number]): ModelOption[] =>
+      relay.models.map((id) => ({
+        id: encodeRelayModelId(relay.id, id), provider: relay.name, modelId: id, label: id,
+        reasoning: true, supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+      }))
+    const enabled = cfg.relays.filter((r) => r.enabled)
+    if (!cfg.coexistInModelPicker) {
+      const selected = enabled.find((r) => r.id === cfg.activeProfileId)
+      return selected ? relayModels(selected) : officialModels
+    }
+    const active = enabled.find((r) => r.id === cfg.activeProfileId)
+    return [...(active ? relayModels(active) : officialModels),
+      ...(active ? officialModels : []),
+      ...enabled.filter((r) => r.id !== active?.id).flatMap(relayModels)]
+  }
+
   override getCapabilities(): AdapterCapabilities {
     return { ...super.getCapabilities(), toolApproval: true }
   }
@@ -42,11 +86,32 @@ export class CodexAppServerAdapter extends CodexAdapter {
       nextId: 1, threadId: '', pending: new Map(), prompts: new Map(), started: new Set(),
       textItems: new Set(), systemInjected: false, policy: input.toolPolicy,
     })
-    if (input.host.kind === 'remote') return { command: 'codex', args: ['app-server'], cwd: input.cwd || '~' }
+    const args = ['app-server']
+    const env: Record<string, string> = {}
+    if (this.cliRelayStore) {
+      const cfg = this.cliRelayStore.getResolvedConfig(input.host.id, 'codex')
+      const route = resolveEffectiveModelRoute(
+        input.model, cfg.activeProfileId,
+        cfg.relays.filter((r) => r.enabled).map((r) => r.id), cfg.officialEnabled,
+        cfg.relays.filter((r) => !r.enabled).map((r) => r.id),
+      )
+      // Process-level overrides only; do not mutate host Codex config or authentication files.
+      args.push('-c', `model_provider=${JSON.stringify(route.mode === 'official' ? 'openai' : 'botchat_relay')}`)
+      if (route.mode === 'relay') {
+        const relay = cfg.relays.find((r) => r.id === route.relayId)
+        if (!relay?.secret) throw new Error('Codex 中转站不存在或未配置 API Key')
+        args.push('-c', `model_providers.botchat_relay.name=${JSON.stringify(relay.name)}`)
+        args.push('-c', `model_providers.botchat_relay.base_url=${JSON.stringify(relay.baseUrl)}`)
+        args.push('-c', 'model_providers.botchat_relay.env_key="BOTCHAT_CODEX_RELAY_KEY"')
+        args.push('-c', 'model_providers.botchat_relay.wire_api="responses"')
+        env.BOTCHAT_CODEX_RELAY_KEY = relay.secret
+      }
+    }
+    if (input.host.kind === 'remote') return { command: 'codex', args, cwd: input.cwd || '~', env }
     const bin = resolveExecutable('codex')
     if (!bin) throw new Error('未找到 codex 可执行文件，请先安装 OpenAI Codex CLI')
     const cwd = expandTilde(input.cwd || '~')
-    return { command: bin, args: ['app-server'], cwd: fs.existsSync(cwd) ? cwd : os.homedir() }
+    return { command: bin, args, cwd: fs.existsSync(cwd) ? cwd : os.homedir(), env }
   }
 
   private state(session: ManagedSession): State {
@@ -121,6 +186,7 @@ export class CodexAppServerAdapter extends CodexAdapter {
 
   protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
     const state = this.state(session)
+    const effectiveModel = this.resolveRawModel(input)
     session.transport.onExit(() => this.closeState(session.sessionKey, state, session))
     try {
       await this.request(session, 'initialize', {
@@ -161,7 +227,7 @@ export class CodexAppServerAdapter extends CodexAdapter {
         }
       } else {
         result = record(await this.request(session, 'thread/start', {
-          ...settings, threadSource: 'user', ...(input.model ? { model: input.model } : {}),
+          ...settings, threadSource: 'user', ...(effectiveModel ? { model: effectiveModel } : {}),
           ...(input.systemPrompt?.trim() ? { developerInstructions: input.systemPrompt.trim() } : {}),
         }, 30_000))
       }
@@ -180,8 +246,19 @@ export class CodexAppServerAdapter extends CodexAdapter {
     }
   }
 
+  private resolveRawModel(input: AdapterSendInput): string {
+    if (!this.cliRelayStore) return input.model?.trim() ?? ''
+    const cfg = this.cliRelayStore.getResolvedConfig(input.host.id, 'codex')
+    return resolveEffectiveModelRoute(
+      input.model, cfg.activeProfileId,
+      cfg.relays.filter((r) => r.enabled).map((r) => r.id), cfg.officialEnabled,
+      cfg.relays.filter((r) => !r.enabled).map((r) => r.id),
+    ).rawModelId
+  }
+
   protected override async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
     const state = this.state(session)
+    const effectiveModel = this.resolveRawModel(input)
     state.started.clear()
     state.textItems.clear()
     const text = !state.systemInjected && input.systemPrompt?.trim()
@@ -201,7 +278,7 @@ export class CodexAppServerAdapter extends CodexAdapter {
     try {
       const response = record(await this.request(session, 'turn/start', {
         threadId: state.threadId, input: blocks,
-        ...(input.model ? { model: input.model } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(input.thinkingLevel ? { effort: input.thinkingLevel } : {}),
         approvalPolicy: mode === 'allow-all' ? 'never' : 'on-request',
         ...(mode !== 'allow-all' ? { approvalsReviewer: 'user' } : {}),

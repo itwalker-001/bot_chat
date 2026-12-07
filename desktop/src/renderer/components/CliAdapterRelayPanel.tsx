@@ -66,6 +66,18 @@ const ENGINE_META: Record<
       models: ['gemini-3.8-flash'],
     },
   },
+  codex: {
+    name: 'Codex',
+    officialDesc: '使用宿主机 Codex 官方登录态；官方模式在会话启动时选用内置 OpenAI 提供方，不改写宿主机配置。',
+    isolationHint: '中转站通过 codex app-server 的进程级配置覆盖设置独立的 OpenAI Responses 提供方及 API Key，不改写 ~/.codex/config.toml；官方账号保持可用。中转站需支持 Responses API。',
+    urlPlaceholder: 'https://example.com/v1（支持 /responses 的 Base URL）',
+    modelsPlaceholder: '每行一个模型 ID，例如：\ngpt-5.2-codex\ngpt-5.1-codex',
+    micuPreset: {
+      name: '米醋 Codex',
+      baseUrl: 'https://www.micuapi.ai/v1',
+      models: [],
+    },
+  },
   agy: {
     name: 'Antigravity',
     officialDesc: '使用宿主机 Antigravity 官方登录态，启动时通过 --settings {"modelProvider":""} 显式走官方通道。',
@@ -262,7 +274,9 @@ export function CliAdapterRelayPanel({
     }
     setDraft((prev) => ({ ...prev, relays: [...prev.relays, next] }))
     setModelsTextMap((prev) => ({ ...prev, [next.id]: next.models.join('\n') }))
-    setNotice({ tone: 'success', text: `已添加「${name}」预设，请填入 API Key 后保存生效。` })
+    setNotice(engine === 'codex'
+      ? { tone: 'warning', text: `已添加「${name}」预设。请先确认米醋的 Codex Responses API 地址及可用模型 ID，再填入 API Key 和模型后保存；预设地址尚未验证连通性。` }
+      : { tone: 'success', text: `已添加「${name}」预设，请填入 API Key 后保存生效。` })
   }
 
   function removeRelay(id: string) {
@@ -698,7 +712,7 @@ export function CliAdapterRelayPanel({
                               placeholder={meta.urlPlaceholder}
                               onChange={(e) => updateRelay(relay.id, { baseUrl: e.target.value })}
                             />
-                            {hasV1Suffix && (
+                            {hasV1Suffix && engine !== 'codex' && (
                               <span className="cli-field-hint is-warn">
                                 提示：{meta.name} 中转地址通常不带 <code>/v1</code>（如 <code>https://www.micuapi.ai</code>）。
                               </span>

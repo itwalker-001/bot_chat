@@ -15,7 +15,7 @@ export class AdapterRegistry {
     this.register(new PiAdapter(sshPool))
     this.register(new AgyAdapter(sshPool, cliRelayStore))
     this.register(new ClaudeCodeAdapter(sshPool, cliRelayStore))
-    this.register(new CodexAppServerAdapter(sshPool))
+    this.register(new CodexAppServerAdapter(sshPool, cliRelayStore))
     this.register(new GeminiAdapter(sshPool, cliRelayStore))
   }
 
