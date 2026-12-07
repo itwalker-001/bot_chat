@@ -286,7 +286,7 @@ export function ModelFields({
   }, [engine])
 
   const detected = availableEngines ?? []
-  const visibleEngines: EngineId[] = ['pi', 'gemini']
+  const visibleEngines: EngineId[] = ['pi', 'agy', 'gemini']
   const engineAvailable = visibleEngines.includes(engine) && detected.includes(engine)
 
   const options: { id: string; label: string; sub?: string; supportedEfforts?: ThinkingLevel[] }[] =
