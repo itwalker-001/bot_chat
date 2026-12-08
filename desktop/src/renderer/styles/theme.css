@@ -6749,6 +6749,199 @@ body.is-dragging-project * {
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
+.file-preview-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.file-preview-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* Syntax-highlighted IDE-style Code Viewer in FilePreviewDialog */
+.code-viewer {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fafafa;
+  color: #24292f;
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+:root[data-theme="dark"] .code-viewer {
+  background: #121216;
+  color: #e4e4e7;
+}
+.code-viewer-empty {
+  padding: 20px;
+  color: var(--text-faint);
+  font-family: inherit;
+  font-size: 12px;
+}
+.code-viewer-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  margin: 8px 0;
+}
+.code-viewer-row {
+  transition: background 90ms ease;
+}
+.code-viewer-row:hover {
+  background: rgba(94, 106, 210, 0.045);
+}
+.code-viewer-row.is-active {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+}
+.code-viewer-row.is-active .code-viewer-gutter {
+  color: var(--accent-text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.code-viewer-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 1%;
+  min-width: 48px;
+  padding: 0 10px 0 12px;
+  text-align: right;
+  vertical-align: top;
+  user-select: none;
+  -webkit-user-select: none;
+  background: #f4f4f6;
+  color: #8b949e;
+  border-right: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="dark"] .code-viewer-gutter {
+  background: #16161b;
+  color: #63636e;
+  border-right-color: var(--border);
+}
+.code-viewer-row.is-active .code-viewer-gutter {
+  background: color-mix(in srgb, var(--accent) 14%, #f4f4f6);
+}
+:root[data-theme="dark"] .code-viewer-row.is-active .code-viewer-gutter {
+  background: color-mix(in srgb, var(--accent) 18%, #16161b);
+}
+.code-viewer-line-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: right;
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+.code-viewer-cell {
+  padding: 0 16px 0 14px;
+  vertical-align: top;
+}
+.code-viewer-line {
+  display: block;
+  white-space: pre;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  background: transparent;
+  padding: 0;
+}
+.code-viewer.is-wrapped .code-viewer-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Highlight.js token palette — Light (GitHub / Cursor Light) */
+.code-viewer .hljs { color: #24292f; background: transparent; }
+.code-viewer .hljs-comment,
+.code-viewer .hljs-quote { color: #6e7781; font-style: italic; }
+.code-viewer .hljs-keyword,
+.code-viewer .hljs-selector-tag,
+.code-viewer .hljs-subst,
+.code-viewer .hljs-template-tag { color: #cf222e; font-weight: 500; }
+.code-viewer .hljs-type,
+.code-viewer .hljs-class .hljs-title,
+.code-viewer .hljs-title.class_,
+.code-viewer .hljs-built_in { color: #953800; }
+.code-viewer .hljs-title,
+.code-viewer .hljs-title.function_,
+.code-viewer .hljs-section { color: #8250df; }
+.code-viewer .hljs-string,
+.code-viewer .hljs-regexp,
+.code-viewer .hljs-addition,
+.code-viewer .hljs-meta .hljs-string { color: #0a3069; }
+.code-viewer .hljs-number,
+.code-viewer .hljs-literal,
+.code-viewer .hljs-symbol,
+.code-viewer .hljs-bullet,
+.code-viewer .hljs-variable.constant_ { color: #0550ae; }
+.code-viewer .hljs-attr,
+.code-viewer .hljs-attribute,
+.code-viewer .hljs-property { color: #0550ae; }
+.code-viewer .hljs-tag,
+.code-viewer .hljs-name { color: #116329; }
+.code-viewer .hljs-variable,
+.code-viewer .hljs-params,
+.code-viewer .hljs-template-variable { color: #24292f; }
+.code-viewer .hljs-meta,
+.code-viewer .hljs-doctag { color: #6e7781; }
+.code-viewer .hljs-deletion { color: #82071e; background: #ffebe9; }
+.code-viewer .hljs-addition { color: #116329; background: #dafbe1; }
+
+/* Highlight.js token palette — Dark (One Dark / Cursor Obsidian) */
+:root[data-theme="dark"] .code-viewer .hljs { color: #e4e4e7; }
+:root[data-theme="dark"] .code-viewer .hljs-comment,
+:root[data-theme="dark"] .code-viewer .hljs-quote { color: #71717a; font-style: italic; }
+:root[data-theme="dark"] .code-viewer .hljs-keyword,
+:root[data-theme="dark"] .code-viewer .hljs-selector-tag,
+:root[data-theme="dark"] .code-viewer .hljs-subst,
+:root[data-theme="dark"] .code-viewer .hljs-template-tag { color: #c678dd; font-weight: 500; }
+:root[data-theme="dark"] .code-viewer .hljs-type,
+:root[data-theme="dark"] .code-viewer .hljs-class .hljs-title,
+:root[data-theme="dark"] .code-viewer .hljs-title.class_,
+:root[data-theme="dark"] .code-viewer .hljs-built_in { color: #e5c07b; }
+:root[data-theme="dark"] .code-viewer .hljs-title,
+:root[data-theme="dark"] .code-viewer .hljs-title.function_,
+:root[data-theme="dark"] .code-viewer .hljs-section { color: #61afef; }
+:root[data-theme="dark"] .code-viewer .hljs-string,
+:root[data-theme="dark"] .code-viewer .hljs-regexp,
+:root[data-theme="dark"] .code-viewer .hljs-meta .hljs-string { color: #98c379; }
+:root[data-theme="dark"] .code-viewer .hljs-number,
+:root[data-theme="dark"] .code-viewer .hljs-literal,
+:root[data-theme="dark"] .code-viewer .hljs-symbol,
+:root[data-theme="dark"] .code-viewer .hljs-bullet,
+:root[data-theme="dark"] .code-viewer .hljs-variable.constant_ { color: #d19a66; }
+:root[data-theme="dark"] .code-viewer .hljs-attr,
+:root[data-theme="dark"] .code-viewer .hljs-attribute,
+:root[data-theme="dark"] .code-viewer .hljs-property { color: #79c0ff; }
+:root[data-theme="dark"] .code-viewer .hljs-tag,
+:root[data-theme="dark"] .code-viewer .hljs-name { color: #e06c75; }
+:root[data-theme="dark"] .code-viewer .hljs-variable,
+:root[data-theme="dark"] .code-viewer .hljs-params,
+:root[data-theme="dark"] .code-viewer .hljs-template-variable { color: #e4e4e7; }
+:root[data-theme="dark"] .code-viewer .hljs-meta,
+:root[data-theme="dark"] .code-viewer .hljs-doctag { color: #a1a1aa; }
+:root[data-theme="dark"] .code-viewer .hljs-deletion { color: #fda4af; background: rgba(220, 38, 38, 0.18); }
+:root[data-theme="dark"] .code-viewer .hljs-addition { color: #86efac; background: rgba(22, 163, 74, 0.18); }
 
 /* Flat memory Wiki inside the document modal */
 .wiki-dialog {

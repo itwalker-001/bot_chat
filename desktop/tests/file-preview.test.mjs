@@ -25,6 +25,7 @@ const { readFilePreview, MAX_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES } = load('..
 const { SshPool } = load('../src/main/runtime/ssh-pool.ts')
 const { documentLinkRenderer, transformDocumentUrl } = load('../src/renderer/components/DocumentLink.tsx')
 const { MessageBubble } = load('../src/renderer/components/MessageCards.tsx')
+const { detectCodeLanguage, highlightCodeToLines, splitHighlightedLines } = load('../src/renderer/components/code-highlight.ts')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
 const local = { id: 'local', kind: 'local' }
@@ -216,4 +217,26 @@ test('bounded SFTP reads close the session on success and on a file growing past
     else await assert.rejects(pool.readFile('h', '/a.md', 8), /文件超过.*MB/)
     assert.equal(closed, true)
   }
+})
+
+test('code preview highlighter detects languages, escapes HTML, and balances multi-line spans', () => {
+  assert.deepEqual(detectCodeLanguage('/repo/src/PiRelaySettings.tsx'), { lang: 'typescript', label: 'TSX' })
+  assert.deepEqual(detectCodeLanguage('/repo/Makefile'), { lang: 'makefile', label: 'Makefile' })
+  assert.deepEqual(detectCodeLanguage('/repo/data.unknownext'), { lang: null, label: 'UNKNOWNEXT' })
+
+  const tsx = highlightCodeToLines('/* multi\nline */\nconst html = "<script>alert(1)</script>"', 'App.tsx')
+  assert.equal(tsx.highlighted, true)
+  assert.equal(tsx.label, 'TSX')
+  assert.equal(tsx.lines.length, 3)
+  assert.match(tsx.lines[0], /<span class="hljs-comment">.*<\/span>/)
+  assert.match(tsx.lines[1], /^<span class="hljs-comment">.*<\/span>$/)
+  assert.doesNotMatch(tsx.lines[2], /<script>/)
+  assert.match(tsx.lines[2], /&lt;script&gt;/)
+
+  const balanced = splitHighlightedLines('<span class="hljs-comment">a\nb\nc</span>')
+  assert.deepEqual(balanced, [
+    '<span class="hljs-comment">a</span>',
+    '<span class="hljs-comment">b</span>',
+    '<span class="hljs-comment">c</span>',
+  ])
 })

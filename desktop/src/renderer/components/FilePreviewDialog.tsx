@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Code2, Eye, FileText, Loader2, RotateCw, X } from 'lucide-react'
+import { Check, Code2, Copy, Eye, FileCode2, FileText, Loader2, RotateCw, WrapText, X } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import { DocumentImage } from './DocumentImage'
+import { highlightCodeToLines } from './code-highlight'
 
 export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   input: FilePreviewInput
@@ -18,7 +19,11 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   const [result, setResult] = useState<FilePreviewResult | null>(null)
   const [mode, setMode] = useState<'preview' | 'source'>('preview')
   const [revision, setRevision] = useState(0)
-  const sourceRef = useRef<HTMLTextAreaElement>(null)
+  const [wordWrap, setWordWrap] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [activeLine, setActiveLine] = useState<number | null>(null)
+  const codeContainerRef = useRef<HTMLDivElement>(null)
+  const copyTimerRef = useRef<number | null>(null)
   const onOpenUrlRef = useRef(onOpenUrl)
   onOpenUrlRef.current = onOpenUrl
   const doc = result?.ok ? result : null
@@ -26,6 +31,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   useEffect(() => {
     let cancelled = false
     setResult(null)
+    setActiveLine(null)
     void window.desktopApi.files.readPreview(request).then((next) => {
       if (cancelled) return
       if (next.ok && next.previewUrl) {
@@ -33,6 +39,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
         return
       }
       setMode(next.ok && !next.imageDataUrl && (!next.markdown || next.line) ? 'source' : 'preview')
+      setActiveLine(next.ok && next.line ? next.line : null)
       setResult(next)
     }).catch((error: unknown) => {
       if (!cancelled) setResult({ ok: false, error: error instanceof Error ? error.message : String(error) })
@@ -41,16 +48,10 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   }, [request, revision])
 
   useEffect(() => {
-    if (!doc?.line || mode !== 'source' || !sourceRef.current) return
-    const textarea = sourceRef.current
-    const lines = doc.content.split('\n')
-    const row = Math.min(doc.line - 1, lines.length - 1)
-    const offset = lines.slice(0, row).reduce((total, line) => total + line.length + 1, 0)
-    const column = Math.min((doc.column || 1) - 1, lines[row].length)
-    textarea.focus()
-    textarea.setSelectionRange(offset + column, offset + lines[row].length)
-    textarea.scrollTop = Math.max(0, (row - 3) * parseFloat(getComputedStyle(textarea).lineHeight))
-  }, [doc, mode])
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   let pendingPath = request.href
   try {
@@ -60,6 +61,35 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   }
   const filePath = doc?.path ?? pendingPath
   const fileName = filePath.split(/[\\/]/).pop() || filePath
+
+  const highlighted = useMemo(() => {
+    if (!doc || doc.imageDataUrl || mode !== 'source') return null
+    return highlightCodeToLines(doc.content, filePath)
+  }, [doc, filePath, mode])
+
+  useEffect(() => {
+    if (!doc?.line || mode !== 'source' || !codeContainerRef.current) return
+    const target = codeContainerRef.current.querySelector<HTMLElement>(`[data-line="${doc.line}"]`)
+    if (target) {
+      target.scrollIntoView({ block: 'center' })
+    }
+  }, [doc, mode, highlighted])
+
+  async function handleCopy() {
+    if (!doc || doc.imageDataUrl) return
+    try {
+      await navigator.clipboard.writeText(doc.content)
+      setCopied(true)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // Ignore clipboard permission errors in restricted contexts
+    }
+  }
+
+  const isCodeView = Boolean(doc && !doc.imageDataUrl && mode === 'source')
+  const lineCount = highlighted?.lines.length ?? 0
+
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
       <Dialog.Portal>
@@ -67,20 +97,61 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
         <Dialog.Content className="dialog doc-dialog file-preview-dialog">
           <div className="dialog-head doc-dialog-head">
             <div className="file-preview-heading">
-              <Dialog.Title className="dialog-title-inline"><FileText size={16} />{fileName}</Dialog.Title>
+              <Dialog.Title className="dialog-title-inline">
+                {doc && !doc.markdown && !doc.imageDataUrl ? <FileCode2 size={16} /> : <FileText size={16} />}
+                {fileName}
+              </Dialog.Title>
               <Dialog.Description className="file-preview-path" title={filePath}>{filePath}</Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
           </div>
           <div className="doc-dialog-toolbar">
-            <span className="file-preview-label">文件预览{doc?.line ? ` · 第 ${doc.line} 行` : ''}</span>
+            <div className="file-preview-meta">
+              {isCodeView && highlighted ? (
+                <>
+                  <span className="file-preview-lang-badge">{highlighted.label}</span>
+                  <span className="file-preview-label">
+                    {lineCount} 行{activeLine ? ` · 第 ${activeLine} 行` : ''}
+                  </span>
+                </>
+              ) : (
+                <span className="file-preview-label">文件预览{doc?.line ? ` · 第 ${doc.line} 行` : ''}</span>
+              )}
+            </div>
             <div className="markdown-modes" role="group" aria-label="文件视图">
               <button type="button" className="icon-btn" title="重新读取" aria-label="重新读取文件"
                 disabled={!result} onClick={() => setRevision((value) => value + 1)}><RotateCw size={15} /></button>
-              <button type="button" className={mode === 'preview' ? 'selected-tool' : ''} disabled={!doc?.markdown && !doc?.imageDataUrl}
-                title="预览" aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button>
-              <button type="button" className={mode === 'source' ? 'selected-tool' : ''} disabled={!doc || Boolean(doc.imageDataUrl)}
-                title="源码" aria-label="查看源码" aria-pressed={mode === 'source'} onClick={() => setMode('source')}><Code2 size={15} /></button>
+              {isCodeView && (
+                <>
+                  <button
+                    type="button"
+                    className={wordWrap ? 'selected-tool' : ''}
+                    title={wordWrap ? '取消自动换行' : '自动换行'}
+                    aria-label="切换自动换行"
+                    aria-pressed={wordWrap}
+                    onClick={() => setWordWrap((prev) => !prev)}
+                  >
+                    <WrapText size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={copied ? 'selected-tool' : ''}
+                    title={copied ? '已复制全文' : '复制全文'}
+                    aria-label="复制全文"
+                    onClick={() => void handleCopy()}
+                  >
+                    {copied ? <Check size={15} /> : <Copy size={15} />}
+                  </button>
+                </>
+              )}
+              {doc?.markdown && (
+                <>
+                  <button type="button" className={mode === 'preview' ? 'selected-tool' : ''}
+                    title="预览" aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button>
+                  <button type="button" className={mode === 'source' ? 'selected-tool' : ''}
+                    title="源码" aria-label="查看源码" aria-pressed={mode === 'source'} onClick={() => setMode('source')}><Code2 size={15} /></button>
+                </>
+              )}
             </div>
           </div>
           <div className="doc-dialog-body">
@@ -95,9 +166,51 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
               <div className="file-image-preview">
                 <DocumentImage src={request.href} alt={fileName} dataUrl={result.imageDataUrl} />
               </div>
-            ) : mode === 'source' ? (
-              <textarea ref={sourceRef} readOnly className="field-textarea doc-dialog-editor mono-input"
-                aria-label={`${fileName} 源码（只读）`} value={result.content} />
+            ) : mode === 'source' && highlighted ? (
+              <div
+                ref={codeContainerRef}
+                className={`code-viewer${wordWrap ? ' is-wrapped' : ''}`}
+                role="region"
+                aria-label={`${fileName} 源码（只读）`}
+                tabIndex={0}
+              >
+                {result.content.length === 0 ? (
+                  <div className="code-viewer-empty">空文件</div>
+                ) : (
+                  <table className="code-viewer-table">
+                    <tbody>
+                      {highlighted.lines.map((lineHtml, idx) => {
+                        const lineNo = idx + 1
+                        const isHighlightedLine = activeLine === lineNo
+                        return (
+                          <tr
+                            key={lineNo}
+                            data-line={lineNo}
+                            className={`code-viewer-row${isHighlightedLine ? ' is-active' : ''}`}
+                          >
+                            <td className="code-viewer-gutter">
+                              <button
+                                type="button"
+                                className="code-viewer-line-btn"
+                                onClick={() => setActiveLine((prev) => (prev === lineNo ? null : lineNo))}
+                                aria-label={`第 ${lineNo} 行`}
+                              >
+                                {lineNo}
+                              </button>
+                            </td>
+                            <td className="code-viewer-cell">
+                              <code
+                                className="code-viewer-line hljs"
+                                dangerouslySetInnerHTML={{ __html: lineHtml || '\u00a0' }}
+                              />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
             ) : (
               <div className="markdown-preview doc-dialog-preview">
                 {result.content.trim() ? (
