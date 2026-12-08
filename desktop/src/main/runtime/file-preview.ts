@@ -2,11 +2,13 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parseFileLink } from '../../shared/file-links'
+import { imageMimeType } from '../../shared/image-preview'
 import type { FilePreviewInput, FilePreviewResult } from '../../shared/ipc'
 import type { HostConfig } from '../../shared/types'
 import type { SshPool } from './ssh-pool'
 
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+export const MAX_IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024
 
 export async function readFilePreview(
   input: FilePreviewInput,
@@ -30,27 +32,39 @@ export async function readFilePreview(
     if (input.basePath && !paths.isAbsolute(input.basePath)) throw new Error('文档基准路径无效')
     const base = input.basePath ? paths.dirname(input.basePath) : root
     const absolutePath = paths.resolve(base, expandHome(target.path))
+    const imageType = imageMimeType(absolutePath)
+    const isPdf = /\.pdf$/i.test(absolutePath)
+    const maxBytes = imageType || isPdf ? MAX_IMAGE_PREVIEW_BYTES : MAX_PREVIEW_BYTES
+    const sizeError = `文件超过 ${maxBytes / (1024 * 1024)} MB，暂不支持预览`
     let buffer: Buffer
     if (remote) {
-      buffer = await sshPool.readFile(host.id, absolutePath, MAX_PREVIEW_BYTES)
+      buffer = await sshPool.readFile(host.id, absolutePath, maxBytes)
     } else {
       const file = await fs.open(absolutePath, 'r')
       try {
         const stat = await file.stat()
         if (!stat.isFile()) throw new Error('目标不是普通文件')
-        if (stat.size > MAX_PREVIEW_BYTES) throw new Error('文件超过 2 MB，暂不支持预览')
-        const data = Buffer.alloc(MAX_PREVIEW_BYTES + 1)
+        if (stat.size > maxBytes) throw new Error(sizeError)
+        const data = Buffer.alloc(maxBytes + 1)
         let total = 0
         while (total < data.length) {
           const { bytesRead } = await file.read(data, total, data.length - total)
           if (!bytesRead) break
           total += bytesRead
         }
-        if (total > MAX_PREVIEW_BYTES) throw new Error('文件超过 2 MB，暂不支持预览')
+        if (total > maxBytes) throw new Error(sizeError)
         buffer = data.subarray(0, total)
       } finally {
         await file.close()
       }
+    }
+    if (imageType) {
+      return { ok: true, path: absolutePath, content: '', markdown: false,
+        imageDataUrl: `data:${imageType};base64,${buffer.toString('base64')}` }
+    }
+    if (isPdf) {
+      if (!buffer.subarray(0, 1024).includes('%PDF-')) throw new Error('文件不是有效的 PDF')
+      return { ok: true, path: absolutePath, content: '', markdown: false }
     }
     let content: string
     try {

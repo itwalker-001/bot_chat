@@ -4,12 +4,15 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Code2, Eye, FileText, Loader2, RotateCw, X } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
+import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
+import { DocumentImage } from './DocumentImage'
 
-export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
+export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   input: FilePreviewInput
   onClose: () => void
   onOpenUrl: (url: string, opts?: { external?: boolean }) => void
+  onOpenFile?: (input: FilePreviewInput) => void
 }) {
   const [request, setRequest] = useState(input)
   const [result, setResult] = useState<FilePreviewResult | null>(null)
@@ -29,7 +32,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
         onOpenUrlRef.current(next.previewUrl)
         return
       }
-      setMode(next.ok && (!next.markdown || next.line) ? 'source' : 'preview')
+      setMode(next.ok && !next.imageDataUrl && (!next.markdown || next.line) ? 'source' : 'preview')
       setResult(next)
     }).catch((error: unknown) => {
       if (!cancelled) setResult({ ok: false, error: error instanceof Error ? error.message : String(error) })
@@ -49,7 +52,13 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
     textarea.scrollTop = Math.max(0, (row - 3) * parseFloat(getComputedStyle(textarea).lineHeight))
   }, [doc, mode])
 
-  const filePath = doc?.path ?? request.href
+  let pendingPath = request.href
+  try {
+    pendingPath = parseFileLink(request.href).path
+  } catch {
+    // Keep malformed links visible so the read failure can explain the problem.
+  }
+  const filePath = doc?.path ?? pendingPath
   const fileName = filePath.split(/[\\/]/).pop() || filePath
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -68,9 +77,9 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
             <div className="markdown-modes" role="group" aria-label="文件视图">
               <button type="button" className="icon-btn" title="重新读取" aria-label="重新读取文件"
                 disabled={!result} onClick={() => setRevision((value) => value + 1)}><RotateCw size={15} /></button>
-              <button type="button" className={mode === 'preview' ? 'selected-tool' : ''} disabled={!doc?.markdown}
+              <button type="button" className={mode === 'preview' ? 'selected-tool' : ''} disabled={!doc?.markdown && !doc?.imageDataUrl}
                 title="预览" aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button>
-              <button type="button" className={mode === 'source' ? 'selected-tool' : ''} disabled={!doc}
+              <button type="button" className={mode === 'source' ? 'selected-tool' : ''} disabled={!doc || Boolean(doc.imageDataUrl)}
                 title="源码" aria-label="查看源码" aria-pressed={mode === 'source'} onClick={() => setMode('source')}><Code2 size={15} /></button>
             </div>
           </div>
@@ -82,6 +91,10 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
                 <p>{result.error}</p>
                 <button type="button" className="button-secondary" onClick={() => setRevision((value) => value + 1)}>重试</button>
               </div>
+            ) : result.imageDataUrl ? (
+              <div className="file-image-preview">
+                <DocumentImage src={request.href} alt={fileName} dataUrl={result.imageDataUrl} />
+              </div>
             ) : mode === 'source' ? (
               <textarea ref={sourceRef} readOnly className="field-textarea doc-dialog-editor mono-input"
                 aria-label={`${fileName} 源码（只读）`} value={result.content} />
@@ -89,7 +102,13 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
               <div className="markdown-preview doc-dialog-preview">
                 {result.content.trim() ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl}
-                    components={{ a: documentLinkRenderer(onOpenUrl, (href) => {
+                    components={{ img: ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt}
+                      projectId={request.projectId} basePath={result.path} />,
+                      a: documentLinkRenderer(onOpenUrl, (href) => {
+                      if (isBrowserFileLink(href) && onOpenFile) {
+                        onOpenFile({ projectId: request.projectId, href, basePath: result.path })
+                        return
+                      }
                       setResult(null)
                       setRequest({ projectId: request.projectId, href, basePath: result.path })
                     }) }}>{result.content}</ReactMarkdown>

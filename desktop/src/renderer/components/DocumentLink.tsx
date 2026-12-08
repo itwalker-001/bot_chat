@@ -2,7 +2,7 @@ import { defaultUrlTransform, type Components, type UrlTransform } from 'react-m
 import { isFileLink } from '@shared/file-links'
 
 export const transformDocumentUrl: UrlTransform = (url, key) =>
-  key === 'href' && isFileLink(url) ? url : defaultUrlTransform(url)
+  (key === 'href' || key === 'src') && isFileLink(url) ? url : defaultUrlTransform(url)
 
 export function documentLinkRenderer(
   onOpenUrl?: (url: string, opts?: { external?: boolean }) => void,

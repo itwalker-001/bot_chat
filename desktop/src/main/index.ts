@@ -108,6 +108,7 @@ function createWindow(): BrowserWindow {
     preferences.nodeIntegration = false
     preferences.contextIsolation = true
     preferences.sandbox = true
+    preferences.plugins = true
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {

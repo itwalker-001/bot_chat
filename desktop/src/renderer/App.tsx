@@ -73,6 +73,7 @@ import {
   type RoutePreview,
 } from '@shared/types'
 import { matchGroupRouteCards } from '@shared/group-route-match'
+import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import {
   accessories,
   ActivitySpinner,
@@ -298,7 +299,7 @@ export default function App() {
       if (existing) {
         return { open: true, tabs: prev.tabs, activeTabId: existing.id }
       }
-      const blank = prev.tabs.find((t) => t.id === prev.activeTabId && !t.url) ?? prev.tabs.find((t) => !t.url)
+      const blank = prev.tabs.find((t) => t.id === prev.activeTabId && !t.url && !t.fileInput) ?? prev.tabs.find((t) => !t.url && !t.fileInput)
       if (blank) {
         return {
           open: true,
@@ -314,6 +315,23 @@ export default function App() {
         activeTabId: id,
         tabs: [...prev.tabs, { id, url, title: fallbackTabTitle(url), loading: true }],
       }
+    })
+  }, [])
+
+  const openFileInPreview = useCallback((input: FilePreviewInput) => {
+    if (!isBrowserFileLink(input.href)) {
+      setFilePreview(input)
+      return
+    }
+    setFilePreview(null)
+    setShowMembers(false)
+    setBrowserState((prev) => {
+      const existing = prev.tabs.find((tab) => tab.fileInput &&
+        tab.fileInput.projectId === input.projectId && tab.fileInput.href === input.href && tab.fileInput.basePath === input.basePath)
+      if (existing) return { ...prev, open: true, activeTabId: existing.id }
+      const id = crypto.randomUUID()
+      const title = parseFileLink(input.href).path.split(/[\\/]/).pop() || '文件预览'
+      return { open: true, activeTabId: id, tabs: [...prev.tabs, { id, url: '', title, fileInput: input, loading: true }] }
     })
   }, [])
 
@@ -375,6 +393,7 @@ export default function App() {
           ? {
               ...t,
               url,
+              fileInput: undefined,
               title: t.url === url ? t.title : fallbackTabTitle(url),
               loading: true,
               errorText: '',
@@ -1610,8 +1629,8 @@ export default function App() {
                               </DropdownMenu.Root>
                             ))}
                         </div>
-                        <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview}
-                          onOpenFile={(href) => setFilePreview({ projectId: tab.projectId ?? effectiveProjectId, href })} />
+                        <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} projectId={tab.projectId ?? effectiveProjectId}
+                          onOpenFile={(href) => openFileInPreview({ projectId: tab.projectId ?? effectiveProjectId, href })} />
                         <MessageToolTrace
                           message={m}
                           expandedToolIds={expandedToolIds}
@@ -2386,8 +2405,8 @@ export default function App() {
                                     <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
                                     <span>{m.time}</span>
                                   </div>
-                                  <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview}
-                                    onOpenFile={(href) => setFilePreview({ projectId: conversation.projectId ?? effectiveProjectId, href })} />
+                                  <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} projectId={conversation.projectId ?? effectiveProjectId}
+                                    onOpenFile={(href) => openFileInPreview({ projectId: conversation.projectId ?? effectiveProjectId, href })} />
                                   {m.sender !== 'me' && !m.streaming && m.failed && m.sourceMessageId && (() => {
                                     const source = visible.find((item) => item.id === m.sourceMessageId)
                                     if (!source?.routes?.some((route) => route.botId === m.sender)) return null
@@ -3176,6 +3195,7 @@ export default function App() {
         </Dialog.Root>
 
         {filePreview && <FilePreviewDialog key={`${filePreview.projectId}:${filePreview.href}`} input={filePreview}
+          onOpenFile={openFileInPreview}
           onClose={() => setFilePreview(null)} onOpenUrl={(url, opts) => {
             openUrlInPreview(url, opts)
             setFilePreview(null)

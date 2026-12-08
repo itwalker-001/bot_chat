@@ -6695,6 +6695,11 @@ body.is-dragging-project * {
 .file-preview-heading .dialog-title-inline { overflow-wrap: anywhere; }
 .file-preview-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-preview-label { color: var(--text-muted); font-size: 12px; }
+.document-image-trigger { display: inline-block; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.document-image { display: block; max-width: 100%; max-height: 440px; object-fit: contain; border-radius: 6px; }
+.document-image-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; }
+.file-image-preview { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 16px; }
+.file-image-preview .document-image { max-height: 60vh; }
 .file-preview-status {
   flex: 1;
   display: flex;

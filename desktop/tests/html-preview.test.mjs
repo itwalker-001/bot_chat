@@ -18,8 +18,57 @@ function load(relative, customRequire = require) {
 }
 const { HtmlPreviewService } = load('../src/main/runtime/html-preview.ts')
 const { normalizeBrowserUrl, fallbackTabTitle } = load('../src/renderer/components/BrowserPreviewPane.tsx')
+const { isHtmlFileLink, isBrowserFileLink } = load('../src/shared/file-links.ts')
 const local = { id: 'local', kind: 'local' }
 const request = (url, method = 'GET') => ({ url: String(url), method })
+
+test('HTML links route directly to browser tabs while Markdown and explicit line links retain source preview', () => {
+  for (const href of ['docs/plan.html', '/project/plan.HTM#diagram', 'file:///project/plan.html', 'docs/plan%2Ehtml']) {
+    assert.equal(isHtmlFileLink(href), true, href)
+  }
+  for (const href of ['docs/plan.md', '/project/plan.html:12', 'docs/plan.html#L5', 'https://example.com/plan.html', 'invalid%ZZ.html']) {
+    assert.equal(isHtmlFileLink(href), false, href)
+  }
+})
+
+test('PDF links route to the existing browser pane including encoded names and page fragments', () => {
+  for (const href of ['docs/中文报告.pdf', 'file:///project/report.PDF#page=2', 'docs/report%2Epdf', 'C:\\docs\\report.pdf']) {
+    assert.equal(isBrowserFileLink(href), true, href)
+  }
+  for (const href of ['docs/report.md', 'https://example.com/report.pdf', 'bad%ZZ.pdf', 'javascript:report.pdf']) {
+    assert.equal(isBrowserFileLink(href), false, href)
+  }
+})
+
+test('PDF resources retain binary content and provide length, inline disposition and valid byte ranges', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-pdf-'))
+  try {
+    const bytes = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.from([255, 0, 128]), Buffer.from('\n%%EOF')])
+    const file = path.join(root, '报告.pdf')
+    await writeFile(file, bytes)
+    const service = new HtmlPreviewService({})
+    const url = await service.open(local, file, root)
+    const full = await service.handle(request(url))
+    assert.equal(full.headers.get('content-type'), 'application/pdf')
+    assert.equal(full.headers.get('content-disposition'), 'inline')
+    assert.equal(full.headers.get('content-length'), String(bytes.length))
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes)
+    for (const [range, start, end] of [['bytes=0-7', 0, 7], ['bytes=9-', 9, bytes.length - 1], ['bytes=-6', bytes.length - 6, bytes.length - 1]]) {
+      const partial = await service.handle({ ...request(url), headers: new Headers({ range }) })
+      assert.equal(partial.status, 206)
+      assert.equal(partial.headers.get('content-range'), `bytes ${start}-${end}/${bytes.length}`)
+      assert.deepEqual(Buffer.from(await partial.arrayBuffer()), bytes.subarray(start, end + 1))
+    }
+    for (const range of ['bytes=1000-', 'bytes=8-2', 'invalid', 'bytes=-0']) {
+      const invalid = await service.handle({ ...request(url), headers: new Headers({ range }) })
+      assert.equal(invalid.status, 416, range)
+      assert.equal(invalid.headers.get('content-range'), `bytes */${bytes.length}`)
+    }
+    const head = await service.handle(request(url, 'HEAD'))
+    assert.equal(head.headers.get('content-length'), String(bytes.length))
+    assert.equal(await head.text(), '')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
 
 test('HTML preview serves styles, scripts, binary images, relative pages and fresh file changes', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-html-'))
@@ -103,6 +152,7 @@ test('file preview IPC sends HTML to WebView while Markdown and explicit source 
   try {
     await writeFile(path.join(root, 'index.HTML'), '<h1>HTML</h1>')
     await writeFile(path.join(root, 'plan.md'), '# Plan')
+    await writeFile(path.join(root, 'report.pdf'), Buffer.from('%PDF-1.7\n\x00\xff\n%%EOF', 'latin1'))
     const handlers = new Map()
     const { registerIpcHandlers } = load('../src/main/ipc/register.ts', (id) => id === 'electron'
       ? { ipcMain: { handle: (name, handler) => handlers.set(name, handler), on() {} } } : require(id))
@@ -117,5 +167,9 @@ test('file preview IPC sends HTML to WebView while Markdown and explicit source 
     assert.equal(markdown.markdown, true)
     assert.equal(markdown.previewUrl, undefined)
     assert.equal((await read('missing.html')).ok, false)
+    const pdf = await read('report.pdf#page=2&zoom=150')
+    assert.equal(pdf.ok, true)
+    assert.equal(pdf.content, '')
+    assert.match(pdf.previewUrl, /^botchat-preview:.*report\.pdf#page=2&zoom=150$/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

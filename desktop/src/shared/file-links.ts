@@ -37,3 +37,21 @@ export function parseFileLink(href: string): FileLinkTarget {
   const column = Number(location?.[2] ?? suffix?.[2]) || undefined
   return { path: filePath, line, column }
 }
+
+export function isHtmlFileLink(href: string): boolean {
+  try {
+    const target = parseFileLink(href)
+    return /\.html?$/i.test(target.path) && !target.line
+  } catch {
+    return false
+  }
+}
+
+export function isBrowserFileLink(href: string): boolean {
+  if (isHtmlFileLink(href)) return true
+  try {
+    return /\.pdf$/i.test(parseFileLink(href).path)
+  } catch {
+    return false
+  }
+}

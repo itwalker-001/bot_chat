@@ -27,6 +27,7 @@ declare global {
           src?: string
           partition?: string
           allowpopups?: string
+          plugins?: boolean
         },
         ElectronWebviewElement
       >

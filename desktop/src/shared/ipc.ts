@@ -248,7 +248,7 @@ export interface FilePreviewInput {
 }
 
 export type FilePreviewResult =
-  | { ok: true; path: string; content: string; markdown: boolean; line?: number; column?: number; previewUrl?: string }
+  | { ok: true; path: string; content: string; markdown: boolean; line?: number; column?: number; previewUrl?: string; imageDataUrl?: string }
   | { ok: false; error: string }
 
 export const IPC_CHANNELS = {

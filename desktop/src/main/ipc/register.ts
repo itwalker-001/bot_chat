@@ -195,7 +195,7 @@ export function registerIpcHandlers(services: MainServices): void {
     const host = project.hostId ? hostsRegistry.getHost(project.hostId) : localHost
     if (!host) return { ok: false, error: '项目绑定的主机不存在' }
     const result = await readFilePreview(input, project.rootPath, host, sshPool)
-    if (result.ok && /\.html?$/i.test(result.path) && !result.line) {
+    if (result.ok && ((/\.html?$/i.test(result.path) && !result.line) || /\.pdf$/i.test(result.path))) {
       try {
         const url = await services.htmlPreview.open(host, result.path, project.rootPath)
         const hashIndex = input.href.indexOf('#')

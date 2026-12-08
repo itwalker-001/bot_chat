@@ -21,7 +21,7 @@ function load(relativePath) {
   return module.exports
 }
 const { isFileLink, parseFileLink } = load('../src/shared/file-links.ts')
-const { readFilePreview, MAX_PREVIEW_BYTES } = load('../src/main/runtime/file-preview.ts')
+const { readFilePreview, MAX_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES } = load('../src/main/runtime/file-preview.ts')
 const { SshPool } = load('../src/main/runtime/ssh-pool.ts')
 const { documentLinkRenderer, transformDocumentUrl } = load('../src/renderer/components/DocumentLink.tsx')
 const { MessageBubble } = load('../src/renderer/components/MessageCards.tsx')
@@ -44,16 +44,83 @@ test('file links accept project paths, encoded file URLs and source locations', 
   assert.throws(() => parseFileLink('doc%00.md'), /无效/)
 })
 
-test('Markdown preserves file links while rejecting executable URL schemes and file images', () => {
+test('Markdown routes file images through the image reader and rejects executable URL schemes', () => {
   for (const href of ['/repo/doc.md', 'docs/doc.md', 'file:///repo/doc.md', 'C:\\repo\\doc.md']) {
     assert.equal(transformDocumentUrl(href, 'href'), href)
   }
   assert.equal(transformDocumentUrl('javascript:alert(1)', 'href'), '')
-  assert.equal(transformDocumentUrl('file:///etc/passwd', 'src'), '')
+  assert.equal(transformDocumentUrl('file:///repo/image.png', 'src'), 'file:///repo/image.png')
+  assert.equal(transformDocumentUrl('javascript:alert(1)', 'src'), '')
+  assert.equal(transformDocumentUrl('data:text/html,unsafe', 'src'), '')
+  const imageHtml = renderToStaticMarkup(React.createElement(MessageBubble, {
+    message: { id: 'm-image', sender: 'bot', text: '![图片](file:///repo/image.png)', time: '10:00' }, people: {}, projectId: 'project',
+  }))
+  assert.match(imageHtml, /正在读取图片/)
+  assert.doesNotMatch(imageHtml, /<img[^>]*src="file:/)
   const html = renderToStaticMarkup(React.createElement(MessageBubble, {
     message: { id: 'm', sender: 'bot', text: '[方案](file:///repo/docs/plan.md)', time: '10:00' }, people: {}, onOpenFile() {},
   }))
   assert.match(html, /href="file:\/\/\/repo\/docs\/plan.md"/)
+})
+
+test('image preview preserves binary bytes and SVG content without attempting UTF-8 text decoding', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-image-'))
+  try {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64')
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><text>中文</text></svg>')
+    for (const [name, bytes, mime] of [['中文 图片.PNG', png, 'image/png'], ['图.svg', svg, 'image/svg+xml']]) {
+      await writeFile(path.join(root, name), bytes)
+      const result = await readFilePreview(input(encodeURIComponent(name)), root, local, {})
+      assert.equal(result.ok, true)
+      assert.equal(result.imageDataUrl, `data:${mime};base64,${bytes.toString('base64')}`)
+      assert.equal(result.markdown, false)
+      assert.equal(result.content, '')
+    }
+    await writeFile(path.join(root, 'large.png'), '')
+    await truncate(path.join(root, 'large.png'), MAX_PREVIEW_BYTES + 1)
+    assert.equal((await readFilePreview(input('large.png'), root, local, {})).ok, true)
+    await truncate(path.join(root, 'large.png'), MAX_IMAGE_PREVIEW_BYTES + 1)
+    const tooLarge = await readFilePreview(input('large.png'), root, local, {})
+    assert.equal(tooLarge.ok, false)
+    assert.match(tooLarge.error, /16 MB/)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('relative images in remote Markdown read from the document directory on its SSH host', async () => {
+  const bytes = Buffer.from([137, 80, 78, 71, 0, 255])
+  const calls = []
+  const ssh = {
+    async resolveRemoteHome() { return '/home/remote' },
+    async readFile(...args) { calls.push(args); return bytes },
+  }
+  const result = await readFilePreview(input('../images/图.png', '/project/docs/plan.md'), '/project', { id: 'remote', kind: 'remote' }, ssh)
+  assert.equal(result.ok, true)
+  assert.equal(result.imageDataUrl, `data:image/png;base64,${bytes.toString('base64')}`)
+  assert.deepEqual(calls, [['remote', '/project/images/图.png', MAX_IMAGE_PREVIEW_BYTES]])
+})
+
+test('PDF preview accepts binary local and remote files, validates the header and reports missing or oversized PDFs', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-pdf-read-'))
+  const bytes = Buffer.from('%PDF-1.7\n\x00\xff\n%%EOF', 'latin1')
+  try {
+    await writeFile(path.join(root, '报告.pdf'), bytes)
+    const localResult = await readFilePreview(input('报告.pdf'), root, local, {})
+    assert.equal(localResult.ok, true)
+    assert.equal(localResult.content, '')
+    const calls = []
+    const remoteResult = await readFilePreview(input('报告.pdf', '/project/docs/index.md'), '/project', { id: 'remote', kind: 'remote' }, {
+      async resolveRemoteHome() { return '/home/remote' },
+      async readFile(...args) { calls.push(args); return bytes },
+    })
+    assert.equal(remoteResult.ok, true)
+    assert.deepEqual(calls, [['remote', '/project/docs/报告.pdf', MAX_IMAGE_PREVIEW_BYTES]])
+    await writeFile(path.join(root, 'invalid.pdf'), 'not a PDF')
+    assert.match((await readFilePreview(input('invalid.pdf'), root, local, {})).error, /有效的 PDF/)
+    assert.match((await readFilePreview(input('missing.pdf'), root, local, {})).error, /不存在/)
+    await writeFile(path.join(root, 'large.pdf'), bytes)
+    await truncate(path.join(root, 'large.pdf'), MAX_IMAGE_PREVIEW_BYTES + 1)
+    assert.match((await readFilePreview(input('large.pdf'), root, local, {})).error, /16 MB/)
+  } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 test('clicking files calls the document opener and web links retain Ctrl/Cmd external behavior', () => {

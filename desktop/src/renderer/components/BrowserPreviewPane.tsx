@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import type { ElectronWebviewElement } from '../env'
+import type { FilePreviewInput } from '@shared/ipc'
 import { isHtmlPreviewUrl } from '@shared/html-preview'
 import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
 
@@ -26,6 +27,7 @@ export interface BrowserPreviewTab {
   canGoBack?: boolean
   canGoForward?: boolean
   errorText?: string
+  fileInput?: FilePreviewInput
 }
 
 export function normalizeBrowserUrl(raw: string): string {
@@ -42,7 +44,7 @@ export function fallbackTabTitle(url: string): string {
   if (!url) return '新标签页'
   try {
     const parsed = new URL(url)
-    if (isHtmlPreviewUrl(url)) return decodeURIComponent(parsed.pathname.split('/').pop() || '') || 'HTML 预览'
+    if (isHtmlPreviewUrl(url)) return decodeURIComponent(parsed.pathname.split('/').pop() || '') || '文件预览'
     return parsed.host || url
   } catch {
     return url
@@ -64,6 +66,40 @@ function clampDimension(value: string, fallback: number): number {
   return value.trim() && Number.isFinite(parsed)
     ? Math.min(dimensionLimits.max, Math.max(dimensionLimits.min, Math.round(parsed)))
     : fallback
+}
+
+function PreviewFileTab({ tab, onUpdateTab, ...props }: Parameters<typeof PreviewWebview>[0]) {
+  const [retry, setRetry] = useState(0)
+  const updateRef = useRef(onUpdateTab)
+  updateRef.current = onUpdateTab
+  useEffect(() => {
+    if (!tab.fileInput) return
+    let cancelled = false
+    updateRef.current(tab.id, { loading: true, errorText: '' })
+    void window.desktopApi.files.readPreview(tab.fileInput).then((result) => {
+      if (cancelled) return
+      if (result.ok && result.previewUrl) {
+        updateRef.current(tab.id, { url: result.previewUrl, title: fallbackTabTitle(result.previewUrl) })
+      } else {
+        updateRef.current(tab.id, { loading: false, errorText: result.ok ? '此文件无法在浏览器中预览' : result.error })
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled) updateRef.current(tab.id, { loading: false,
+        errorText: error instanceof Error ? error.message : String(error) })
+    })
+    return () => { cancelled = true }
+  }, [tab.id, tab.fileInput, retry])
+
+  if (tab.url) return <PreviewWebview {...props} tab={tab} onUpdateTab={onUpdateTab} />
+  if (!props.active) return null
+  return (
+    <div className="browser-empty" role={tab.errorText ? 'alert' : 'status'}>
+      {tab.loading ? <><Loader2 size={24} className="spin-icon" /><p>正在读取文件…</p></> : <>
+        <p>{tab.errorText}</p>
+        <button type="button" className="button-secondary" onClick={() => setRetry((value) => value + 1)}>重试</button>
+      </>}
+    </div>
+  )
 }
 
 function PreviewWebview({
@@ -169,6 +205,7 @@ function PreviewWebview({
         className="browser-webview"
         src={initialUrlRef.current}
         partition="persist:preview"
+        plugins
       />
       {tab.errorText && (
         <div className="browser-error-banner" role="alert">
@@ -531,9 +568,11 @@ export function BrowserPreviewPane({
           className="browser-viewport-frame"
           style={dimensions ? { width: dimensions.width * zoom / 100, height: dimensions.height * zoom / 100 } : undefined}
         >
-          {tabs.map((tab) =>
-            tab.url ? (
-              <PreviewWebview
+          {tabs.map((tab) => {
+            if (!tab.url && !tab.fileInput) return null
+            const Preview = tab.fileInput ? PreviewFileTab : PreviewWebview
+            return (
+              <Preview
                 key={tab.id}
                 tab={tab}
                 active={tab.id === activeTab?.id}
@@ -543,9 +582,9 @@ export function BrowserPreviewPane({
                 registerRef={registerRef}
                 onUpdateTab={onUpdateTab}
               />
-            ) : null,
-          )}
-          {(!activeTab || !activeTab.url) && (
+            )
+          })}
+          {(!activeTab || (!activeTab.url && !activeTab.fileInput)) && (
             <div className="browser-empty">
               <Globe size={32} />
               <strong>浏览器</strong>

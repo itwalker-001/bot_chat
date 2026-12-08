@@ -52,7 +52,7 @@ export class HtmlPreviewService {
     return `${HTML_PREVIEW_SCHEME}://${token}/${relative}`
   }
 
-  async handle(request: { url: string; method: string }): Promise<Response> {
+  async handle(request: { url: string; method: string; headers?: { get(name: string): string | null } }): Promise<Response> {
     try {
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('不支持此请求', { status: 405 })
       const url = new URL(request.url)
@@ -86,10 +86,30 @@ export class HtmlPreviewService {
           data = data.subarray(0, total)
         } finally { await file.close() }
       }
+      const pdf = paths.extname(resolved).toLowerCase() === '.pdf'
+      const range = request.method === 'GET' ? request.headers?.get('range') : null
+      const total = data.length
+      let start = 0
+      let end = total - 1
+      if (range && pdf) {
+        const match = range.match(/^bytes=(\d*)-(\d*)$/)
+        if (match && (match[1] || match[2])) {
+          start = match[1] ? Number(match[1]) : Math.max(0, total - Number(match[2]))
+          end = match[1] && match[2] ? Math.min(Number(match[2]), total - 1) : total - 1
+        } else start = total
+        if (start >= total || start > end || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
+        }
+        data = data.subarray(start, end + 1)
+      }
       return new Response(request.method === 'HEAD' ? null : new Uint8Array(data), {
+        status: range && pdf ? 206 : 200,
         headers: {
           'Content-Type': mimeTypes[paths.extname(resolved).toLowerCase()] || 'application/octet-stream',
           'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+          'Content-Length': String(data.length),
+          ...(pdf ? { 'Content-Disposition': 'inline', 'Accept-Ranges': 'bytes' } : {}),
+          ...(range && pdf ? { 'Content-Range': `bytes ${start}-${end}/${total}` } : {}),
         },
       })
     } catch (error) {
