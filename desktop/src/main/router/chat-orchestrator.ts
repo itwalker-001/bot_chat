@@ -1,4 +1,5 @@
 import path from 'path'
+import { resolveBotWorkingDir } from '../../shared/bot-cwd'
 import type { AgentEvent, ScopedAgentEvent } from '../../shared/events'
 import {
   applyApprovalResolution,
@@ -347,7 +348,12 @@ export class ChatOrchestrator {
     const effectiveProjectId = projectId ?? tab?.projectId ?? snapshot.activeProjectId
     const project = snapshot.projects.find((p) => p.id === effectiveProjectId)
     const execHost = this.resolveHost(project?.hostId)
-    const effectiveCwd = project?.rootPath?.trim() || '~'
+    const resolvedCwd = resolveBotWorkingDir({
+      tabCwd: tab?.cwd,
+      botCwd: bot.cwd,
+      projectRootPath: project?.rootPath,
+    })
+    const effectiveCwd = resolvedCwd.cwd
     const engineId = tab?.engine ?? bot.engine ?? 'pi'
     const effectiveModel = tab?.model !== undefined ? tab.model : bot.model
     const effectiveThinkingLevel = tab?.thinkingLevel !== undefined ? tab.thinkingLevel : bot.thinkingLevel
@@ -421,7 +427,8 @@ export class ChatOrchestrator {
         bot,
         host: execHost,
         cwd: effectiveCwd,
-        hasProjectRoot: Boolean(project?.rootPath?.trim()),
+        hasProjectRoot: resolvedCwd.hasBoundRoot,
+        cwdSource: resolvedCwd.source,
         branch: tab?.branch,
         scene: 'direct',
         assistantWriteScope,
@@ -506,7 +513,11 @@ export class ChatOrchestrator {
       const memoryFilePath = await this.memoryPath(execHost, storageHost.id, 'bot', route.botId)
       const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
       const groupArtifactsDir = isLocalExec ? this.fileStore.getGroupArtifactsDir(storageHost.id, groupId) : undefined
-      const effectiveCwd = project?.rootPath?.trim() || '~'
+      const resolvedCwd = resolveBotWorkingDir({
+        botCwd: bot.cwd,
+        projectRootPath: project?.rootPath,
+      })
+      const effectiveCwd = resolvedCwd.cwd
 
       const groupMembers = (groupConv?.members ?? [])
         .filter((id) => id !== 'me' && Boolean(snapshot.people[id]))
@@ -551,7 +562,8 @@ export class ChatOrchestrator {
           bot,
           host: execHost,
           cwd: effectiveCwd,
-          hasProjectRoot: Boolean(project?.rootPath?.trim()),
+          hasProjectRoot: resolvedCwd.hasBoundRoot,
+          cwdSource: resolvedCwd.source,
           scene: 'group',
           assistantWriteScope,
           groupName,

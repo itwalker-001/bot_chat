@@ -72,6 +72,7 @@ import {
   type Person,
   type RoutePreview,
 } from '@shared/types'
+import { resolveBotWorkingDir } from '@shared/bot-cwd'
 import { matchGroupRouteCards } from '@shared/group-route-match'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { collectChatInputHistory, stepInputHistory, type InputHistoryCursor } from './store/input-history'
@@ -88,6 +89,7 @@ import {
 } from './components/Avatars'
 import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './components/ModelFields'
 import { BotDocDialog } from './components/BotDocDialog'
+import { BotWorkingDirField } from './components/BotWorkingDirField'
 import { FilePreviewDialog } from './components/FilePreviewDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ProjectRailList } from './components/ProjectRailList'
@@ -919,8 +921,7 @@ export default function App() {
     const sourceTab =
       (botId === directBotId ? (isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab) : undefined) ??
       existing[0]
-    const inheritedCwd =
-      overrides?.cwd ?? (sourceTab?.cwd?.trim() || activeProject?.rootPath?.trim() || people[botId]?.cwd?.trim() || undefined)
+    const inheritedCwd = overrides?.cwd ?? (sourceTab?.cwd?.trim() || undefined)
     const inheritedBranch = overrides?.branch ?? (sourceTab?.branch?.trim() || undefined)
     const inheritedEngine = sourceTab?.engine ?? people[botId]?.engine ?? 'pi'
     const inheritedModel = sourceTab?.model !== undefined ? sourceTab.model : (people[botId]?.model ?? '')
@@ -1610,7 +1611,11 @@ export default function App() {
         attachTargetHost(tab.id, item.host.id, false)
       }
     }
-    const effectiveCwd = activeProject?.rootPath?.trim() || '~'
+    const { cwd: effectiveCwd } = resolveBotWorkingDir({
+      tabCwd: tab.cwd,
+      botCwd: bot.cwd,
+      projectRootPath: activeProject?.rootPath,
+    })
     const activeTabStream = Object.entries(activeStreams).find(([, s]) => s.tabId === tab.id)
     const tabSessionKey = activeTabStream?.[0] ?? `${activeHost.id}:${effectiveProjectId}:${tab.id}`
     const isTabStreaming = Boolean(activeTabStream) || tabMessages.some((m) => m.streaming)
@@ -1838,7 +1843,7 @@ export default function App() {
               <ComposerStatusBar
                 execHostId={projectExecHost.id}
                 hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
-                cwd={tab.cwd?.trim() || effectiveCwd}
+                cwd={effectiveCwd}
                 engine={tabEngine}
                 model={tabModel}
                 compact={isSplit}
@@ -2847,11 +2852,13 @@ export default function App() {
                               : conversation.members.filter((id) => id !== 'me' && Boolean(people[id]))
                             const resolvedList = groupBots.map((id) => resolveGroupModel(people[id]))
                             const primaryResolved = resolvedList[0]
+                            const primaryGroupBot = groupBots.length === 1 ? people[groupBots[0]] : undefined
+                            const groupBarCwd = primaryGroupBot?.cwd?.trim() || activeProject?.rootPath?.trim() || ''
                             return (
                               <ComposerStatusBar
                                 execHostId={projectExecHost.id}
                                 hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
-                                cwd={activeProject?.rootPath?.trim() || ''}
+                                cwd={groupBarCwd}
                                 engine={primaryResolved?.engine}
                                 model={primaryResolved?.model}
                               />
@@ -3375,6 +3382,15 @@ export default function App() {
                     <BotProfileTextField key={`${activeBotId}-name`} id="bot-edit-name" label="名称" value={people[activeBotId].name} onCommit={(name) => store.updateBot(activeBotId, { name })} />
                     <BotProfileTextField key={`${activeBotId}-role`} id="bot-edit-role" label="职责" value={people[activeBotId].role} onCommit={(role) => store.updateBot(activeBotId, { role })} />
                   </div>
+                  <BotWorkingDirField
+                    key={`${activeBotId}-cwd`}
+                    id="bot-edit-cwd"
+                    value={people[activeBotId].cwd ?? ''}
+                    projectRootPath={activeProject?.rootPath}
+                    host={projectExecHost}
+                    onPickLocalDir={() => store.pickDataDir()}
+                    onCommit={(cwd) => store.updateBot(activeBotId, { cwd })}
+                  />
                   <div className="feature-field-title">
                     <span>角色与记忆</span>
                   </div>
@@ -4105,6 +4121,7 @@ export default function App() {
                 open={relayOpen}
                 onModelsChanged={(eng) => {
                   void store.refreshModels(eng)
+                  store.bumpStatusRefresh()
                 }}
               />
             </Dialog.Content>
@@ -4643,6 +4660,16 @@ export default function App() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleCreateBot()
                 }}
+              />
+              <BotWorkingDirField
+                id="new-bot-cwd"
+                className="choose-label"
+                value={newBotCwd}
+                projectRootPath={activeProject?.rootPath}
+                host={projectExecHost}
+                onPickLocalDir={() => store.pickDataDir()}
+                onChange={setNewBotCwd}
+                onSubmitEnter={() => void handleCreateBot()}
               />
               <div className="feature-field-title choose-label">
                 <span>运行配置</span>

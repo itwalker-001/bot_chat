@@ -76,6 +76,7 @@ interface WorkspaceState {
   refreshModels(engine?: EngineId): Promise<void>
   refreshGitBranch(cwd: string, hostId?: string): Promise<void>
   refreshQuota(engine: EngineId, model?: string, force?: boolean, hostId?: string): Promise<void>
+  bumpStatusRefresh(): void
   applySnapshot(snapshot: HostDbSnapshot): void
   switchHost(hostId: string): Promise<void>
   upsertHost(input: UpsertHostInput): Promise<void>
@@ -243,6 +244,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     } catch {
       // Ignore transient quota lookup failures
     }
+  },
+
+  bumpStatusRefresh() {
+    set((s) => ({ statusRefreshTick: s.statusRefreshTick + 1 }))
   },
 
   applySnapshot(snapshot) {

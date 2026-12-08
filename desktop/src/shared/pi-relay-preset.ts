@@ -91,7 +91,7 @@ export function applyPiMicuPreset(input: ApplyPiMicuPresetInput): ApplyPiMicuPre
             models: [createEmptyPiModel()],
           },
         ],
-        removedProviderIds: [],
+        removedProviderIds: draft.removedProviderIds ?? [],
       },
       notice: {
         tone: 'success',

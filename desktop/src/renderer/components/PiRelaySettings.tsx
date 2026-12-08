@@ -51,6 +51,7 @@ export function PiRelaySettings({
   const [draft, setDraft] = useState<PiRelayDraft>(blank)
   const [configSource, setConfigSource] = useState<PiRelayConfigSource>('empty')
   const [otherProviders, setOtherProviders] = useState<PiExistingProvider[]>([])
+  const [pendingRemovedProviders, setPendingRemovedProviders] = useState<PiExistingProvider[]>([])
   const [phase, setPhase] = useState<'edit' | 'review'>('edit')
   const [confirmed, setConfirmed] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -67,6 +68,7 @@ export function PiRelaySettings({
     setPhase('edit')
     setConfirmed(false)
     setNotice(null)
+    setPendingRemovedProviders([])
     setVisibleSecrets({})
     if (host.kind === 'remote' && host.status !== 'connected') {
       setLoading(false)
@@ -188,6 +190,24 @@ export function PiRelaySettings({
     setNotice(next.notice)
   }
 
+  function removeOtherProvider(provider: PiExistingProvider) {
+    setOtherProviders((providers) => providers.filter((p) => p.providerId !== provider.providerId))
+    setPendingRemovedProviders((providers) => [...providers, provider])
+    setDraft((d) => ({
+      ...d,
+      removedProviderIds: Array.from(new Set([...(d.removedProviderIds ?? []), provider.providerId])),
+    }))
+  }
+
+  function restoreOtherProvider(provider: PiExistingProvider) {
+    setPendingRemovedProviders((providers) => providers.filter((p) => p.providerId !== provider.providerId))
+    setOtherProviders((providers) => [...providers, provider])
+    setDraft((d) => ({
+      ...d,
+      removedProviderIds: (d.removedProviderIds ?? []).filter((id) => id !== provider.providerId),
+    }))
+  }
+
   function removeKey(key: PiRelayDraft['keys'][number]) {
     setDraft((d) => ({
       ...d,
@@ -246,6 +266,7 @@ export function PiRelaySettings({
         removedProviderIds: [],
       }))
       setVisibleSecrets({})
+      setPendingRemovedProviders([])
       setPhase('edit')
       onModelsChanged?.('pi')
     } catch (err) {
@@ -660,11 +681,31 @@ export function PiRelaySettings({
                 )}
               </section>
 
+              {pendingRemovedProviders.length > 0 && (
+                <section className="pi-relay-card pi-relay-other-card">
+                  <div className="pi-relay-card-head">
+                    <h4>待删除的 Provider（确认应用后生效）</h4>
+                  </div>
+                  <div className="pi-relay-other-list">
+                    {pendingRemovedProviders.map((p) => (
+                      <div key={p.providerId} className="pi-relay-other-item">
+                        <div className="pi-relay-other-top">
+                          <strong>{p.name || p.providerId} · {p.providerId}</strong>
+                          <button type="button" className="button-secondary pi-relay-compact-btn pi-relay-other-remove" onClick={() => restoreOtherProvider(p)}>
+                            撤销删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {otherProviders.length > 0 && (
                 <section className="pi-relay-card pi-relay-other-card">
                   <div className="pi-relay-card-head">
                     <h4>主机其他已有 Provider</h4>
-                    <span className="pi-relay-count-pill">共 {otherProviders.length} 个 · 保存时保留不动</span>
+                    <span className="pi-relay-count-pill">共 {otherProviders.length} 个 · 未删除的保存时保留不动</span>
                   </div>
                   <div className="pi-relay-other-list">
                     {otherProviders.map((p) => (
@@ -679,6 +720,15 @@ export function PiRelaySettings({
                           <strong>{p.name || p.providerId}</strong>
                           <span className="pi-relay-key-label-tag">{p.api}</span>
                           {p.hasSecret && <span className="pi-relay-secret-saved-tag">已配置密钥</span>}
+                          <button
+                            type="button"
+                            className="remote-host-icon-btn is-danger pi-relay-other-remove"
+                            title={`删除 Provider ${p.providerId}（确认应用后生效）`}
+                            aria-label={`删除 Provider ${p.providerId}`}
+                            onClick={() => removeOtherProvider(p)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
                         </div>
                         {p.baseUrl && <div className="pi-relay-other-url">{p.baseUrl}</div>}
                         <div className="pi-relay-other-models">
@@ -721,14 +771,16 @@ export function PiRelaySettings({
                   </div>
                 </div>
                 <p className="pi-relay-review-note">
-                  仅替换 Bot Chat 管理的 Pi Provider，其他已有 Provider 将完整保留；写入前会自动将原配置备份至本地数据目录，若备份失败则中止写入。
+                  {draft.removedProviderIds?.length
+                    ? `将从目标主机删除 Provider：${draft.removedProviderIds.join('、')}。其余已有 Provider 保留。`
+                    : '其他已有 Provider 将完整保留。'}写入前会自动将原配置备份至本地数据目录，若备份失败则中止写入。
                 </p>
               </div>
 
               <div className="pi-relay-banner is-warning">
                 <AlertTriangle size={14} />
                 <span>
-                  目标主机 Pi 配置含明文密钥；更改后现有 Pi 会话可能需要重启才能加载新模型。已删除的 Key 会从 Bot Chat Provider 中移除。
+                  目标主机 Pi 配置含明文密钥；更改后现有 Pi 会话可能需要重启才能加载新模型。待删除的 Key 和 Provider 将从目标主机 Pi 配置中移除。
                 </span>
               </div>
 

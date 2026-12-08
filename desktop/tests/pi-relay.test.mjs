@@ -110,6 +110,24 @@ test('inspectRelay loads existing host providers and buildRelay updates them in 
   assert.equal(updated.providers.other.apiKey, 'other-secret')
 })
 
+test('deleting an existing sibling Provider removes only the selected provider and preserves other settings', () => {
+  const raw = JSON.stringify({
+    providers: {
+      magpie: { apiKey: 'magpie-secret', baseUrl: 'http://gateway/v1', models: [{ id: 'old' }] },
+      retained: { apiKey: 'retained-secret', models: [{ id: 'retained' }] },
+    },
+    modelOverrides: { retained: { marker: true } },
+  })
+  const toSave = { ...draft(), removedProviderIds: ['magpie'] }
+  const applied = JSON.parse(buildRelay(raw, toSave))
+  assert.equal(Object.hasOwn(applied.providers, 'magpie'), false)
+  assert.equal(applied.providers.retained.apiKey, 'retained-secret')
+  assert.deepEqual(applied.modelOverrides, { retained: { marker: true } })
+  assert.equal(applied.providers[`botchat-${key}`].apiKey, 'secret-value')
+  assert.equal(Object.hasOwn(JSON.parse(buildRelay(raw, draft())).providers, 'magpie'), true)
+  assert.throws(() => validateRelay({ ...toSave, removedProviderIds: ['magpie', 'magpie'] }), /标识无效或重复/)
+})
+
 test('models.dev lookup matches prefixed model IDs and extracts specs and capabilities', () => {
   const entries = indexModelsDevPayload({
     openai: {
@@ -196,6 +214,13 @@ test('applyPiMicuPreset preserves existing host providers and creates a separate
   assert.deepEqual(presetResult.draft.removedProviderIds, [])
   assert.equal(presetResult.otherProviders.length, 1)
   assert.equal(presetResult.otherProviders[0].providerId, 'magpie')
+  const presetWithPendingRemoval = applyPiMicuPreset({
+    draft: { ...inspected, keys: inspected.keys.map((k) => ({ ...k, secret: '' })), removedProviderIds: ['other'] },
+    configSource: 'existing',
+    otherProviders: [],
+    createId: randomUUID,
+  })
+  assert.deepEqual(presetWithPendingRemoval.draft.removedProviderIds, ['other'])
 
   const draftToSave = {
     ...presetResult.draft,
@@ -221,6 +246,12 @@ test('applyPiMicuPreset preserves existing host providers and creates a separate
   assert.equal(reloaded.baseUrl, 'https://www.micuapi.ai/v1')
   assert.equal(reloaded.existingProviders?.length, 1)
   assert.equal(reloaded.existingProviders?.[0].providerId, 'magpie')
+
+  const removedRaw = buildRelay(existingRaw, { ...draftToSave, removedProviderIds: ['magpie'] })
+  const removed = JSON.parse(removedRaw)
+  assert.equal(Object.hasOwn(removed.providers, 'magpie'), false)
+  assert.ok(removed.providers[`botchat-${micuKeyId}`])
+  assert.equal(inspectRelay(removedRaw).existingProviders?.length ?? 0, 0)
 })
 
 test('applyPiMicuPreset fills empty config and appends a uniquely named key when already on Micu', () => {

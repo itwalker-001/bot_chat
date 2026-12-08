@@ -327,10 +327,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   position: relative;
   width: 36px;
   height: 36px;
+  padding: 0;
   border-radius: 10px;
-  border: 1px solid var(--border);
+  border: 0;
   background: var(--bg-surface);
   color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-sm);
   display: grid;
   place-items: center;
   font-size: 12px;
@@ -340,21 +342,41 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
   cursor: pointer;
   touch-action: none;
   user-select: none;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease, transform 0.14s ease;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, opacity 0.14s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rail-project-btn::before {
+  content: '';
+  position: absolute;
+  left: -11px;
+  top: 50%;
+  width: 3px;
+  height: 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--text-faint);
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.4);
+  pointer-events: none;
+  transition: height 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.14s ease, background 0.14s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .rail-project-btn.is-dragging {
   opacity: 0.3;
   transform: scale(0.92);
 }
 .rail-projects.is-reordering .rail-project-btn:not(.active):hover {
-  border-color: var(--border);
   background: var(--bg-surface);
   color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-sm);
+  transform: none;
 }
 .rail-projects.is-reordering .rail-project-btn.has-logo:not(.active):hover {
-  border-color: transparent;
   background: transparent;
   box-shadow: none;
+  transform: none;
+}
+.rail-projects.is-reordering .rail-project-btn:not(.active):hover::before {
+  height: 0;
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.4);
 }
 .rail-drop-indicator {
   position: absolute;
@@ -391,59 +413,65 @@ body.is-dragging-project * {
   user-select: none !important;
 }
 .rail-project-btn.has-logo {
-  border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 .rail-project-btn img {
   width: 100%;
   height: 100%;
-  border-radius: 9px;
+  border-radius: 10px;
   object-fit: cover;
   display: block;
 }
-.rail-project-btn:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
+.rail-project-btn:not(.active):hover {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-surface));
   color: var(--text-primary);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--border-strong)),
+    0 4px 10px -2px color-mix(in srgb, var(--accent) 18%, rgba(9, 9, 11, 0.14));
+  transform: translateY(-1px);
 }
-.rail-project-btn.has-logo:hover {
+.rail-project-btn:not(.active):hover::before {
+  height: 10px;
+  opacity: 0.78;
+  background: color-mix(in srgb, var(--accent) 58%, var(--text-muted));
+  transform: translateY(-50%) scaleY(1);
+}
+.rail-project-btn.has-logo:not(.active):hover {
   background: transparent;
-  border-color: transparent;
+  box-shadow:
+    0 0 0 2px var(--bg-rail),
+    0 0 0 3.2px color-mix(in srgb, var(--accent) 42%, var(--border-strong)),
+    0 4px 10px -2px rgba(9, 9, 11, 0.18);
+  transform: translateY(-1px);
+}
+.rail-project-btn:not(.is-dragging):active {
+  transform: scale(0.95);
 }
 .rail-project-btn.active {
-  border-color: var(--accent-border);
-  background: var(--bg-active);
-  color: var(--text-primary);
-  box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--accent), var(--selection-glow);
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--bg-surface));
+  color: var(--accent-text);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-border),
+    0 0 0 2px var(--bg-rail),
+    0 0 0 3.5px var(--accent),
+    var(--selection-glow);
 }
 .rail-project-btn.has-logo.active {
-  border-color: transparent;
   background: transparent;
+  box-shadow:
+    0 0 0 2px var(--bg-rail),
+    0 0 0 3.5px var(--accent),
+    var(--selection-glow);
 }
 .rail-project-btn.is-general {
-  border-color: transparent;
-  background: transparent;
   color: var(--text-muted);
 }
-.rail-project-btn.is-general:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.rail-project-btn.is-general.active {
-  border-color: transparent;
-  background: var(--bg-active);
-  color: var(--text-primary);
-}
 .rail-project-btn.active::before {
-  content: '';
-  position: absolute;
-  left: -11px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 3px;
   height: 18px;
-  border-radius: 0 3px 3px 0;
+  opacity: 1;
   background: var(--accent);
+  transform: translateY(-50%) scaleY(1);
 }
 .rail-project-stream-dot {
   position: absolute;
@@ -467,12 +495,14 @@ body.is-dragging-project * {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .rail-project-add:hover {
   border-color: var(--accent);
   color: var(--accent-text);
   background: var(--accent-soft);
+  box-shadow: 0 3px 8px -2px color-mix(in srgb, var(--accent) 20%, transparent);
+  transform: translateY(-1px);
 }
 
 .project-header-meta {
@@ -3790,7 +3820,16 @@ body.is-dragging-project * {
 .bot-fields .field-label { min-width: 0; margin-bottom: 0; }
 .bot-fields .field-input { margin-top: 6px; }
 .bot-cwd-field { margin: 0 0 18px; }
-.bot-cwd-field .field-input { margin-top: 6px; }
+.bot-cwd-field .storage-dir-row { margin-top: 6px; }
+.bot-cwd-field .storage-dir-row .field-input { margin-top: 0; }
+.bot-cwd-clear { padding: 0 9px; }
+.bot-cwd-hint {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  word-break: break-all;
+}
 
 .adapter-health {
   display: flex;
@@ -5365,6 +5404,9 @@ body.is-dragging-project * {
   font-size: 12px;
   font-weight: 620;
   color: var(--text-primary);
+}
+.pi-relay-other-remove {
+  margin-left: auto;
 }
 .pi-relay-other-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

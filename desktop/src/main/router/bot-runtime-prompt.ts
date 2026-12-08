@@ -1,3 +1,4 @@
+import type { WorkingDirSource } from '../../shared/bot-cwd'
 import { DEFAULT_TOOL_POLICY, type HostConfig, type Person } from '../../shared/types'
 
 export interface BotRuntimePromptContext {
@@ -5,6 +6,7 @@ export interface BotRuntimePromptContext {
   host: HostConfig
   cwd: string
   hasProjectRoot?: boolean
+  cwdSource?: WorkingDirSource
   branch?: string
   scene: 'direct' | 'group'
   groupName?: string
@@ -52,7 +54,7 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     `- 运行环境：${ctx.host.kind === 'remote' ? `远程主机 ${ctx.host.name} (${ctx.host.address ?? ''})` : '本地主机'}。`,
     ...(ctx.projectName ? [`- 当前所属项目空间：「${ctx.projectName}」。`] : [`- 当前所属空间：Bot 库（未绑定具体项目）。`]),
     ctx.hasProjectRoot
-      ? `- 项目工作目录：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`
+      ? `- ${ctx.cwdSource === 'bot' ? 'Bot 工作目录' : '项目工作目录'}：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`
       : `- 工作目录边界：当前空间未绑定具体项目代码仓库，仅作通用交流、模板调优或文档整理；**严禁随意遍历、读取或修改用户主目录 \`~\` 下的无关文件**。`,
     `- 当前场景：${ctx.scene === 'group' ? `多 Bot 协作群聊「${ctx.groupName ?? '群聊'}」` : '一对一私聊工作区'}。`,
   ]
@@ -120,7 +122,7 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
 
   if (!isGroupAssistant && ctx.hasProjectRoot) {
     runtimeLines.push(
-      `- 涉及代码改动时，优先在项目目录 \`${ctx.cwd}\` 完成并给出清晰的分支/文件/测试结果摘要，便于下游 Bot 接续审查或部署。`,
+      `- 涉及代码改动时，优先在${ctx.cwdSource === 'bot' ? '工作目录' : '项目目录'} \`${ctx.cwd}\` 完成并给出清晰的分支/文件/测试结果摘要，便于下游 Bot 接续审查或部署。`,
     )
   }
 

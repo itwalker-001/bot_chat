@@ -62,6 +62,12 @@ export function validateRelay(draft: PiRelayDraft): void {
   if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash) throw new Error('Base URL 仅支持无账号密码的 HTTP(S) 地址')
   if (!APIs.has(draft.api)) throw new Error('不支持的 Pi API 协议')
   if (!Array.isArray(draft.keys) || !draft.keys.length || draft.keys.length > 20) throw new Error('至少添加一把 Key（最多 20 把）')
+  if (draft.removedProviderIds !== undefined && (
+    !Array.isArray(draft.removedProviderIds) ||
+    draft.removedProviderIds.length > 100 ||
+    draft.removedProviderIds.some((id) => typeof id !== 'string' || !id.trim() || id !== id.trim() || id.length > 100) ||
+    new Set(draft.removedProviderIds).size !== draft.removedProviderIds.length
+  )) throw new Error('待删除的 Provider 标识无效或重复')
   const keyIds = new Set<string>(), labels = new Set<string>(), providerIds = new Set<string>()
   for (const key of draft.keys) {
     if (!/^[a-f0-9-]{36}$/.test(key.id) || keyIds.has(key.id)) throw new Error('Key 标识无效或重复')

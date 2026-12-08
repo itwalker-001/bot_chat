@@ -2,6 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { resolveBotWorkingDir } from '../../shared/bot-cwd'
 import { normalizeResolveInput, type ResolveApprovalInput } from '../../shared/interactions'
 import { IPC_CHANNELS } from '../../shared/ipc'
 import { isCliRelayEngine, type CliAdapterRelayDraft, type CliRelayEngine } from '../../shared/cli-relay'
@@ -345,8 +346,14 @@ export function registerIpcHandlers(services: MainServices): void {
     async (_ev, botId: string, patch: Partial<Person>) => {
       const host = hostsRegistry.getActiveHost()
       const updated = await hostStore.updateBot(host, botId, patch)
-      if (patch.toolPolicy !== undefined) {
-        await adapterRegistry.disposeBot(host.id, botId)
+      if (patch.toolPolicy !== undefined || patch.cwd !== undefined) {
+        const snapshot = await hostStore.loadSnapshot(host)
+        const hostIds = new Set<string>([host.id])
+        if (updated.ownerProjectId) {
+          const ownerProject = snapshot.projects.find((p) => p.id === updated.ownerProjectId)
+          if (ownerProject?.hostId) hostIds.add(ownerProject.hostId)
+        }
+        await Promise.all(Array.from(hostIds).map((hid) => adapterRegistry.disposeBot(hid, botId)))
       }
       return updated
     },
@@ -775,12 +782,17 @@ export function registerIpcHandlers(services: MainServices): void {
       const localHost = hostsRegistry.getLocalHost()
       const snapshot = await hostStore.loadSnapshot(localHost)
       const tab = snapshot.directTabs.find((t) => t.id === input.tabId)
+      const bot = snapshot.people[input.botId]
       const project = snapshot.projects.find((p) => p.id === (tab?.projectId ?? snapshot.activeProjectId))
       const execHost = (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         await sshPool.connect(execHost.id)
       }
-      const effectiveCwd = project?.rootPath?.trim() || '~'
+      const { cwd: effectiveCwd } = resolveBotWorkingDir({
+        tabCwd: tab?.cwd || input.cwd,
+        botCwd: bot?.cwd,
+        projectRootPath: project?.rootPath,
+      })
       return ptyManager.attach({
         host: execHost,
         tabId: input.tabId,
