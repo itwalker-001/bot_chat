@@ -5996,6 +5996,9 @@ body.is-dragging-project * {
 .password-eye { position: absolute; right: 7px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); display: grid; place-items: center; }
 .password-eye:hover { background: var(--bg-hover); color: var(--text-primary); }
 .key-auth-fields { display: flex; flex-direction: column; gap: 8px; }
+.key-path-row { display: flex; align-items: stretch; gap: 8px; }
+.key-path-row .field-input { flex: 1; min-width: 0; }
+.key-path-browse { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
 .connect-advanced { margin-top: 14px; }
 .advanced-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 4px 2px; border: 0; background: transparent; color: var(--text-secondary); font-size: 12px; font-weight: 560; }
 .advanced-toggle:hover { color: var(--accent-text); }

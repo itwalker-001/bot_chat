@@ -50,6 +50,7 @@ const desktopApi: DesktopApi = {
     browseDir: (hostId, dirPath) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_BROWSE_DIR, hostId, dirPath),
     createDir: (hostId, parentDir, name) =>
       ipcRenderer.invoke(IPC_CHANNELS.HOSTS_CREATE_DIR, hostId, parentDir, name),
+    pickKeyFile: (currentPath) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_PICK_KEY_FILE, currentPath),
   },
   piRelay: {
     get: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_GET, hostId),

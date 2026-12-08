@@ -20,6 +20,20 @@ import { HTML_PREVIEW_SCHEME } from '../shared/html-preview'
 protocol.registerSchemesAsPrivileged([{ scheme: HTML_PREVIEW_SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 
+// On Linux desktop sessions launched from non-login shells/SSH, missing DBUS_SESSION_BUS_ADDRESS
+// causes xdg-desktop-portal file dialogs to hang ~25s before falling back.
+if (process.platform === 'linux' && typeof process.getuid === 'function') {
+  const uid = process.getuid()
+  const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`
+  const busPath = `${runtimeDir}/bus`
+  if (!process.env.XDG_RUNTIME_DIR && fs.existsSync(runtimeDir)) {
+    process.env.XDG_RUNTIME_DIR = runtimeDir
+  }
+  if (!process.env.DBUS_SESSION_BUS_ADDRESS && fs.existsSync(busPath)) {
+    process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${busPath}`
+  }
+}
+
 let mainWindow: BrowserWindow | null = null
 
 const electronSecretCipher: SecretCipher = {

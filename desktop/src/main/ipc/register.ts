@@ -1,3 +1,5 @@
+import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { normalizeResolveInput, type ResolveApprovalInput } from '../../shared/interactions'
@@ -17,6 +19,7 @@ import type {
 } from '../../shared/ipc'
 import type { BotPaneState, DirectTab, EngineId, GroupDraft, HostConfig, Person, ProxyConfig } from '../../shared/types'
 import { applyProxyConfig } from '../runtime/proxy'
+import { expandTilde } from '../runtime/path-resolver'
 import type { AdapterRegistry } from '../adapters/registry'
 import type { ChatOrchestrator } from '../router/chat-orchestrator'
 import type { GitWorktreeService } from '../runtime/git-worktree'
@@ -265,6 +268,32 @@ export function registerIpcHandlers(services: MainServices): void {
     await adapterRegistry.disposeHost(hostId)
     sshPool.disconnect(hostId)
     return { status: 'disconnected' as const }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.HOSTS_PICK_KEY_FILE, async (_ev, currentPath?: string) => {
+    const win = getMainWindow()
+    const sshDir = path.join(os.homedir(), '.ssh')
+    let defaultPath = fs.existsSync(sshDir) ? sshDir : os.homedir()
+    const trimmed = currentPath?.trim()
+    if (trimmed) {
+      const resolved = expandTilde(trimmed)
+      if (fs.existsSync(resolved)) {
+        defaultPath = resolved
+      } else {
+        const parent = path.dirname(resolved)
+        if (fs.existsSync(parent)) {
+          defaultPath = parent
+        }
+      }
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 SSH 私钥文件',
+      defaultPath,
+      properties: ['openFile', 'showHiddenFiles'],
+    }
+    const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (res.canceled || res.filePaths.length === 0) return null
+    return res.filePaths[0]
   })
 
   ipcMain.handle(IPC_CHANNELS.HOSTS_BROWSE_DIR, async (_ev, hostId: string, dirPath?: string) => {

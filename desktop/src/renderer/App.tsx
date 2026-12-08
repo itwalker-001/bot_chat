@@ -260,6 +260,7 @@ export default function App() {
   const [connPassword, setConnPassword] = useState('')
   const [showConnPassword, setShowConnPassword] = useState(false)
   const [connKeyPath, setConnKeyPath] = useState('~/.ssh/id_ed25519')
+  const [pickingKeyFile, setPickingKeyFile] = useState(false)
   const [connPassphrase, setConnPassphrase] = useState('')
   const [showConnPassphrase, setShowConnPassphrase] = useState(false)
   const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
@@ -4262,16 +4263,35 @@ export default function App() {
                     </div>
                   ) : (
                     <div className="key-auth-fields">
-                      <input
-                        aria-label="私钥路径"
-                        className="field-input mono-input"
-                        placeholder="~/.ssh/id_ed25519"
-                        value={connKeyPath}
-                        onChange={(e) => setConnKeyPath(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void submitConnection()
-                        }}
-                      />
+                      <div className="key-path-row">
+                        <input
+                          aria-label="私钥路径"
+                          className="field-input mono-input"
+                          placeholder="~/.ssh/id_ed25519"
+                          value={connKeyPath}
+                          onChange={(e) => setConnKeyPath(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void submitConnection()
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="button-secondary key-path-browse"
+                          disabled={pickingKeyFile}
+                          onClick={() => {
+                            if (pickingKeyFile) return
+                            setPickingKeyFile(true)
+                            void window.desktopApi.hosts
+                              .pickKeyFile(connKeyPath)
+                              .then((picked) => {
+                                if (picked) setConnKeyPath(picked)
+                              })
+                              .finally(() => setPickingKeyFile(false))
+                          }}
+                        >
+                          <FolderOpen size={14} /> {pickingKeyFile ? '打开中…' : '选择文件'}
+                        </button>
+                      </div>
                       <div className="password-wrap">
                         <input
                           aria-label="私钥口令（可选）"

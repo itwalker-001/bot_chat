@@ -278,6 +278,7 @@ export const IPC_CHANNELS = {
   HOSTS_STATUS_CHANGED: 'hosts:statusChanged',
   HOSTS_BROWSE_DIR: 'hosts:browseDir',
   HOSTS_CREATE_DIR: 'hosts:createDir',
+  HOSTS_PICK_KEY_FILE: 'hosts:pickKeyFile',
   PI_RELAY_GET: 'piRelay:get',
   PI_RELAY_APPLY: 'piRelay:apply',
   PI_RELAY_LOOKUP_MODEL: 'piRelay:lookupModel',
@@ -380,6 +381,7 @@ export interface DesktopApi {
     onStatusChange(cb: (ev: HostStatusChangedEvent) => void): () => void
     browseDir(hostId: string, dirPath?: string): Promise<RemoteDirListResult>
     createDir(hostId: string, parentDir: string, name: string): Promise<RemoteCreateDirResult>
+    pickKeyFile(currentPath?: string): Promise<string | null>
   }
   piRelay: {
     get(hostId: string): Promise<PiRelayConfig | null>
