@@ -53,23 +53,8 @@ test('group-to-direct handoff prompt includes prior items, artifacts, trigger, a
   assert.match(prompt, /\[用户当前消息\]\n再把间距调小一点$/)
 })
 
-test('matchGroupRouteCards matches both exact sourceMessageId replies and legacy replies without sourceMessageId', () => {
+test('matchGroupRouteCards matches replies by sourceMessageId and keeps the latest retry', () => {
   const visible = [
-    {
-      id: 'u-legacy',
-      conversationId: 'g1',
-      sender: 'me',
-      text: '@开发 旧消息',
-      time: '15:00',
-      routes: [{ botId: 'bot-dev', name: '开发', engine: 'agy', model: 'm1' }],
-    },
-    {
-      id: 'a-legacy',
-      conversationId: 'g1',
-      sender: 'bot-dev',
-      text: '旧回复（无 sourceMessageId）',
-      time: '15:01',
-    },
     {
       id: 'u-new',
       conversationId: 'g1',
@@ -97,7 +82,6 @@ test('matchGroupRouteCards matches both exact sourceMessageId replies and legacy
   ]
 
   const { byReplyId, unmatchedBySourceId } = matchGroupRouteCards(visible)
-  assert.equal(byReplyId.get('a-legacy')?.source.id, 'u-legacy')
   assert.equal(byReplyId.get('a-new-fail'), undefined)
   assert.equal(byReplyId.get('a-new-retry')?.source.id, 'u-new')
   assert.equal(unmatchedBySourceId.size, 0)

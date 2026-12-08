@@ -30,24 +30,6 @@ export function matchGroupRouteCards(visible: Message[]): GroupRouteMatchResult 
         }
       }
 
-      // 2. Legacy fallback for historical replies saved before source_message_id existed
-      if (!matchedReply) {
-        for (let j = i + 1; j < visible.length; j++) {
-          const candidate = visible[j]
-          if (candidate.sender === 'me' && candidate.routes?.some((r) => r.botId === route.botId)) {
-            break
-          }
-          if (
-            candidate.sender === route.botId &&
-            !candidate.sourceMessageId &&
-            !byReplyId.has(candidate.id)
-          ) {
-            matchedReply = candidate
-            break
-          }
-        }
-      }
-
       if (matchedReply) {
         byReplyId.set(matchedReply.id, { source, route })
       } else {
