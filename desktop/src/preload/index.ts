@@ -117,8 +117,8 @@ const desktopApi: DesktopApi = {
     removeWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_REMOVE_WORKTREE, input),
   },
   chat: {
-    checkHealth: (engine) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine),
-    listModels: (engine) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_LIST_MODELS, engine),
+    checkHealth: (engine, hostId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine, hostId),
+    listModels: (engine, hostId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_LIST_MODELS, engine, hostId),
     getQuota: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_GET_QUOTA, input),
     abort: (sessionKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ABORT, sessionKey),
     onAgentEvent: (cb) => {

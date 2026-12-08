@@ -57,6 +57,7 @@ interface WorkspaceState {
   activeBotId: string
   modelsByEngine: Record<string, ModelOption[]>
   availableEngines: EngineId[]
+  adapterRevision: number
   gitBranchByKey: Record<string, GitBranchInfo>
   quotaByKey: Record<string, EngineQuotaSnapshot>
   statusRefreshTick: number
@@ -64,8 +65,9 @@ interface WorkspaceState {
   activeStreams: Record<string, { messageId: string; conversationId: string; tabId?: string; botId: string }>
 
   init(): Promise<void>
+  refreshAdapters(): Promise<void>
   refreshAvailableEngines(): Promise<EngineId[]>
-  refreshModels(engine?: string): Promise<void>
+  refreshModels(engine?: EngineId): Promise<void>
   refreshGitBranch(cwd: string): Promise<void>
   refreshQuota(engine: EngineId, model?: string, force?: boolean): Promise<void>
   applySnapshot(snapshot: HostDbSnapshot): void
@@ -124,6 +126,15 @@ let ipcCleanups: Array<() => void> = []
 const earlyAgentEvents = new Map<string, ScopedAgentEvent[]>()
 let handleAgentEvent: (event: ScopedAgentEvent) => void = () => {}
 
+function adapterScope(state: WorkspaceState) {
+  const hostId = state.projects.find((p) => p.id === state.activeProjectId)?.hostId ?? 'local'
+  return { hostId, key: JSON.stringify([state.activeProjectId, hostId, state.adapterRevision]) }
+}
+
+function clearAdapterDiscovery(state: WorkspaceState) {
+  return { availableEngines: [] as EngineId[], modelsByEngine: {}, adapterRevision: state.adapterRevision + 1 }
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   ready: false,
   dataDir: '',
@@ -145,18 +156,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeBotId: '',
   modelsByEngine: {},
   availableEngines: [],
+  adapterRevision: 0,
   gitBranchByKey: {},
   quotaByKey: {},
   statusRefreshTick: 0,
   activeStreams: {},
   sendQueue: [],
 
+  async refreshAdapters() {
+    set((s) => clearAdapterDiscovery(s))
+    const scope = adapterScope(get())
+    const available = await get().refreshAvailableEngines()
+    if (adapterScope(get()).key !== scope.key) return
+    await Promise.all(available.map((engine) => get().refreshModels(engine)))
+  },
+
   async refreshAvailableEngines() {
+    const scope = adapterScope(get())
     const candidates: EngineId[] = ENABLED_ENGINES
     const checks = await Promise.all(
       candidates.map(async (eng) => {
         try {
-          const res = await window.desktopApi.chat.checkHealth(eng)
+          const res = await window.desktopApi.chat.checkHealth(eng, scope.hostId)
           return res.available ? eng : null
         } catch {
           return null
@@ -164,12 +185,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }),
     )
     const available = checks.filter((e): e is EngineId => e !== null)
+    if (adapterScope(get()).key !== scope.key) return []
     set({ availableEngines: available })
     return available
   },
 
   async refreshModels(engine = 'pi') {
-    const list = await window.desktopApi.chat.listModels(engine)
+    const scope = adapterScope(get())
+    let list: ModelOption[] = []
+    try {
+      list = await window.desktopApi.chat.listModels(engine, scope.hostId)
+    } catch {
+      // Failed discovery must not leave models from a previous host visible.
+    }
+    if (adapterScope(get()).key !== scope.key) return
     set((s) => ({ modelsByEngine: { ...s.modelsByEngine, [engine]: list } }))
   },
 
@@ -217,6 +246,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const firstConvId = firstGroup?.id ?? (firstBotId ? directConvId(activeProjId, firstBotId) : '')
     earlyAgentEvents.clear()
     set({
+      ...clearAdapterDiscovery(get()),
       projects: snapshot.projects,
       activeProjectId: activeProjId,
       people: snapshot.people,
@@ -250,13 +280,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })
     get().applySnapshot(snapshot)
     // Detect actually installed CLI adapters and prefetch models only for available ones
-    void get()
-      .refreshAvailableEngines()
-      .then((available) => {
-        for (const eng of available) {
-          void get().refreshModels(eng)
-        }
-      })
+    void get().refreshAdapters()
 
     // Clean up any prior IPC listeners (prevents duplicate events under React StrictMode)
     for (const off of ipcCleanups) off()
@@ -268,15 +292,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           hosts: s.hosts.map((h) => (h.id === ev.hostId ? { ...h, status: ev.status } : h)),
         }))
         const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
-        if (ev.hostId === (activeProj?.hostId ?? 'local') && ev.status === 'connected') {
+        if (ev.hostId === (activeProj?.hostId ?? 'local')) {
           set((s) => ({ statusRefreshTick: s.statusRefreshTick + 1 }))
-          void get()
-            .refreshAvailableEngines()
-            .then((available) => {
-              for (const eng of available) {
-                void get().refreshModels(eng)
-              }
-            })
+          void get().refreshAdapters()
         }
       }),
     )
@@ -430,7 +448,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ hosts: res.hosts, activeHostId: res.activeHostId })
     get().applySnapshot(res.snapshot)
     get().drainSendQueue()
-    void get().refreshModels('pi')
+    void get().refreshAdapters()
   },
 
   async upsertHost(input) {
@@ -442,6 +460,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const res = await window.desktopApi.hosts.remove(hostId)
     set({ hosts: res.hosts, activeHostId: 'local' })
     get().applySnapshot(res.snapshot)
+    void get().refreshAdapters()
   },
 
   async updateActiveHostProfile(patch) {
@@ -490,16 +509,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const snapshot = await window.desktopApi.workspace.load(hostList.activeHostId)
       set({ dataDir: res.dataDir, hosts: hostList.hosts, activeHostId: hostList.activeHostId })
       get().applySnapshot(snapshot)
+      void get().refreshAdapters()
     }
     return res
   },
 
   async switchProject(projectId) {
     const s = get()
-    const prev = s.projects.find((p) => p.id === s.activeProjectId)
     const target = s.projects.find((p) => p.id === projectId)
     if (!target) return
-    const hostChanged = (prev?.hostId ?? 'local') !== (target.hostId ?? 'local')
     const firstGroup = s.conversations.find(
       (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === projectId,
     )
@@ -542,17 +560,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       selectedConversationId: nextSelected,
       activeBotId: runningBotId || firstBotId || s.activeBotId,
       ...(nextPane && paneKey ? { paneState: { ...s.paneState, [paneKey]: nextPane } } : {}),
-      ...(hostChanged ? { availableEngines: [], modelsByEngine: {} } : {}),
+      ...clearAdapterDiscovery(s),
     })
+    const scope = adapterScope(get())
     await window.desktopApi.workspace.setActiveProject(projectId)
     if (nextPane && paneKey) await window.desktopApi.workspace.updatePaneState(paneKey, nextPane)
-    void get()
-      .refreshAvailableEngines()
-      .then((available) => {
-        for (const eng of available) {
-          void get().refreshModels(eng)
-        }
-      })
+    if (adapterScope(get()).key === scope.key) void get().refreshAdapters()
   },
 
   async createProject(input) {
@@ -587,17 +600,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         memory: { ...s.memory, ...clonedMemory },
         selectedConversationId: group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : ''),
         activeBotId: project.botIds[0] ?? assistantBot?.id ?? s.activeBotId,
-        availableEngines: [],
-        modelsByEngine: {},
+        ...clearAdapterDiscovery(s),
       }
     })
-    void get()
-      .refreshAvailableEngines()
-      .then((available) => {
-        for (const eng of available) {
-          void get().refreshModels(eng)
-        }
-      })
+    void get().refreshAdapters()
   },
 
   async updateProject(projectId, patch) {
@@ -606,20 +612,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const hostChanged = prevHostId !== (updated.hostId ?? 'local')
     set((s) => ({
       projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
-      ...(hostChanged && s.activeProjectId === projectId ? { availableEngines: [], modelsByEngine: {} } : {}),
+      ...(hostChanged && s.activeProjectId === projectId ? clearAdapterDiscovery(s) : {}),
     }))
     if (hostChanged && get().activeProjectId === projectId) {
-      void get()
-        .refreshAvailableEngines()
-        .then((available) => {
-          for (const eng of available) {
-            void get().refreshModels(eng)
-          }
-        })
+      void get().refreshAdapters()
     }
   },
 
   async deleteProject(projectId) {
+    const wasActive = get().activeProjectId === projectId
     await window.desktopApi.workspace.deleteProject(projectId)
     set((s) => {
       const nextProjects = s.projects.filter((p) => p.id !== projectId)
@@ -636,11 +637,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         people: nextPeople,
         projects: nextProjects,
         activeProjectId: nextActive,
+        ...(s.activeProjectId === projectId ? clearAdapterDiscovery(s) : {}),
         conversations: nextConvs,
         directTabs: s.directTabs.filter((t) => (t.projectId ?? DEFAULT_PROJECT_ID) !== projectId),
         selectedConversationId: firstGroup?.id ?? nextConvs[0]?.id ?? '',
       }
     })
+    if (wasActive) void get().refreshAdapters()
   },
 
   async reorderProjects(projectIds) {

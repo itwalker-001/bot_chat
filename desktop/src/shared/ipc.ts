@@ -475,8 +475,8 @@ export interface DesktopApi {
     }): Promise<{ ok: boolean; error?: string }>
   }
   chat: {
-    checkHealth(engine: EngineId): Promise<AdapterHealth>
-    listModels(engine: EngineId): Promise<ModelOption[]>
+    checkHealth(engine: EngineId, hostId?: string): Promise<AdapterHealth>
+    listModels(engine: EngineId, hostId?: string): Promise<ModelOption[]>
     getQuota(input: { engine: EngineId; model?: string; force?: boolean }): Promise<EngineQuotaSnapshot>
     abort(sessionKey: string): Promise<void>
     onAgentEvent(cb: (ev: ScopedAgentEvent) => void): () => void

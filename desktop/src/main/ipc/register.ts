@@ -683,19 +683,19 @@ export function registerIpcHandlers(services: MainServices): void {
   )
 
   // 4. Adapter health, models.json discovery & abort (strictly scoped to active project's bound host)
-  ipcMain.handle(IPC_CHANNELS.CHAT_CHECK_HEALTH, async (_ev, engine: EngineId) => {
+  ipcMain.handle(IPC_CHANNELS.CHAT_CHECK_HEALTH, async (_ev, engine: EngineId, hostId?: string) => {
     const adapter = adapterRegistry.get(engine)
     if (!adapter) {
       return { available: false, reason: `适配器「${engine}」尚未启用` }
     }
-    const execHost = await resolveProjectExecHost()
+    const execHost = hostId !== undefined ? relayHost(hostId) : await resolveProjectExecHost()
     return adapter.checkHealth(execHost)
   })
 
-  ipcMain.handle(IPC_CHANNELS.CHAT_LIST_MODELS, async (_ev, engine: EngineId) => {
+  ipcMain.handle(IPC_CHANNELS.CHAT_LIST_MODELS, async (_ev, engine: EngineId, hostId?: string) => {
     const adapter = adapterRegistry.get(engine)
     if (!adapter) return []
-    const execHost = await resolveProjectExecHost()
+    const execHost = hostId !== undefined ? relayHost(hostId) : await resolveProjectExecHost()
     return adapter.listModels(execHost)
   })
 

@@ -1750,6 +1750,7 @@ export default function App() {
                       <Popover.Portal>
                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
                           <ModelFields
+                            key={`${effectiveProjectId}:${activeProject?.hostId ?? 'local'}`}
                             prefix={`composer-${tab.id}`}
                             engine={tabEngine}
                             model={tabModel}
@@ -2724,7 +2725,8 @@ export default function App() {
                                       </Popover.Trigger>
                                       <Popover.Portal>
                                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
-                                          <ModelFields prefix={`group-${id}`} engine={engine} model={model} thinkingLevel={thinkingLevel}
+                                          <ModelFields key={`${effectiveProjectId}:${activeProject?.hostId ?? 'local'}`}
+                                            prefix={`group-${id}`} engine={engine} model={model} thinkingLevel={thinkingLevel}
                                             availableEngines={availableEngines} dynamicModels={modelsByEngine[engine]}
                                             onEngine={(next) => {
                                               void store.updateBot(id, { engine: next, model: '', thinkingLevel: '' })
@@ -4325,6 +4327,7 @@ export default function App() {
                 <span>运行配置</span>
               </div>
               <ModelFields
+                key={`${effectiveProjectId}:${activeProject?.hostId ?? 'local'}`}
                 prefix="new-bot"
                 engine={newBotEngine}
                 model={newBotModel}
