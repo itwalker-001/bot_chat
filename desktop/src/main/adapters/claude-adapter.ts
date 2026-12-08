@@ -9,6 +9,7 @@ import {
   OFFICIAL_PROFILE_ID,
   resolveEffectiveModelRoute,
 } from '../../shared/cli-relay'
+import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type {
   EngineId,
@@ -328,6 +329,49 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       ).routeKey
     } catch {
       return 'invalid'
+    }
+  }
+
+  override async getQuotaUsage(host: HostConfig, model?: string, force = false): Promise<EngineQuotaSnapshot> {
+    const relaySnapshot = await this.queryCliRelayBalance(this.cliRelayStore, 'claude-code', host, model, force)
+    if (relaySnapshot.available) return relaySnapshot
+    // If a relay profile was explicitly targeted, do not fall back to global ~/.claude/settings.json
+    if (this.resolveCliRelayProfile(this.cliRelayStore, 'claude-code', host.id, model)) {
+      return relaySnapshot
+    }
+    // Fallback: inspect ~/.claude/settings.json env (MICUCODELINE-compatible native relay setup)
+    const settingsRelay = await this.readSettingsRelayCredentials(host)
+    if (!settingsRelay) {
+      return { available: false, buckets: {}, fetchedAt: Date.now() }
+    }
+    return this.relayBalanceClient.queryBalance(settingsRelay, force)
+  }
+
+  private async readSettingsRelayCredentials(
+    host: HostConfig,
+  ): Promise<{ baseUrl: string; secret: string; relayName?: string } | null> {
+    try {
+      let raw = ''
+      if (host.kind === 'remote') {
+        if (!this.sshPool || !this.sshPool.isConnected(host.id)) return null
+        const res = await this.sshPool.execCommand(host.id, 'cat ~/.claude/settings.json 2>/dev/null', 5000)
+        if (res.code !== 0 || !res.stdout.trim()) return null
+        raw = res.stdout
+      } else {
+        const settingsPath = path.join(os.homedir(), '.claude', 'settings.json')
+        if (!fs.existsSync(settingsPath)) return null
+        raw = fs.readFileSync(settingsPath, 'utf-8')
+      }
+      const parsed = JSON.parse(raw) as ClaudeSettingsJson
+      const env = parsed.env ?? {}
+      const baseUrl = (env.ANTHROPIC_BASE_URL ?? '').trim()
+      const secret = (env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY ?? '').trim()
+      if (!baseUrl || !secret) return null
+      const hostname = new URL(baseUrl).hostname.toLowerCase()
+      if (hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')) return null
+      return { baseUrl, secret, relayName: hostname }
+    } catch {
+      return null
     }
   }
 

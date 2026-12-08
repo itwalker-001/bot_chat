@@ -6,7 +6,6 @@ import {
   GENERAL_PROJECT_ID,
   defaultTabId,
   directConvId,
-  directPaneKey,
   type BotPaneState,
   type Conversation,
   type DirectTab,
@@ -25,6 +24,12 @@ import type { ModelOption, ScopedAgentEvent } from '@shared/events'
 import type { EngineQuotaSnapshot, GitBranchInfo } from '@shared/composer-status'
 import { buildApprovalCardFromEvent } from '@shared/interactions'
 import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
+import {
+  loadSelectedConversations,
+  resolveBotIdFromConversation,
+  resolveProjectSelection,
+  saveSelectedConversations,
+} from './project-selection'
 import type {
   CreateBotInput,
   CreateGroupInput,
@@ -54,6 +59,7 @@ interface WorkspaceState {
   directTabs: DirectTab[]
   paneState: Record<string, BotPaneState>
   selectedConversationId: string
+  selectedConversationByProject: Record<string, string>
   activeBotId: string
   modelsByEngine: Record<string, ModelOption[]>
   availableEngines: EngineId[]
@@ -68,8 +74,8 @@ interface WorkspaceState {
   refreshAdapters(): Promise<void>
   refreshAvailableEngines(): Promise<EngineId[]>
   refreshModels(engine?: EngineId): Promise<void>
-  refreshGitBranch(cwd: string): Promise<void>
-  refreshQuota(engine: EngineId, model?: string, force?: boolean): Promise<void>
+  refreshGitBranch(cwd: string, hostId?: string): Promise<void>
+  refreshQuota(engine: EngineId, model?: string, force?: boolean, hostId?: string): Promise<void>
   applySnapshot(snapshot: HostDbSnapshot): void
   switchHost(hostId: string): Promise<void>
   upsertHost(input: UpsertHostInput): Promise<void>
@@ -153,6 +159,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   directTabs: [],
   paneState: {},
   selectedConversationId: '',
+  selectedConversationByProject: {},
   activeBotId: '',
   modelsByEngine: {},
   availableEngines: [],
@@ -202,14 +209,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((s) => ({ modelsByEngine: { ...s.modelsByEngine, [engine]: list } }))
   },
 
-  async refreshGitBranch(cwd) {
+  async refreshGitBranch(cwd, hostId) {
     const trimmed = cwd.trim()
     if (!trimmed) return
     const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
-    const execHostId = activeProj?.hostId ?? 'local'
+    const execHostId = hostId ?? activeProj?.hostId ?? 'local'
     const key = `${execHostId}:${trimmed}`
     try {
-      const info = await window.desktopApi.git.currentBranch(trimmed)
+      const info = await window.desktopApi.git.currentBranch(trimmed, execHostId)
       set((s) => ({
         gitBranchByKey: { ...s.gitBranchByKey, [key]: info },
       }))
@@ -218,13 +225,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  async refreshQuota(engine, model, force = false) {
+  async refreshQuota(engine, model, force = false, hostId) {
     const activeProj = get().projects.find((p) => p.id === get().activeProjectId)
-    const execHostId = activeProj?.hostId ?? 'local'
+    const execHostId = hostId ?? activeProj?.hostId ?? 'local'
     const modelKey = model?.trim() ?? ''
     const key = `${execHostId}:${engine}:${modelKey}`
     try {
-      const snapshot = await window.desktopApi.chat.getQuota({ engine, model: modelKey || undefined, force })
+      const snapshot = await window.desktopApi.chat.getQuota({
+        engine,
+        model: modelKey || undefined,
+        force,
+        hostId: execHostId,
+      })
       set((s) => ({
         quotaByKey: { ...s.quotaByKey, [key]: snapshot },
       }))
@@ -236,14 +248,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   applySnapshot(snapshot) {
     const activeProjId = snapshot.activeProjectId || snapshot.projects[0]?.id || DEFAULT_PROJECT_ID
     const activeProj = snapshot.projects.find((p) => p.id === activeProjId) ?? snapshot.projects[0]
-    const firstGroup = snapshot.conversations.find(
-      (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === activeProjId,
-    )
-    const firstBotId =
-      activeProj?.botIds.find((id) => Boolean(snapshot.people[id])) ??
-      Object.keys(snapshot.people).find((k) => k !== 'me') ??
-      ''
-    const firstConvId = firstGroup?.id ?? (firstBotId ? directConvId(activeProjId, firstBotId) : '')
+    const hostId = get().activeHostId
+    const rememberedByProject = loadSelectedConversations(hostId)
+    let selectedConversationId = ''
+    let activeBotId = ''
+    if (activeProj) {
+      const resolved = resolveProjectSelection({
+        project: activeProj,
+        people: snapshot.people,
+        conversations: snapshot.conversations,
+        messages: snapshot.messages,
+        directTabs: snapshot.directTabs,
+        paneState: snapshot.paneState,
+        rememberedConversationId: rememberedByProject[activeProjId],
+      })
+      selectedConversationId = resolved.selectedConversationId
+      activeBotId = resolved.activeBotId
+    } else {
+      const firstGroup = snapshot.conversations.find(
+        (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === activeProjId,
+      )
+      const firstBotId = Object.keys(snapshot.people).find((k) => k !== 'me') ?? ''
+      selectedConversationId = firstGroup?.id ?? (firstBotId ? directConvId(activeProjId, firstBotId) : '')
+      activeBotId = firstBotId
+    }
+    const nextByProject = selectedConversationId
+      ? { ...rememberedByProject, [activeProjId]: selectedConversationId }
+      : rememberedByProject
+    saveSelectedConversations(hostId, nextByProject)
     earlyAgentEvents.clear()
     set({
       ...clearAdapterDiscovery(get()),
@@ -256,8 +288,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       memory: snapshot.memory,
       directTabs: snapshot.directTabs,
       paneState: snapshot.paneState,
-      selectedConversationId: firstConvId,
-      activeBotId: firstBotId,
+      selectedConversationId,
+      selectedConversationByProject: nextByProject,
+      activeBotId,
     })
   },
 
@@ -516,55 +549,43 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async switchProject(projectId) {
     const s = get()
+    if (projectId === s.activeProjectId) return
     const target = s.projects.find((p) => p.id === projectId)
     if (!target) return
-    const firstGroup = s.conversations.find(
-      (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === projectId,
-    )
-    const firstBotId =
-      target.kind === 'general'
-        ? Object.values(s.people).find((p) => p.id !== 'me' && Boolean(p.isTemplate))?.id ?? ''
-        : target.botIds.find((id) => Boolean(s.people[id])) ?? ''
-    const projectBotIds = target.kind === 'general'
-      ? Object.values(s.people).filter((p) => p.id !== 'me' && Boolean(p.isTemplate)).map((p) => p.id)
-      : [
-          ...s.conversations
-            .filter((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === projectId)
-            .map((c) => `ga-${c.id}`)
-            .filter((id) => Boolean(s.people[id])),
-          ...target.botIds.filter((id) => Boolean(s.people[id])),
-        ]
-    const runningBotId = projectBotIds.find((id) => {
-      const conversationId = directConvId(projectId, id)
-      return Object.values(s.activeStreams).some((stream) => stream.conversationId === conversationId) ||
-        s.messages.some((message) => message.conversationId === conversationId && message.streaming)
+    const nextByProject = { ...s.selectedConversationByProject }
+    if (s.activeProjectId && s.selectedConversationId) {
+      nextByProject[s.activeProjectId] = s.selectedConversationId
+    }
+    const resolved = resolveProjectSelection({
+      project: target,
+      people: s.people,
+      conversations: s.conversations,
+      messages: s.messages,
+      directTabs: s.directTabs,
+      paneState: s.paneState,
+      activeStreams: s.activeStreams,
+      rememberedConversationId: nextByProject[projectId],
+      fallbackActiveBotId: s.activeBotId,
     })
-    const runningTabId = runningBotId && (
-      Object.values(s.activeStreams).find((stream) =>
-        stream.conversationId === directConvId(projectId, runningBotId) && stream.tabId)?.tabId ??
-      s.messages.find((message) =>
-        message.conversationId === directConvId(projectId, runningBotId) && message.streaming && message.tabId)?.tabId
-    )
-    const paneKey = runningBotId ? directPaneKey(projectId, runningBotId) : undefined
-    const pane = paneKey ? s.paneState[paneKey] : undefined
-    const runningTabExists = runningTabId && s.directTabs.some((tab) =>
-      tab.id === runningTabId && tab.botId === runningBotId && (tab.projectId ?? DEFAULT_PROJECT_ID) === projectId)
-    const nextPane = paneKey && runningTabExists && runningTabId !== pane?.activeTabId && runningTabId !== pane?.splitTabId
-      ? { activeTabId: runningTabId, splitTabId: pane?.splitTabId ?? null }
-      : undefined
-    const nextSelected = runningBotId
-      ? directConvId(projectId, runningBotId)
-      : firstGroup?.id ?? (firstBotId ? directConvId(projectId, firstBotId) : '')
+    if (resolved.selectedConversationId) {
+      nextByProject[projectId] = resolved.selectedConversationId
+    }
+    saveSelectedConversations(s.activeHostId, nextByProject)
     set({
       activeProjectId: projectId,
-      selectedConversationId: nextSelected,
-      activeBotId: runningBotId || firstBotId || s.activeBotId,
-      ...(nextPane && paneKey ? { paneState: { ...s.paneState, [paneKey]: nextPane } } : {}),
+      selectedConversationId: resolved.selectedConversationId,
+      selectedConversationByProject: nextByProject,
+      activeBotId: resolved.activeBotId,
+      ...(resolved.paneUpdate
+        ? { paneState: { ...s.paneState, [resolved.paneUpdate.paneKey]: resolved.paneUpdate.pane } }
+        : {}),
       ...clearAdapterDiscovery(s),
     })
     const scope = adapterScope(get())
     await window.desktopApi.workspace.setActiveProject(projectId)
-    if (nextPane && paneKey) await window.desktopApi.workspace.updatePaneState(paneKey, nextPane)
+    if (resolved.paneUpdate) {
+      await window.desktopApi.workspace.updatePaneState(resolved.paneUpdate.paneKey, resolved.paneUpdate.pane)
+    }
     if (adapterScope(get()).key === scope.key) void get().refreshAdapters()
   },
 
@@ -590,6 +611,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       for (const c of clonedConvs) {
         addedConvs.push(c)
       }
+      const nextSelected = group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : '')
+      const nextByProject = { ...s.selectedConversationByProject }
+      if (s.activeProjectId && s.selectedConversationId) {
+        nextByProject[s.activeProjectId] = s.selectedConversationId
+      }
+      if (nextSelected) {
+        nextByProject[project.id] = nextSelected
+      }
+      saveSelectedConversations(s.activeHostId, nextByProject)
       return {
         people: nextPeople,
         projects: [...s.projects, project],
@@ -598,7 +628,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         directTabs: [...s.directTabs, ...clonedTabs],
         soul: { ...s.soul, ...clonedSoul },
         memory: { ...s.memory, ...clonedMemory },
-        selectedConversationId: group?.id ?? (project.botIds[0] ? directConvId(project.id, project.botIds[0]) : ''),
+        selectedConversationId: nextSelected,
+        selectedConversationByProject: nextByProject,
         activeBotId: project.botIds[0] ?? assistantBot?.id ?? s.activeBotId,
         ...clearAdapterDiscovery(s),
       }
@@ -632,15 +663,46 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           delete nextPeople[bid]
         }
       }
-      const firstGroup = nextConvs.find((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === nextActive)
+      const nextDirectTabs = s.directTabs.filter((t) => (t.projectId ?? DEFAULT_PROJECT_ID) !== projectId)
+      const nextByProject = { ...s.selectedConversationByProject }
+      delete nextByProject[projectId]
+      let nextSelected = s.selectedConversationId
+      let nextActiveBotId = s.activeBotId
+      if (s.activeProjectId === projectId) {
+        const nextProject = nextProjects.find((p) => p.id === nextActive)
+        if (nextProject) {
+          const resolved = resolveProjectSelection({
+            project: nextProject,
+            people: nextPeople,
+            conversations: nextConvs,
+            messages: s.messages,
+            directTabs: nextDirectTabs,
+            paneState: s.paneState,
+            activeStreams: s.activeStreams,
+            rememberedConversationId: nextByProject[nextActive],
+            fallbackActiveBotId: s.activeBotId,
+          })
+          nextSelected = resolved.selectedConversationId
+          nextActiveBotId = resolved.activeBotId
+        } else {
+          const firstGroup = nextConvs.find((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === nextActive)
+          nextSelected = firstGroup?.id ?? nextConvs[0]?.id ?? ''
+        }
+        if (nextSelected) {
+          nextByProject[nextActive] = nextSelected
+        }
+      }
+      saveSelectedConversations(s.activeHostId, nextByProject)
       return {
         people: nextPeople,
         projects: nextProjects,
         activeProjectId: nextActive,
         ...(s.activeProjectId === projectId ? clearAdapterDiscovery(s) : {}),
         conversations: nextConvs,
-        directTabs: s.directTabs.filter((t) => (t.projectId ?? DEFAULT_PROJECT_ID) !== projectId),
-        selectedConversationId: firstGroup?.id ?? nextConvs[0]?.id ?? '',
+        directTabs: nextDirectTabs,
+        selectedConversationId: nextSelected,
+        selectedConversationByProject: nextByProject,
+        activeBotId: nextActiveBotId,
       }
     })
     if (wasActive) void get().refreshAdapters()
@@ -711,17 +773,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   selectConversation(id) {
     const s = get()
-    const conv = s.conversations.find((c) => c.id === id)
-    const botId =
-      conv?.kind === 'direct'
-        ? (conv.members[1] ?? id)
-        : id.includes('::')
-          ? id.split('::')[1]
-          : s.people[id]
-            ? id
-            : s.activeBotId
+    const botId = resolveBotIdFromConversation(id, s.conversations, s.people, s.activeBotId)
+    const nextByProject = s.activeProjectId
+      ? { ...s.selectedConversationByProject, [s.activeProjectId]: id }
+      : s.selectedConversationByProject
+    saveSelectedConversations(s.activeHostId, nextByProject)
     set((st) => ({
       selectedConversationId: id,
+      selectedConversationByProject: nextByProject,
       activeBotId: botId,
       conversations: st.conversations.map((c) => (c.id === id ? { ...c, unread: 0 } : c)),
     }))
@@ -731,24 +790,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async createBot(input) {
     const { bot, conversation, defaultTab } = await window.desktopApi.workspace.createBot(input)
     const projId = input.projectId ?? get().activeProjectId
-    set((s) => ({
-      people: { ...s.people, [bot.id]: bot },
-      projects: s.projects.map((p) => {
-        if (p.id === projId && p.kind === 'project') {
-          return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
-        }
-        if (p.id === GENERAL_PROJECT_ID && bot.isTemplate) {
-          return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
-        }
-        return p
-      }),
-      conversations: [conversation, ...s.conversations],
-      directTabs: [...s.directTabs, defaultTab],
-      soul: { ...s.soul, [bot.id]: `# ${bot.name}\n\n${bot.role}` },
-      memory: { ...s.memory, [bot.id]: '' },
-      selectedConversationId: conversation.id,
-      activeBotId: bot.id,
-    }))
+    set((s) => {
+      const nextByProject = { ...s.selectedConversationByProject, [projId]: conversation.id }
+      saveSelectedConversations(s.activeHostId, nextByProject)
+      return {
+        people: { ...s.people, [bot.id]: bot },
+        projects: s.projects.map((p) => {
+          if (p.id === projId && p.kind === 'project') {
+            return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
+          }
+          if (p.id === GENERAL_PROJECT_ID && bot.isTemplate) {
+            return { ...p, botIds: p.botIds.includes(bot.id) ? p.botIds : [...p.botIds, bot.id] }
+          }
+          return p
+        }),
+        conversations: [conversation, ...s.conversations],
+        directTabs: [...s.directTabs, defaultTab],
+        soul: { ...s.soul, [bot.id]: `# ${bot.name}\n\n${bot.role}` },
+        memory: { ...s.memory, [bot.id]: '' },
+        selectedConversationId: conversation.id,
+        selectedConversationByProject: nextByProject,
+        activeBotId: bot.id,
+      }
+    })
   },
 
   async updateBot(botId, patch) {
@@ -780,25 +844,64 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         })
       const nextPanes = { ...s.paneState }
       delete nextPanes[botId]
+      const isDeletedBotConv = (convId: string) => convId === botId || convId.endsWith(`::${botId}`)
+      const nextByProject = Object.fromEntries(
+        Object.entries(s.selectedConversationByProject).filter(([, convId]) => !isDeletedBotConv(convId)),
+      )
+      const nextDirectTabs = s.directTabs.filter((t) => t.botId !== botId)
+      let nextSelected = s.selectedConversationId
+      let nextActiveBotId = s.activeBotId === botId ? (Object.keys(nextPeople).find((k) => k !== 'me') ?? '') : s.activeBotId
+      if (isDeletedBotConv(s.selectedConversationId)) {
+        const activeProj = s.projects.find((p) => p.id === s.activeProjectId)
+        if (activeProj) {
+          const resolved = resolveProjectSelection({
+            project: activeProj,
+            people: nextPeople,
+            conversations: nextConvs,
+            messages: s.messages,
+            directTabs: nextDirectTabs,
+            paneState: nextPanes,
+            activeStreams: s.activeStreams,
+            fallbackActiveBotId: nextActiveBotId,
+          })
+          nextSelected = resolved.selectedConversationId
+          nextActiveBotId = resolved.activeBotId
+        } else {
+          nextSelected = nextConvs[0]?.id ?? ''
+        }
+        if (nextSelected && s.activeProjectId) {
+          nextByProject[s.activeProjectId] = nextSelected
+        }
+      }
+      saveSelectedConversations(s.activeHostId, nextByProject)
       return {
         people: nextPeople,
         conversations: nextConvs,
-        messages: s.messages.filter((m) => m.sender !== botId && m.conversationId !== botId),
-        directTabs: s.directTabs.filter((t) => t.botId !== botId),
+        messages: s.messages.filter((m) => m.sender !== botId && !isDeletedBotConv(m.conversationId)),
+        directTabs: nextDirectTabs,
         paneState: nextPanes,
-        activeBotId: Object.keys(nextPeople).find((k) => k !== 'me') ?? '',
-        selectedConversationId: s.selectedConversationId === botId ? (nextConvs[0]?.id ?? '') : s.selectedConversationId,
+        activeBotId: nextActiveBotId,
+        selectedConversationId: nextSelected,
+        selectedConversationByProject: nextByProject,
       }
     })
   },
 
   async createGroup(input) {
     const { group, assistantBot } = await window.desktopApi.workspace.createGroup(input)
-    set((s) => ({
-      people: { ...s.people, [assistantBot.id]: assistantBot },
-      conversations: [group, ...s.conversations],
-      selectedConversationId: group.id,
-    }))
+    set((s) => {
+      const projId = group.projectId ?? s.activeProjectId
+      const nextByProject = projId
+        ? { ...s.selectedConversationByProject, [projId]: group.id }
+        : s.selectedConversationByProject
+      saveSelectedConversations(s.activeHostId, nextByProject)
+      return {
+        people: { ...s.people, [assistantBot.id]: assistantBot },
+        conversations: [group, ...s.conversations],
+        selectedConversationId: group.id,
+        selectedConversationByProject: nextByProject,
+      }
+    })
   },
 
   async updateGroup(groupId, patch) {
@@ -815,11 +918,43 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const nextConvs = s.conversations.filter((c) => c.id !== groupId)
       const nextPeople = { ...s.people }
       delete nextPeople[gaId]
+      const isDeletedGroupConv = (convId: string) =>
+        convId === groupId || convId === gaId || convId.endsWith(`::${gaId}`)
+      const nextByProject = Object.fromEntries(
+        Object.entries(s.selectedConversationByProject).filter(([, convId]) => !isDeletedGroupConv(convId)),
+      )
+      let nextSelected = s.selectedConversationId
+      let nextActiveBotId = s.activeBotId
+      if (isDeletedGroupConv(s.selectedConversationId)) {
+        const activeProj = s.projects.find((p) => p.id === s.activeProjectId)
+        if (activeProj) {
+          const resolved = resolveProjectSelection({
+            project: activeProj,
+            people: nextPeople,
+            conversations: nextConvs,
+            messages: s.messages,
+            directTabs: s.directTabs,
+            paneState: s.paneState,
+            activeStreams: s.activeStreams,
+            fallbackActiveBotId: s.activeBotId,
+          })
+          nextSelected = resolved.selectedConversationId
+          nextActiveBotId = resolved.activeBotId
+        } else {
+          nextSelected = nextConvs[0]?.id ?? ''
+        }
+        if (nextSelected && s.activeProjectId) {
+          nextByProject[s.activeProjectId] = nextSelected
+        }
+      }
+      saveSelectedConversations(s.activeHostId, nextByProject)
       return {
         people: nextPeople,
         conversations: nextConvs,
         messages: s.messages.filter((m) => m.conversationId !== groupId),
-        selectedConversationId: s.selectedConversationId === groupId ? (nextConvs[0]?.id ?? '') : s.selectedConversationId,
+        selectedConversationId: nextSelected,
+        selectedConversationByProject: nextByProject,
+        activeBotId: nextActiveBotId,
       }
     })
   },

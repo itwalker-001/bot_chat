@@ -95,7 +95,12 @@ export class GitWorktreeService {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
         return { code: 1, stdout: '', stderr: '远程主机未连接' }
       }
-      const cmd = `cd ${shellQuote(cwd)} && git ${args.map(shellQuote).join(' ')}`
+      const remoteDir = cwd === '~'
+        ? '"$HOME"'
+        : cwd.startsWith('~/')
+          ? `"$HOME"/${shellQuote(cwd.slice(2))}`
+          : shellQuote(cwd)
+      const cmd = `cd ${remoteDir} && git ${args.map(shellQuote).join(' ')}`
       return this.sshPool.execCommand(host.id, cmd, 15_000)
     }
     const resolved = expandTilde(cwd)

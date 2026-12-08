@@ -9,6 +9,7 @@ import {
   OFFICIAL_PROFILE_ID,
   resolveEffectiveModelRoute,
 } from '../../shared/cli-relay'
+import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
@@ -180,6 +181,10 @@ export class GeminiAdapter extends BaseAgentAdapter {
     } catch {
       return 'invalid'
     }
+  }
+
+  override async getQuotaUsage(host: HostConfig, model?: string, force = false): Promise<EngineQuotaSnapshot> {
+    return this.queryCliRelayBalance(this.cliRelayStore, 'gemini', host, model, force)
   }
 
   getCapabilities(): AdapterCapabilities {

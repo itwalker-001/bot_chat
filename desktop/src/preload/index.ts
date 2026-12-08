@@ -112,7 +112,7 @@ const desktopApi: DesktopApi = {
   },
   git: {
     inspect: (cwd) => ipcRenderer.invoke(IPC_CHANNELS.GIT_INSPECT, cwd),
-    currentBranch: (cwd) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CURRENT_BRANCH, cwd),
+    currentBranch: (cwd, hostId) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CURRENT_BRANCH, cwd, hostId),
     createWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CREATE_WORKTREE, input),
     removeWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_REMOVE_WORKTREE, input),
   },

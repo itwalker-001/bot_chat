@@ -11,9 +11,42 @@ export interface QuotaBucketInfo {
   disabled?: boolean
 }
 
+export interface RelayBalanceInfo {
+  balanceUsd: number
+  usedUsd: number
+  totalUsd: number
+  isUnlimited: boolean
+  groupName?: string
+  relayName?: string
+  source: 'user-self' | 'billing'
+}
+
+export type StatuslineSegment =
+  | {
+      kind: 'quota'
+      id: string
+      label: string
+      remainingPct?: number
+      remainingAmount?: number
+      resetTime?: string
+      includeDate?: boolean
+      tone?: QuotaTone
+      tooltip?: string
+    }
+  | {
+      kind: 'metric'
+      id: string
+      label: string
+      value: string
+      tone?: QuotaTone | 'neutral'
+      tooltip?: string
+    }
+
 export interface EngineQuotaSnapshot {
   available: boolean
   buckets: Record<string, QuotaBucketInfo>
+  segments?: StatuslineSegment[]
+  relayBalance?: RelayBalanceInfo
   fetchedAt: number
   error?: string
 }
@@ -197,4 +230,96 @@ export function getQuotaTone(remainingPct: number): QuotaTone {
   if (remainingPct >= 50) return 'ok'
   if (remainingPct >= 20) return 'warn'
   return 'danger'
+}
+
+export function formatUsdAmount(amount: number): string {
+  if (!Number.isFinite(amount)) return '$0.00'
+  return `$${amount.toFixed(2)}`
+}
+
+export function buildQuotaBucketsSegments(
+  buckets: Record<string, QuotaBucketInfo> | undefined,
+  modelName?: string,
+): StatuslineSegment[] {
+  const { bucket5h, bucketWeekly } = pickQuotaBuckets(buckets, modelName)
+  const out: StatuslineSegment[] = []
+  const pushBucket = (id: string, label: string, bucket: QuotaBucketInfo | undefined, includeDate: boolean) => {
+    if (!bucket) return
+    const pct = getQuotaRemainingPct(bucket)
+    const tone = pct !== null ? getQuotaTone(pct) : 'ok'
+    const tooltipParts = [
+      bucket.name || (label === '5h' ? '5 小时额度' : '周额度'),
+      pct !== null ? `剩余 ${formatQuotaPct(pct)}` : bucket.remainingAmount !== undefined ? `剩余 ${bucket.remainingAmount}` : '',
+      bucket.description || '',
+    ].filter(Boolean)
+    out.push({
+      kind: 'quota',
+      id,
+      label,
+      ...(pct !== null ? { remainingPct: pct } : {}),
+      ...(bucket.remainingAmount !== undefined ? { remainingAmount: bucket.remainingAmount } : {}),
+      ...(bucket.resetTime ? { resetTime: bucket.resetTime } : {}),
+      includeDate,
+      tone,
+      tooltip: tooltipParts.join(' · '),
+    })
+  }
+  pushBucket('quota-5h', '5h', bucket5h, false)
+  pushBucket('quota-weekly', '7d', bucketWeekly, true)
+  return out
+}
+
+export function buildRelayBalanceSegments(info: RelayBalanceInfo): StatuslineSegment[] {
+  const header = [info.relayName, info.groupName ? `分组 ${info.groupName}` : ''].filter(Boolean).join(' · ')
+  const totalText = info.isUnlimited ? '无限额度' : `总额 ${formatUsdAmount(info.totalUsd)}`
+  const usedValue = formatUsdAmount(info.usedUsd)
+  const balanceValue = info.isUnlimited ? '∞' : formatUsdAmount(info.balanceUsd)
+
+  let balanceTone: QuotaTone | 'neutral' = 'ok'
+  if (!info.isUnlimited) {
+    if (info.balanceUsd <= 0) {
+      balanceTone = 'danger'
+    } else if (info.totalUsd > 0) {
+      balanceTone = getQuotaTone((info.balanceUsd / info.totalUsd) * 100)
+    } else if (info.balanceUsd < 1) {
+      balanceTone = 'danger'
+    } else if (info.balanceUsd < 5) {
+      balanceTone = 'warn'
+    }
+  }
+
+  const sharedTooltip = [header, `已用 ${usedValue}`, `余额 ${balanceValue}`, totalText].filter(Boolean).join(' · ')
+
+  return [
+    {
+      kind: 'metric',
+      id: 'relay-used',
+      label: '已用',
+      value: usedValue,
+      tone: 'neutral',
+      tooltip: sharedTooltip,
+    },
+    {
+      kind: 'metric',
+      id: 'relay-balance',
+      label: '余额',
+      value: balanceValue,
+      tone: balanceTone,
+      tooltip: sharedTooltip,
+    },
+  ]
+}
+
+export function resolveStatuslineSegments(
+  snapshot: EngineQuotaSnapshot | undefined,
+  modelName?: string,
+): StatuslineSegment[] {
+  if (!snapshot?.available) return []
+  if (snapshot.segments && snapshot.segments.length > 0) {
+    return snapshot.segments
+  }
+  if (snapshot.relayBalance) {
+    return buildRelayBalanceSegments(snapshot.relayBalance)
+  }
+  return buildQuotaBucketsSegments(snapshot.buckets, modelName)
 }

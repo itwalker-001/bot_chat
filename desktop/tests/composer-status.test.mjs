@@ -33,9 +33,18 @@ const {
   formatQuotaResetTime,
   formatQuotaPct,
   getQuotaTone,
+  resolveStatuslineSegments,
 } = loadTs('../src/shared/composer-status.ts')
 const { GitWorktreeService } = loadTs('../src/main/runtime/git-worktree.ts')
+const {
+  RelayBalanceClient,
+  normalizeRelayRootUrl,
+} = loadTs('../src/main/runtime/relay-balance.ts')
 const { AgyAdapter } = loadTs('../src/main/adapters/agy-adapter.ts')
+const { ClaudeCodeAdapter } = loadTs('../src/main/adapters/claude-adapter.ts')
+const { CodexAppServerAdapter } = loadTs('../src/main/adapters/codex-app-server-adapter.ts')
+const { GeminiAdapter } = loadTs('../src/main/adapters/gemini-adapter.ts')
+const { PiAdapter } = loadTs('../src/main/adapters/pi-adapter.ts')
 const { CliRelayStore } = loadTs('../src/main/storage/cli-relay-store.ts')
 
 process.on('exit', () => {
@@ -197,6 +206,9 @@ test('AgyAdapter.getQuotaUsage caches official usage and skips relay models', as
     }
 
     const adapter = new AgyAdapter(mockSsh, relayStore)
+    adapter.setRelayBalanceClient(
+      new RelayBalanceClient(async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => '' })),
+    )
     const remoteHost = { id: 'ssh-1', name: 'Remote', kind: 'remote', status: 'connected' }
 
     // Relay model must not invoke agy usage
@@ -208,6 +220,8 @@ test('AgyAdapter.getQuotaUsage caches official usage and skips relay models', as
     const first = await adapter.getQuotaUsage(remoteHost, 'official:gemini-4-neon')
     assert.equal(first.available, true)
     assert.equal(first.buckets['gemini-5h']?.remainingFraction, 0.2417)
+    assert.equal(first.segments?.length, 2)
+    assert.equal(first.segments?.[0]?.kind, 'quota')
     assert.equal(execCount, 1)
 
     const second = await adapter.getQuotaUsage(remoteHost, 'official:gemini-4-neon')
@@ -218,6 +232,157 @@ test('AgyAdapter.getQuotaUsage caches official usage and skips relay models', as
     const forced = await adapter.getQuotaUsage(remoteHost, 'official:gemini-4-neon', true)
     assert.equal(forced.available, true)
     assert.equal(execCount, 2)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('GitWorktreeService.getCurrentBranch expands remote tilde paths', async () => {
+  const cmds = []
+  const svc = new GitWorktreeService({
+    isConnected: () => true,
+    execCommand: async (_hostId, cmd) => {
+      cmds.push(cmd)
+      return { code: 0, stdout: 'main\n', stderr: '' }
+    },
+  })
+  const remoteHost = { id: 'ssh-1', name: 'Remote', kind: 'remote', status: 'connected' }
+  const res = await svc.getCurrentBranch(remoteHost, '~/bot-chat')
+  assert.deepEqual(res, { isGitRepo: true, branch: 'main' })
+  assert.match(cmds[0], /^cd "\$HOME"\/'bot-chat' && git /)
+})
+
+test('RelayBalanceClient normalizes URLs, supports /api/user/self and Micu billing fallback', async () => {
+  assert.equal(normalizeRelayRootUrl('https://www.micuapi.ai/v1/'), 'https://www.micuapi.ai')
+  assert.equal(normalizeRelayRootUrl('https://relay.example.com/v1beta'), 'https://relay.example.com')
+
+  // 1. /api/user/self path
+  let hits = 0
+  const selfClient = new RelayBalanceClient(async (url) => {
+    hits++
+    assert.equal(url, 'https://newapi.example.com/api/user/self')
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { quota: 12_500_000, used_quota: 2_500_000, group: 'vip' } }),
+      text: async () => '',
+    }
+  })
+  const selfSnap = await selfClient.queryBalance({ baseUrl: 'https://newapi.example.com/v1', secret: 'sk-1', relayName: 'NewAPI' })
+  assert.equal(selfSnap.available, true)
+  assert.equal(selfSnap.relayBalance?.source, 'user-self')
+  assert.equal(selfSnap.relayBalance?.balanceUsd, 25)
+  assert.equal(selfSnap.relayBalance?.usedUsd, 5)
+  assert.equal(selfSnap.relayBalance?.groupName, 'vip')
+  assert.deepEqual(
+    resolveStatuslineSegments(selfSnap).map((s) => (s.kind === 'metric' ? `${s.label}:${s.value}` : s.label)),
+    ['已用:$5.00', '余额:$25.00'],
+  )
+  // Cache hit
+  await selfClient.queryBalance({ baseUrl: 'https://newapi.example.com/v1', secret: 'sk-1', relayName: 'NewAPI' })
+  assert.equal(hits, 1)
+
+  // 2. Fallback to billing endpoints (Micu style)
+  const requestedUrls = []
+  const billingClient = new RelayBalanceClient(async (url) => {
+    requestedUrls.push(url)
+    if (url.endsWith('/api/user/self')) {
+      return { ok: false, status: 401, json: async () => ({}), text: async () => '' }
+    }
+    if (url.endsWith('/v1/dashboard/billing/subscription')) {
+      return { ok: true, status: 200, json: async () => ({ hard_limit_usd: 100 }), text: async () => '' }
+    }
+    if (url.endsWith('/v1/dashboard/billing/usage')) {
+      return { ok: true, status: 200, json: async () => ({ total_usage: 1234 }), text: async () => '' }
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '' }
+  })
+  const billingSnap = await billingClient.queryBalance({ baseUrl: 'https://www.micuapi.ai/v1', secret: 'sk-micu', relayName: 'Micu' })
+  assert.equal(billingSnap.available, true)
+  assert.equal(billingSnap.relayBalance?.source, 'billing')
+  assert.equal(billingSnap.relayBalance?.usedUsd, 12.34)
+  assert.equal(billingSnap.relayBalance?.balanceUsd, 87.66)
+  assert.deepEqual(
+    resolveStatuslineSegments(billingSnap).map((s) => (s.kind === 'metric' ? `${s.label}:${s.value}` : s.label)),
+    ['已用:$12.34', '余额:$87.66'],
+  )
+  assert.ok(requestedUrls.includes('https://www.micuapi.ai/v1/dashboard/billing/subscription'))
+  assert.ok(requestedUrls.includes('https://www.micuapi.ai/v1/dashboard/billing/usage'))
+})
+
+test('all five adapters expose unified statusline segments via getQuotaUsage', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-all-adapters-statusline-'))
+  try {
+    const relayStore = new CliRelayStore(tmpDir, { encrypt: (v) => v, decrypt: (v) => v })
+    for (const engine of ['agy', 'claude-code', 'codex', 'gemini']) {
+      relayStore.save('ssh-1', engine, {
+        officialEnabled: true,
+        activeProfileId: 'micu',
+        coexistInModelPicker: true,
+        relays: [
+          {
+            id: 'micu',
+            name: 'Micu',
+            baseUrl: 'https://www.micuapi.ai/v1',
+            enabled: true,
+            secret: 'sk-micu',
+            models: ['test-model'],
+          },
+        ],
+      })
+    }
+
+    const mockBalanceClient = new RelayBalanceClient(async (url) => {
+      if (url.endsWith('/api/user/self')) return { ok: false, status: 401, json: async () => ({}), text: async () => '' }
+      if (url.endsWith('/v1/dashboard/billing/subscription')) return { ok: true, status: 200, json: async () => ({ hard_limit_usd: 50 }), text: async () => '' }
+      if (url.endsWith('/v1/dashboard/billing/usage')) return { ok: true, status: 200, json: async () => ({ total_usage: 500 }), text: async () => '' }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => '' }
+    })
+
+    const mockSsh = {
+      isConnected: () => true,
+      execCommand: async (_hostId, cmd) => {
+        if (cmd.includes('models.json')) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              providers: {
+                micu: { name: 'Micu', baseUrl: 'https://www.micuapi.ai/v1', apiKey: 'sk-micu', models: [{ id: 'gpt-5' }] },
+                official: { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-oa', models: [{ id: 'gpt-4o' }] },
+              },
+            }),
+            stderr: '',
+          }
+        }
+        return { code: 1, stdout: '', stderr: '' }
+      },
+    }
+
+    const host = { id: 'ssh-1', name: 'Remote', kind: 'remote', status: 'connected' }
+    const adapters = [
+      { adapter: new AgyAdapter(mockSsh, relayStore), model: 'relay:micu:test-model' },
+      { adapter: new ClaudeCodeAdapter(mockSsh, relayStore), model: 'relay:micu:test-model' },
+      { adapter: new CodexAppServerAdapter(mockSsh, relayStore), model: 'relay:micu:test-model' },
+      { adapter: new GeminiAdapter(mockSsh, relayStore), model: 'relay:micu:test-model' },
+      { adapter: new PiAdapter(mockSsh), model: 'micu:gpt-5' },
+    ]
+
+    for (const { adapter, model } of adapters) {
+      adapter.setRelayBalanceClient(mockBalanceClient)
+      const snap = await adapter.getQuotaUsage(host, model, true)
+      assert.equal(snap.available, true, `${adapter.id} should report available relay balance`)
+      assert.deepEqual(
+        resolveStatuslineSegments(snap).map((s) => (s.kind === 'metric' ? `${s.label}:${s.value}` : s.label)),
+        ['已用:$5.00', '余额:$45.00'],
+        `${adapter.id} should emit unified metric segments`,
+      )
+    }
+
+    // Pi official host should be skipped
+    const pi = new PiAdapter(mockSsh)
+    pi.setRelayBalanceClient(mockBalanceClient)
+    const piOfficial = await pi.getQuotaUsage(host, 'official:gpt-4o', true)
+    assert.equal(piOfficial.available, false)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

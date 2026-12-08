@@ -2,6 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { encodeOfficialModelId, encodeRelayModelId, OFFICIAL_PROFILE_ID, resolveEffectiveModelRoute } from '../../shared/cli-relay'
+import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, ModelOption } from '../../shared/events'
 import type { HostConfig } from '../../shared/types'
 import type { SshPool } from '../runtime/ssh-pool'
@@ -72,6 +73,10 @@ export class CodexAppServerAdapter extends CodexAdapter {
     return [...(active ? relayModels(active) : officialModels),
       ...(active ? officialModels : []),
       ...enabled.filter((r) => r.id !== active?.id).flatMap(relayModels)]
+  }
+
+  override async getQuotaUsage(host: HostConfig, model?: string, force = false): Promise<EngineQuotaSnapshot> {
+    return this.queryCliRelayBalance(this.cliRelayStore, 'codex', host, model, force)
   }
 
   override getCapabilities(): AdapterCapabilities {

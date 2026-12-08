@@ -1,5 +1,6 @@
 import crypto from 'crypto'
 import type { EngineQuotaSnapshot } from '../../shared/composer-status'
+import { resolveEffectiveModelRoute, type CliRelayEngine } from '../../shared/cli-relay'
 import type { AdapterCapabilities, AdapterHealth, AgentEvent, ModelOption } from '../../shared/events'
 import type {
   EngineId,
@@ -9,7 +10,9 @@ import type {
   ThinkingLevel,
   ToolPermissionPolicy,
 } from '../../shared/types'
+import { sharedRelayBalanceClient, type RelayBalanceClient } from '../runtime/relay-balance'
 import type { SshPool } from '../runtime/ssh-pool'
+import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import { SshProcessTransport } from './ssh-transport'
 import { LocalProcessTransport, type ProcessTransport, type SpawnSpec } from './transport'
 
@@ -94,12 +97,60 @@ export abstract class BaseAgentAdapter {
 
   protected sessions = new Map<string, ManagedSession>()
   protected readonly sshPool?: SshPool
+  protected relayBalanceClient: RelayBalanceClient
   private readonly sweepTimer: NodeJS.Timeout
 
-  constructor(sshPool?: SshPool) {
+  constructor(sshPool?: SshPool, relayBalanceClient: RelayBalanceClient = sharedRelayBalanceClient) {
     this.sshPool = sshPool
+    this.relayBalanceClient = relayBalanceClient
     this.sweepTimer = setInterval(() => this.sweepIdleSessions(), 60_000)
     this.sweepTimer.unref()
+  }
+
+  setRelayBalanceClient(client: RelayBalanceClient): void {
+    this.relayBalanceClient = client
+  }
+
+  protected resolveCliRelayProfile(
+    cliRelayStore: CliRelayStore | undefined,
+    engine: CliRelayEngine,
+    hostId: string,
+    model?: string,
+  ): ResolvedCliRelayProfile | null {
+    if (!cliRelayStore) return null
+    const cfg = cliRelayStore.getResolvedConfig(hostId, engine)
+    const enabledRelayIds = cfg.relays.filter((r) => r.enabled).map((r) => r.id)
+    const disabledRelayIds = cfg.relays.filter((r) => !r.enabled).map((r) => r.id)
+    try {
+      const route = resolveEffectiveModelRoute(
+        model,
+        cfg.activeProfileId,
+        enabledRelayIds,
+        cfg.officialEnabled,
+        disabledRelayIds,
+      )
+      if (route.mode !== 'relay' || !route.relayId) return null
+      return cfg.relays.find((r) => r.id === route.relayId && r.enabled) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  protected async queryCliRelayBalance(
+    cliRelayStore: CliRelayStore | undefined,
+    engine: CliRelayEngine,
+    host: HostConfig,
+    model?: string,
+    force = false,
+  ): Promise<EngineQuotaSnapshot> {
+    const relay = this.resolveCliRelayProfile(cliRelayStore, engine, host.id, model)
+    if (!relay || !relay.baseUrl || !relay.secret) {
+      return { available: false, buckets: {}, fetchedAt: Date.now() }
+    }
+    return this.relayBalanceClient.queryBalance(
+      { baseUrl: relay.baseUrl, secret: relay.secret, relayName: relay.name },
+      force,
+    )
   }
 
   protected async buildRemotePathPrefix(hostId: string): Promise<string> {

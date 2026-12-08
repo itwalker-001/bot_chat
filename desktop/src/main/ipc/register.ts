@@ -664,8 +664,8 @@ export function registerIpcHandlers(services: MainServices): void {
     return gitWorktree.inspect(execHost, cwd)
   })
 
-  ipcMain.handle(IPC_CHANNELS.GIT_CURRENT_BRANCH, async (_ev, cwd: string) => {
-    const execHost = await resolveProjectExecHost()
+  ipcMain.handle(IPC_CHANNELS.GIT_CURRENT_BRANCH, async (_ev, cwd: string, hostId?: string) => {
+    const execHost = hostId !== undefined ? relayHost(hostId) : await resolveProjectExecHost()
     if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
       return { isGitRepo: false }
     }
@@ -713,10 +713,10 @@ export function registerIpcHandlers(services: MainServices): void {
 
   ipcMain.handle(
     IPC_CHANNELS.CHAT_GET_QUOTA,
-    async (_ev, input: { engine: EngineId; model?: string; force?: boolean }) => {
+    async (_ev, input: { engine: EngineId; model?: string; force?: boolean; hostId?: string }) => {
       const adapter = adapterRegistry.get(input.engine)
       if (!adapter) return { available: false, buckets: {}, fetchedAt: Date.now() }
-      const execHost = await resolveProjectExecHost()
+      const execHost = input.hostId !== undefined ? relayHost(input.hostId) : await resolveProjectExecHost()
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         return { available: false, buckets: {}, fetchedAt: Date.now() }
       }

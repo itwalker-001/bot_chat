@@ -8,7 +8,7 @@ import {
   OFFICIAL_PROFILE_ID,
   resolveEffectiveModelRoute,
 } from '../../shared/cli-relay'
-import { parseAgyUsageJson, type EngineQuotaSnapshot } from '../../shared/composer-status'
+import { buildQuotaBucketsSegments, parseAgyUsageJson, type EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
@@ -452,6 +452,9 @@ export class AgyAdapter extends BaseAgentAdapter {
           cfg.officialEnabled,
           disabledRelayIds,
         )
+        if (route.mode === 'relay') {
+          return this.queryCliRelayBalance(this.cliRelayStore, 'agy', host, model, force)
+        }
         if (route.mode !== 'official') {
           return { available: false, buckets: {}, fetchedAt: Date.now() }
         }
@@ -460,15 +463,20 @@ export class AgyAdapter extends BaseAgentAdapter {
       }
     }
 
+    const withSegments = (snap: EngineQuotaSnapshot): EngineQuotaSnapshot =>
+      snap.available
+        ? { ...snap, segments: buildQuotaBucketsSegments(snap.buckets, model) }
+        : snap
+
     const QUOTA_CACHE_TTL_MS = 60_000
     const cached = this.cachedQuota.get(host.id)
     if (!force && cached && Date.now() - cached.fetchedAt < QUOTA_CACHE_TTL_MS) {
-      return cached
+      return withSegments(cached)
     }
 
     const existingFlight = this.inFlightQuota.get(host.id)
     if (existingFlight) {
-      return existingFlight
+      return existingFlight.then(withSegments)
     }
 
     const task = this.runAgyUsageCommand(
@@ -489,7 +497,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       })
 
     this.inFlightQuota.set(host.id, task)
-    return task
+    return task.then(withSegments)
   }
 
   async listModels(host: HostConfig): Promise<ModelOption[]> {

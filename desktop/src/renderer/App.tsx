@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
@@ -74,6 +74,7 @@ import {
 } from '@shared/types'
 import { matchGroupRouteCards } from '@shared/group-route-match'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
+import { collectChatInputHistory, stepInputHistory, type InputHistoryCursor } from './store/input-history'
 import {
   accessories,
   ActivitySpinner,
@@ -224,6 +225,7 @@ export default function App() {
   const [mentionOpen, setMentionOpen] = useState(false)
   const [directMentionTabId, setDirectMentionTabId] = useState<string | null>(null)
   const directInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
+  const inputHistoryCursorsRef = useRef<Record<string, InputHistoryCursor>>({})
   const [mentionIndex, setMentionIndex] = useState(0)
   const [expandedRouteMsgId, setExpandedRouteMsgId] = useState<string | null>(null)
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({})
@@ -467,6 +469,7 @@ export default function App() {
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0]
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0]
+  const projectExecHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local')) ?? activeHost
   const effectiveProjectId = activeProject?.id ?? DEFAULT_PROJECT_ID
   const templateBots = useMemo(
     () => Object.values(people).filter((p) => p.id !== 'me' && Boolean(p.isTemplate)),
@@ -988,6 +991,7 @@ export default function App() {
       delete next[tabId]
       return next
     })
+    resetInputHistory(tabId)
     await store.closeTab(botId, tabId, pKey, { activeTabId: nextActive, splitTabId: nextSplit })
   }
 
@@ -1244,6 +1248,51 @@ export default function App() {
     )
   }
 
+  function resetInputHistory(key: string) {
+    delete inputHistoryCursorsRef.current[key]
+  }
+
+  function handleComposerHistoryKeyDown(
+    e: ReactKeyboardEvent<HTMLTextAreaElement>,
+    key: string,
+    value: string,
+    history: string[],
+    onApply?: (nextValue: string) => void,
+  ): boolean {
+    if (
+      e.nativeEvent.isComposing ||
+      e.shiftKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')
+    ) {
+      return false
+    }
+    const target = e.currentTarget
+    const result = stepInputHistory({
+      direction: e.key === 'ArrowUp' ? 'up' : 'down',
+      value,
+      selectionStart: target.selectionStart ?? value.length,
+      selectionEnd: target.selectionEnd ?? value.length,
+      history,
+      cursor: inputHistoryCursorsRef.current[key],
+    })
+    if (!result.handled) return false
+    e.preventDefault()
+    if (result.nextCursor) {
+      inputHistoryCursorsRef.current[key] = result.nextCursor
+    } else {
+      delete inputHistoryCursorsRef.current[key]
+    }
+    setDrafts((ds) => ({ ...ds, [key]: result.nextValue }))
+    onApply?.(result.nextValue)
+    requestAnimationFrame(() => {
+      target.setSelectionRange(result.cursorPos, result.cursorPos)
+    })
+    return true
+  }
+
   async function handleSend(tabId?: string) {
     if (!conversation) return
     const key = tabId ?? conversation.id
@@ -1288,6 +1337,7 @@ export default function App() {
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
     }
     setDrafts((ds) => ({ ...ds, [key]: '' }))
+    resetInputHistory(key)
     setPickedElements((items) => ({ ...items, [key]: [] }))
     setPendingAttachments((prev) => ({ ...prev, [key]: [] }))
     setMentionOpen(false)
@@ -1301,6 +1351,7 @@ export default function App() {
       ...ds,
       [conversation.id]: (ds[conversation.id] ?? '').replace(/@[^@\s]*$/, '') + `@${people[id].name} `,
     }))
+    resetInputHistory(conversation.id)
     setMentionOpen(false)
     setMentionIndex(0)
     groupInputRef.current?.focus()
@@ -1427,6 +1478,15 @@ export default function App() {
     const tabMessages = messages.filter(
       (m) => m.conversationId === convId && (m.tabId ?? defaultTabId(botId, effectiveProjectId)) === tab.id,
     )
+    const tabQueuedTexts = sendQueue
+      .filter(
+        (item) =>
+          item.hostId === activeHost.id &&
+          item.input.conversationId === convId &&
+          (item.input.tabId ?? defaultTabId(botId, effectiveProjectId)) === tab.id,
+      )
+      .map((item) => item.input.text)
+    const tabInputHistory = collectChatInputHistory(tabMessages, tabQueuedTexts)
     const tabDraft = drafts[tab.id] ?? ''
     const memoryMentionQuery = tabDraft.match(/(?:^|[\s，,])@([^\s@]*)$/u)?.[1]
     const memoryOptions = [
@@ -1437,6 +1497,7 @@ export default function App() {
     const insertMemoryMention = (name: string) => {
       const next = tabDraft.replace(/@[^@\s]*$/u, `@${name} `)
       setDrafts((ds) => ({ ...ds, [tab.id]: next }))
+      resetInputHistory(tab.id)
       setDirectMentionTabId(null)
       requestAnimationFrame(() => {
         const input = directInputRefs.current[tab.id]
@@ -1670,8 +1731,8 @@ export default function App() {
                 </div>
               )}
               <ComposerStatusBar
-                execHostId={activeHost.id}
-                hostReady={activeHost.kind === 'local' || activeHost.status === 'connected'}
+                execHostId={projectExecHost.id}
+                hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
                 cwd={tab.cwd?.trim() || effectiveCwd}
                 engine={tabEngine}
                 model={tabModel}
@@ -1701,6 +1762,7 @@ export default function App() {
                   value={tabDraft}
                   onChange={(e) => {
                     const value = e.target.value
+                    resetInputHistory(tab.id)
                     setDrafts((ds) => ({ ...ds, [tab.id]: value }))
                     setDirectMentionTabId(/(?:^|[\s，,])@[^\s@]*$/u.test(value) ? tab.id : null)
                   }}
@@ -1710,6 +1772,9 @@ export default function App() {
                     if (memoryOptions.length > 0 && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
                       e.preventDefault()
                       insertMemoryMention(memoryOptions[0].name)
+                      return
+                    }
+                    if (memoryOptions.length === 0 && handleComposerHistoryKeyDown(e, tab.id, tabDraft, tabInputHistory, () => setDirectMentionTabId(null))) {
                       return
                     }
                     if (e.key === 'Escape') {
@@ -2359,6 +2424,15 @@ export default function App() {
                 ) : (
                   (() => {
                     const groupDraftText = drafts[conversation.id] ?? ''
+                    const groupQueuedTexts = sendQueue
+                      .filter(
+                        (item) =>
+                          item.hostId === activeHost.id &&
+                          item.input.conversationId === conversation.id &&
+                          !item.input.tabId,
+                      )
+                      .map((item) => item.input.text)
+                    const groupInputHistory = collectChatInputHistory(visible, groupQueuedTexts)
                     const draftMentionNames = new Set(
                       Array.from(groupDraftText.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]),
                     )
@@ -2584,16 +2658,15 @@ export default function App() {
                             const groupBots = draftMentionedBots.length
                               ? draftMentionedBots
                               : conversation.members.filter((id) => id !== 'me' && Boolean(people[id]))
-                            const agyResolved = groupBots
-                              .map((id) => resolveGroupModel(people[id]))
-                              .find((r) => r.engine === 'agy')
+                            const resolvedList = groupBots.map((id) => resolveGroupModel(people[id]))
+                            const primaryResolved = resolvedList[0]
                             return (
                               <ComposerStatusBar
-                                execHostId={activeHost.id}
-                                hostReady={activeHost.kind === 'local' || activeHost.status === 'connected'}
+                                execHostId={projectExecHost.id}
+                                hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
                                 cwd={activeProject?.rootPath?.trim() || ''}
-                                engine={agyResolved?.engine}
-                                model={agyResolved?.model}
+                                engine={primaryResolved?.engine}
+                                model={primaryResolved?.model}
                               />
                             )
                           })()}
@@ -2641,6 +2714,7 @@ export default function App() {
                               onPaste={(e) => handleComposerPaste(conversation.id, e)}
                               onChange={(e) => {
                                 const val = e.target.value
+                                resetInputHistory(conversation.id)
                                 setDrafts((ds) => ({ ...ds, [conversation.id]: val }))
                                 setMentionOpen(/@[^@\s]*$/.test(val))
                                 setMentionIndex(0)
@@ -2662,6 +2736,14 @@ export default function App() {
                                     appendMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)])
                                     return
                                   }
+                                }
+                                if (
+                                  handleComposerHistoryKeyDown(e, conversation.id, groupDraftText, groupInputHistory, () => {
+                                    setMentionOpen(false)
+                                    setMentionIndex(0)
+                                  })
+                                ) {
+                                  return
                                 }
                                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                   e.preventDefault()

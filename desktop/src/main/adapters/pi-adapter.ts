@@ -3,6 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
+import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, InteractionOption } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
@@ -16,6 +17,8 @@ interface PiModelsJson {
     string,
     {
       name?: string
+      baseUrl?: string
+      apiKey?: string
       models?: Array<{
         id?: string
         name?: string
@@ -24,6 +27,12 @@ interface PiModelsJson {
     }
   >
 }
+
+const OFFICIAL_PI_API_HOSTS = new Set([
+  'api.openai.com',
+  'api.anthropic.com',
+  'generativelanguage.googleapis.com',
+])
 
 function parseProviderModel(modelSpec: string): { provider?: string; modelId: string } {
   const trimmed = modelSpec.trim()
@@ -286,27 +295,80 @@ export class PiAdapter extends BaseAgentAdapter {
     }
   }
 
-  async listModels(host: HostConfig): Promise<ModelOption[]> {
+  private async readModelsJsonRaw(host: HostConfig): Promise<string | null> {
     if (host.kind === 'remote') {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
-        return []
+        return null
       }
       try {
         const res = await this.sshPool.execCommand(host.id, `cat ~/.pi/agent/models.json`, 6000)
-        if (res.code !== 0 || !res.stdout.trim()) return []
-        return parseModelsJsonText(res.stdout)
+        if (res.code !== 0 || !res.stdout.trim()) return null
+        return res.stdout
       } catch {
-        return []
+        return null
       }
     }
     const modelsJsonPath = path.join(os.homedir(), '.pi', 'agent', 'models.json')
     if (!fs.existsSync(modelsJsonPath)) {
-      return []
+      return null
     }
     try {
-      return parseModelsJsonText(fs.readFileSync(modelsJsonPath, 'utf-8'))
+      return fs.readFileSync(modelsJsonPath, 'utf-8')
+    } catch {
+      return null
+    }
+  }
+
+  async listModels(host: HostConfig): Promise<ModelOption[]> {
+    const raw = await this.readModelsJsonRaw(host)
+    if (!raw) return []
+    try {
+      return parseModelsJsonText(raw)
     } catch {
       return []
+    }
+  }
+
+  override async getQuotaUsage(host: HostConfig, model?: string, force = false): Promise<EngineQuotaSnapshot> {
+    const raw = await this.readModelsJsonRaw(host)
+    if (!raw) {
+      return { available: false, buckets: {}, fetchedAt: Date.now() }
+    }
+    try {
+      const parsed = JSON.parse(raw) as PiModelsJson
+      const providers = parsed.providers ?? {}
+      const entries = Object.entries(providers)
+      if (entries.length === 0) {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+      const spec = model?.trim() ? parseProviderModel(model) : null
+      let matched: [string, NonNullable<PiModelsJson['providers']>[string]] | undefined
+      if (spec?.provider && providers[spec.provider]) {
+        matched = [spec.provider, providers[spec.provider]]
+      } else if (spec?.modelId) {
+        matched = entries.find(([, cfg]) => (cfg.models ?? []).some((m) => m.id === spec.modelId))
+      } else {
+        matched = entries[0]
+      }
+      if (!matched) {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+      const [providerKey, providerCfg] = matched
+      const baseUrl = (providerCfg.baseUrl ?? '').trim()
+      const apiKey = (providerCfg.apiKey ?? '').trim()
+      if (!baseUrl || !apiKey) {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+      const hostname = new URL(baseUrl).hostname.toLowerCase()
+      if (OFFICIAL_PI_API_HOSTS.has(hostname)) {
+        return { available: false, buckets: {}, fetchedAt: Date.now() }
+      }
+      return this.relayBalanceClient.queryBalance(
+        { baseUrl, secret: apiKey, relayName: providerCfg.name || providerKey },
+        force,
+      )
+    } catch {
+      return { available: false, buckets: {}, fetchedAt: Date.now() }
     }
   }
 

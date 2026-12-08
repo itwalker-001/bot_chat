@@ -1,12 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { GitBranch } from 'lucide-react'
 import {
   formatQuotaPct,
   formatQuotaResetTime,
-  getQuotaRemainingPct,
-  getQuotaTone,
-  pickQuotaBuckets,
-  type QuotaBucketInfo,
+  resolveStatuslineSegments,
+  type StatuslineSegment,
 } from '@shared/composer-status'
 import type { EngineId } from '@shared/types'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
@@ -20,37 +18,38 @@ interface ComposerStatusBarProps {
   compact?: boolean
 }
 
-function QuotaSegment({
-  label,
-  bucket,
-  includeDate,
+function StatusSegmentView({
+  segment,
   compact,
   nowMs,
 }: {
-  label: string
-  bucket: QuotaBucketInfo
-  includeDate: boolean
+  segment: StatuslineSegment
   compact: boolean
   nowMs: number
 }) {
-  const pct = getQuotaRemainingPct(bucket)
-  const tone = pct !== null ? getQuotaTone(pct) : 'ok'
-  const { resetAt, countdown } = formatQuotaResetTime(bucket.resetTime, includeDate, nowMs)
+  if (segment.kind === 'metric') {
+    const tone = segment.tone ?? 'neutral'
+    return (
+      <span className="composer-quota-seg" title={segment.tooltip || `${segment.label} ${segment.value}`}>
+        <span className="composer-quota-label">{segment.label}</span>
+        <span className={`composer-quota-pct tone-${tone}`}>{segment.value}</span>
+      </span>
+    )
+  }
+
+  const pct = segment.remainingPct !== undefined ? segment.remainingPct : null
+  const tone = segment.tone ?? 'ok'
+  const { resetAt, countdown } = formatQuotaResetTime(segment.resetTime, Boolean(segment.includeDate), nowMs)
   const resetText =
     resetAt && countdown
       ? `${resetAt}(${countdown})`
       : resetAt || countdown
 
-  const tooltipParts = [
-    bucket.name || (label === '5h' ? '5 小时额度' : '周额度'),
-    pct !== null ? `剩余 ${formatQuotaPct(pct)}` : bucket.remainingAmount !== undefined ? `剩余 ${bucket.remainingAmount}` : '',
-    resetText ? `重置 ${resetText}` : '',
-    bucket.description || '',
-  ].filter(Boolean)
+  const tooltip = [segment.tooltip, resetText ? `重置 ${resetText}` : ''].filter(Boolean).join(' · ')
 
   return (
-    <span className="composer-quota-seg" title={tooltipParts.join(' · ')}>
-      <span className="composer-quota-label">{label}</span>
+    <span className="composer-quota-seg" title={tooltip}>
+      <span className="composer-quota-label">{segment.label}</span>
       {pct !== null ? (
         <>
           <span className="composer-quota-bar" aria-hidden="true">
@@ -61,8 +60,8 @@ function QuotaSegment({
           </span>
           <span className={`composer-quota-pct tone-${tone}`}>{formatQuotaPct(pct)}</span>
         </>
-      ) : bucket.remainingAmount !== undefined ? (
-        <span className="composer-quota-pct">{bucket.remainingAmount}</span>
+      ) : segment.remainingAmount !== undefined ? (
+        <span className="composer-quota-pct">{segment.remainingAmount}</span>
       ) : (
         <span className="composer-quota-muted">N/A</span>
       )}
@@ -98,19 +97,15 @@ export function ComposerStatusBar({
     prevTickRef.current = statusRefreshTick
     if (!hostReady) return
     if (trimmedCwd) {
-      void refreshGitBranch(trimmedCwd)
+      void refreshGitBranch(trimmedCwd, execHostId)
     }
-    if (engine === 'agy') {
-      void refreshQuota('agy', modelKey || undefined, tickChanged)
+    if (engine) {
+      void refreshQuota(engine, modelKey || undefined, tickChanged, execHostId)
     }
   }, [execHostId, hostReady, trimmedCwd, engine, modelKey, statusRefreshTick, refreshGitBranch, refreshQuota])
 
-  const { bucket5h, bucketWeekly } =
-    engine === 'agy' && quotaSnapshot?.available
-      ? pickQuotaBuckets(quotaSnapshot.buckets, modelKey)
-      : {}
-
-  const hasResetTimer = Boolean(bucket5h?.resetTime || bucketWeekly?.resetTime)
+  const segments = resolveStatuslineSegments(quotaSnapshot, modelKey)
+  const hasResetTimer = segments.some((seg) => seg.kind === 'quota' && Boolean(seg.resetTime))
 
   useEffect(() => {
     if (!hasResetTimer) return
@@ -120,9 +115,9 @@ export function ComposerStatusBar({
   }, [hasResetTimer])
 
   const branchName = branchInfo?.isGitRepo ? branchInfo.branch : undefined
-  const hasQuota = Boolean(bucket5h || bucketWeekly)
+  const hasSegments = segments.length > 0
 
-  if (!branchName && !hasQuota) {
+  if (!branchName && !hasSegments) {
     return null
   }
 
@@ -134,27 +129,14 @@ export function ComposerStatusBar({
           <span>{branchName}</span>
         </span>
       )}
-      {hasQuota && (
+      {hasSegments && (
         <div className="composer-status-quota">
-          {bucket5h && (
-            <QuotaSegment
-              label="5h"
-              bucket={bucket5h}
-              includeDate={false}
-              compact={compact}
-              nowMs={nowMs}
-            />
-          )}
-          {bucket5h && bucketWeekly && <span className="composer-status-sep" aria-hidden="true">|</span>}
-          {bucketWeekly && (
-            <QuotaSegment
-              label="周"
-              bucket={bucketWeekly}
-              includeDate={true}
-              compact={compact}
-              nowMs={nowMs}
-            />
-          )}
+          {segments.map((seg, idx) => (
+            <Fragment key={seg.id}>
+              {idx > 0 && <span className="composer-status-sep" aria-hidden="true">|</span>}
+              <StatusSegmentView segment={seg} compact={compact} nowMs={nowMs} />
+            </Fragment>
+          ))}
         </div>
       )}
     </div>

@@ -2808,7 +2808,7 @@ body.is-dragging-project * {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  max-width: 34%;
+  flex: 0 1 auto;
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10.5px;
@@ -2828,6 +2828,7 @@ body.is-dragging-project * {
   align-items: center;
   gap: 7px;
   min-width: 0;
+  flex-shrink: 0;
   margin-left: auto;
   flex-wrap: nowrap;
   overflow: hidden;
@@ -2876,6 +2877,7 @@ body.is-dragging-project * {
 .composer-quota-pct.tone-ok { color: var(--success-text); }
 .composer-quota-pct.tone-warn { color: var(--warning-text); }
 .composer-quota-pct.tone-danger { color: var(--danger-text); }
+.composer-quota-pct.tone-neutral { color: var(--text-secondary); font-weight: 500; }
 
 .composer-quota-reset {
   color: var(--text-faint);

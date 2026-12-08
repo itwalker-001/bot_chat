@@ -462,7 +462,7 @@ export interface DesktopApi {
   }
   git: {
     inspect(cwd: string): Promise<GitRepoInfo>
-    currentBranch(cwd: string): Promise<GitBranchInfo>
+    currentBranch(cwd: string, hostId?: string): Promise<GitBranchInfo>
     createWorktree(input: {
       repoCwd: string
       branchName: string
@@ -477,7 +477,7 @@ export interface DesktopApi {
   chat: {
     checkHealth(engine: EngineId, hostId?: string): Promise<AdapterHealth>
     listModels(engine: EngineId, hostId?: string): Promise<ModelOption[]>
-    getQuota(input: { engine: EngineId; model?: string; force?: boolean }): Promise<EngineQuotaSnapshot>
+    getQuota(input: { engine: EngineId; model?: string; force?: boolean; hostId?: string }): Promise<EngineQuotaSnapshot>
     abort(sessionKey: string): Promise<void>
     onAgentEvent(cb: (ev: ScopedAgentEvent) => void): () => void
   }

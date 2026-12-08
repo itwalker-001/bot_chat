@@ -34,3 +34,45 @@ test('adapter discovery IPC honors the captured host even when the saved active 
   assert.deepEqual(calls, [['health', 'host-b'], ['models', 'host-b'], ['health', 'host-a'], ['models', 'host-a']])
   await assert.rejects(handlers.get('chat:listModels')(null, 'pi', 'missing-host'), /主机不存在/)
 })
+
+test('git branch and quota IPC honor the explicit hostId over the saved active project host', async () => {
+  const hosts = [{ id: 'local', kind: 'local' }, { id: 'host-a', kind: 'remote' }, { id: 'host-b', kind: 'remote' }]
+  const calls = []
+  mod.exports.registerIpcHandlers({
+    bootstrap: {},
+    hostsRegistry: { getLocalHost: () => hosts[0], getHost: (id) => hosts.find((host) => host.id === id) },
+    hostStore: { async loadSnapshot() { return { activeProjectId: 'p', projects: [{ id: 'p', hostId: 'host-a' }] } } },
+    sshPool: { isConnected: () => true },
+    gitWorktree: {
+      async getCurrentBranch(host, cwd) {
+        calls.push(['git', host.id, cwd])
+        return { isGitRepo: true, branch: `${host.id}-main` }
+      },
+    },
+    adapterRegistry: {
+      get: () => ({
+        async getQuotaUsage(host, model) {
+          calls.push(['quota', host.id, model ?? ''])
+          return { available: true, buckets: {}, fetchedAt: 1 }
+        },
+      }),
+    },
+  })
+
+  assert.deepEqual(await handlers.get('git:currentBranch')(null, '/repo', 'host-b'), {
+    isGitRepo: true,
+    branch: 'host-b-main',
+  })
+  assert.deepEqual(await handlers.get('git:currentBranch')(null, '/repo'), {
+    isGitRepo: true,
+    branch: 'host-a-main',
+  })
+  await handlers.get('chat:getQuota')(null, { engine: 'agy', model: 'gemini', hostId: 'host-b' })
+  await handlers.get('chat:getQuota')(null, { engine: 'agy', model: 'gemini' })
+  assert.deepEqual(calls, [
+    ['git', 'host-b', '/repo'],
+    ['git', 'host-a', '/repo'],
+    ['quota', 'host-b', 'gemini'],
+    ['quota', 'host-a', 'gemini'],
+  ])
+})
