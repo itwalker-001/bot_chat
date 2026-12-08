@@ -1,3 +1,5 @@
+import { isHtmlPreviewUrl } from '@shared/html-preview'
+
 export interface PickedWebElement {
   pageUrl: string
   pageTitle: string
@@ -111,7 +113,7 @@ export const cancelElementPickerScript = 'window.__botChatPickerCancel?.()'
 export function isPickedWebElement(value: unknown): value is PickedWebElement {
   if (!value || typeof value !== 'object') return false
   const element = value as Partial<PickedWebElement>
-  return typeof element.pageUrl === 'string' && /^https?:\/\//i.test(element.pageUrl) &&
+  return typeof element.pageUrl === 'string' && (/^https?:\/\//i.test(element.pageUrl) || isHtmlPreviewUrl(element.pageUrl)) &&
     typeof element.selector === 'string' && element.selector.length > 0 &&
     typeof element.tagName === 'string' && typeof element.text === 'string' &&
     typeof element.html === 'string' && typeof element.pageTitle === 'string' &&

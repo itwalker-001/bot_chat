@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, clipboard, ipcMain, nativeImage, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, nativeImage, protocol, safeStorage, session, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
@@ -14,6 +14,11 @@ import { BotFileStore } from './storage/file-store'
 import { LocalSqliteHostStore } from './storage/host-store'
 import { HostsRegistry, type SecretCipher } from './storage/hosts-registry'
 import { registerIpcHandlers } from './ipc/register'
+import { HtmlPreviewService } from './runtime/html-preview'
+import { HTML_PREVIEW_SCHEME } from '../shared/html-preview'
+
+protocol.registerSchemesAsPrivileged([{ scheme: HTML_PREVIEW_SCHEME,
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 
 let mainWindow: BrowserWindow | null = null
 
@@ -98,6 +103,13 @@ function createWindow(): BrowserWindow {
     }
   })
 
+  win.webContents.on('will-attach-webview', (_event, preferences) => {
+    delete preferences.preload
+    preferences.nodeIntegration = false
+    preferences.contextIsolation = true
+    preferences.sandbox = true
+  })
+
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
@@ -137,6 +149,8 @@ app.whenReady().then(() => {
   const sshPool = new SshPool(hostsRegistry, (hostId, status, reason) => {
     sendToRenderer(IPC_CHANNELS.HOSTS_STATUS_CHANGED, { hostId, status, reason })
   })
+  const htmlPreview = new HtmlPreviewService(sshPool)
+  session.fromPartition('persist:preview').protocol.handle(HTML_PREVIEW_SCHEME, (request) => htmlPreview.handle(request))
   const gitWorktree = new GitWorktreeService(sshPool)
   const ptyManager = new PtyManager({
     sshPool,
@@ -208,6 +222,7 @@ app.whenReady().then(() => {
     gitWorktree,
     adapterRegistry,
     orchestrator,
+    htmlPreview,
     getMainWindow: () => mainWindow,
   })
 

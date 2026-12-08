@@ -146,7 +146,7 @@ test('bounded SFTP reads close the session on success and on a file growing past
       end() { closed = true },
     })
     if (data.length <= 8) assert.equal((await pool.readFile('h', '/a.md', 8)).toString(), data)
-    else await assert.rejects(pool.readFile('h', '/a.md', 8), /2 MB/)
+    else await assert.rejects(pool.readFile('h', '/a.md', 8), /文件超过.*MB/)
     assert.equal(closed, true)
   }
 })

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import type { ElectronWebviewElement } from '../env'
+import { isHtmlPreviewUrl } from '@shared/html-preview'
 import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
 
 export interface BrowserPreviewTab {
@@ -30,7 +31,7 @@ export interface BrowserPreviewTab {
 export function normalizeBrowserUrl(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  if (/^https?:\/\//i.test(trimmed) || isHtmlPreviewUrl(trimmed)) return trimmed
   if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(\/|$)/i.test(trimmed)) {
     return `http://${trimmed}`
   }
@@ -41,6 +42,7 @@ export function fallbackTabTitle(url: string): string {
   if (!url) return '新标签页'
   try {
     const parsed = new URL(url)
+    if (isHtmlPreviewUrl(url)) return decodeURIComponent(parsed.pathname.split('/').pop() || '') || 'HTML 预览'
     return parsed.host || url
   } catch {
     return url
@@ -463,7 +465,7 @@ export function BrowserPreviewPane({
           className="browser-tool-btn"
           title="在系统浏览器中打开"
           aria-label="在系统浏览器中打开"
-          disabled={!activeTab?.url}
+          disabled={!activeTab?.url || isHtmlPreviewUrl(activeTab.url)}
           onClick={() => {
             if (activeTab?.url) {
               void window.desktopApi.window.openExternal(activeTab.url)

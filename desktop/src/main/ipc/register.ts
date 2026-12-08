@@ -24,6 +24,7 @@ import type { PtyManager } from '../runtime/pty-manager'
 import type { SshPool } from '../runtime/ssh-pool'
 import { browseRemoteDirectory, createRemoteDirectory } from '../runtime/ssh-remote-browse'
 import { readFilePreview } from '../runtime/file-preview'
+import type { HtmlPreviewService } from '../runtime/html-preview'
 import type { BootstrapStorage } from '../storage/bootstrap'
 import type { CliRelayStore } from '../storage/cli-relay-store'
 import type { BotFileStore } from '../storage/file-store'
@@ -39,6 +40,7 @@ export interface MainServices {
   fileStore: BotFileStore
   hostStore: HostStore
   sshPool: SshPool
+  htmlPreview: HtmlPreviewService
   ptyManager: PtyManager
   gitWorktree: GitWorktreeService
   adapterRegistry: AdapterRegistry
@@ -192,7 +194,17 @@ export function registerIpcHandlers(services: MainServices): void {
     if (!project) return { ok: false, error: '项目不存在' }
     const host = project.hostId ? hostsRegistry.getHost(project.hostId) : localHost
     if (!host) return { ok: false, error: '项目绑定的主机不存在' }
-    return readFilePreview(input, project.rootPath, host, sshPool)
+    const result = await readFilePreview(input, project.rootPath, host, sshPool)
+    if (result.ok && /\.html?$/i.test(result.path) && !result.line) {
+      try {
+        const url = await services.htmlPreview.open(host, result.path, project.rootPath)
+        const hashIndex = input.href.indexOf('#')
+        return { ...result, previewUrl: url + (hashIndex >= 0 ? input.href.slice(hashIndex) : '') }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    return result
   })
 
   // 2. Hosts & Identity (Unified local DB; remote SSH hosts act purely as project directory & execution providers)

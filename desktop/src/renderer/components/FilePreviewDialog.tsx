@@ -16,6 +16,8 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
   const [mode, setMode] = useState<'preview' | 'source'>('preview')
   const [revision, setRevision] = useState(0)
   const sourceRef = useRef<HTMLTextAreaElement>(null)
+  const onOpenUrlRef = useRef(onOpenUrl)
+  onOpenUrlRef.current = onOpenUrl
   const doc = result?.ok ? result : null
 
   useEffect(() => {
@@ -23,6 +25,10 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl }: {
     setResult(null)
     void window.desktopApi.files.readPreview(request).then((next) => {
       if (cancelled) return
+      if (next.ok && next.previewUrl) {
+        onOpenUrlRef.current(next.previewUrl)
+        return
+      }
       setMode(next.ok && (!next.markdown || next.line) ? 'source' : 'preview')
       setResult(next)
     }).catch((error: unknown) => {

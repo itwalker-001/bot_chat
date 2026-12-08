@@ -334,7 +334,7 @@ export class SshPool {
         const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
         total += buffer.length
         if (maxBytes !== undefined && total > maxBytes) {
-          done(new Error('文件超过 2 MB，暂不支持预览'))
+          done(new Error(`文件超过 ${maxBytes / (1024 * 1024)} MB，暂不支持预览`))
           rs.destroy()
           return
         }
@@ -345,6 +345,16 @@ export class SshPool {
     })
   }
 
+  /** Resolve symlinks before serving resources from a preview directory. */
+  async realpath(hostId: string, remotePath: string): Promise<string> {
+    const sftp = await this.openSftp(hostId)
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        sftp.realpath(remotePath, (err, resolved) => err ? reject(err) : resolve(resolved))
+      })
+    } finally { sftp.end() }
+  }
+
   /** Read a bounded regular file through SFTP without executing its contents. */
   async readFile(hostId: string, remotePath: string, maxBytes: number): Promise<Buffer> {
     const sftp = await this.openSftp(hostId)
@@ -353,7 +363,7 @@ export class SshPool {
         sftp.stat(remotePath, (err, attrs) => err ? reject(err) : resolve(attrs))
       })
       if (!stat.isFile()) throw new Error('目标不是普通文件')
-      if (stat.size > maxBytes) throw new Error('文件超过 2 MB，暂不支持预览')
+      if (stat.size > maxBytes) throw new Error(`文件超过 ${maxBytes / (1024 * 1024)} MB，暂不支持预览`)
       return await this.readSftpBuffer(sftp, remotePath, maxBytes)
     } finally {
       sftp.end()
