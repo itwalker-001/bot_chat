@@ -20,6 +20,7 @@ import {
 import type { EngineId, HostConfig } from '../../shared/types'
 import type { PiExistingProvider, PiRelayDraft, PiRelayModel } from '../../shared/ipc'
 import type { CliRelayEngine } from '../../shared/cli-relay'
+import { applyPiMicuPreset, type PiRelayConfigSource } from '../../shared/pi-relay-preset'
 import { CliAdapterRelayPanel } from './CliAdapterRelayPanel'
 import { EngineIcon, RelayBrandIcon } from './ModelFields'
 
@@ -48,7 +49,7 @@ export function PiRelaySettings({
   const [hostId, setHostId] = useState('local')
   const [activeAdapter, setActiveAdapter] = useState<AdapterTabId>('pi')
   const [draft, setDraft] = useState<PiRelayDraft>(blank)
-  const [configSource, setConfigSource] = useState<'botchat' | 'existing' | 'empty'>('empty')
+  const [configSource, setConfigSource] = useState<PiRelayConfigSource>('empty')
   const [otherProviders, setOtherProviders] = useState<PiExistingProvider[]>([])
   const [phase, setPhase] = useState<'edit' | 'review'>('edit')
   const [confirmed, setConfirmed] = useState(false)
@@ -172,6 +173,19 @@ export function PiRelaySettings({
       ...d,
       keys: [...d.keys, { id: crypto.randomUUID(), label: '', secret: '', hasSecret: false, models: [emptyModel()] }],
     }))
+  }
+
+  function handleApplyMicuPreset() {
+    const next = applyPiMicuPreset({
+      draft,
+      configSource,
+      otherProviders,
+      createId: () => crypto.randomUUID(),
+    })
+    setDraft(next.draft)
+    setConfigSource(next.configSource)
+    setOtherProviders(next.otherProviders)
+    setNotice(next.notice)
   }
 
   function removeKey(key: PiRelayDraft['keys'][number]) {
@@ -359,6 +373,14 @@ export function PiRelaySettings({
               <section className="pi-relay-card">
                 <div className="pi-relay-card-head">
                   <h4>基础连接</h4>
+                  <button
+                    type="button"
+                    className="button-secondary pi-relay-compact-btn"
+                    onClick={handleApplyMicuPreset}
+                  >
+                    <img className="relay-brand-logo" src="./micu-logo.png" alt="" style={{ width: 14, height: 14 }} />
+                    添加米醋预设
+                  </button>
                 </div>
                 <div className="pi-relay-grid-2">
                   <div>
@@ -423,9 +445,19 @@ export function PiRelaySettings({
                       <KeyRound size={20} />
                     </div>
                     <p>尚未添加 API Key，请先添加一把 Key 并配置可用模型。</p>
-                    <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addKey}>
-                      <Plus size={14} /> 添加第一把 Key
-                    </button>
+                    <div className="cli-relay-head-actions">
+                      <button
+                        type="button"
+                        className="button-secondary pi-relay-compact-btn"
+                        onClick={handleApplyMicuPreset}
+                      >
+                        <img className="relay-brand-logo" src="./micu-logo.png" alt="" style={{ width: 14, height: 14 }} />
+                        添加米醋预设
+                      </button>
+                      <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addKey}>
+                        <Plus size={14} /> 添加第一把 Key
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="pi-relay-keys-list">

@@ -118,10 +118,12 @@ export function inspectRelay(raw: string): PiRelayConfig | null {
       models: normalizeModels(cfg.models),
     }))
     const first = managedEntries[0][1]
+    const firstBaseUrl = String(first.baseUrl ?? '')
+    const defaultName = firstBaseUrl.toLowerCase().includes('micuapi.ai') ? '米醋 Pi' : 'Pi 中转站'
     return {
       source: 'botchat',
-      name: 'Pi 中转站',
-      baseUrl: String(first.baseUrl ?? ''),
+      name: defaultName,
+      baseUrl: firstBaseUrl,
       api: normalizeApi(first.api),
       keys,
       ...(existingProviders.length > 0 ? { existingProviders } : {}),

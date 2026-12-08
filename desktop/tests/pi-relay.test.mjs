@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { buildRelay, inspectRelay, validateRelay } from '../src/main/storage/pi-relay.ts'
 import { indexModelsDevPayload, matchModelsDevEntry } from '../src/main/storage/models-dev.ts'
+import { applyPiMicuPreset, PI_MICU_PRESET } from '../src/shared/pi-relay-preset.ts'
 
 const key = randomUUID()
 const draft = () => ({ name: 'Relay', baseUrl: 'https://relay.example/v1', api: 'openai-completions', keys: [{ id: key, label: 'A', secret: 'secret-value', models: [{ id: 'gpt-test', contextWindow: '', maxTokens: '', reasoning: false }] }] })
@@ -152,4 +153,96 @@ test('models.dev lookup matches prefixed model IDs and extracts specs and capabi
   assert.equal(match2.imageInput, false)
   assert.equal(match2.contextWindow, '128000')
   assert.equal(match2.maxTokens, '8192')
+})
+
+test('applyPiMicuPreset preserves existing host providers and creates a separate Bot Chat Micu provider', () => {
+  const existingRaw = JSON.stringify({
+    providers: {
+      magpie: {
+        name: 'magpie',
+        api: 'openai-completions',
+        apiKey: 'magpie-secret',
+        baseUrl: 'http://172.21.170.85:3425/v1',
+        models: [{ id: 'micu/gpt-6-sol', reasoning: true }],
+      },
+    },
+  })
+
+  const inspected = inspectRelay(existingRaw)
+  assert.ok(inspected)
+  assert.equal(inspected.source, 'existing')
+
+  const micuKeyId = randomUUID()
+  const presetResult = applyPiMicuPreset({
+    draft: {
+      name: inspected.name,
+      baseUrl: inspected.baseUrl,
+      api: inspected.api,
+      keys: inspected.keys.map((k) => ({ ...k, secret: '' })),
+      removedProviderIds: [],
+    },
+    configSource: 'existing',
+    otherProviders: inspected.existingProviders ?? [],
+    createId: () => micuKeyId,
+  })
+
+  assert.equal(presetResult.configSource, 'botchat')
+  assert.equal(presetResult.draft.name, PI_MICU_PRESET.name)
+  assert.equal(presetResult.draft.baseUrl, 'https://www.micuapi.ai/v1')
+  assert.equal(presetResult.draft.api, 'openai-completions')
+  assert.equal(presetResult.draft.keys.length, 1)
+  assert.equal(presetResult.draft.keys[0].id, micuKeyId)
+  assert.equal(presetResult.draft.keys[0].providerId, undefined)
+  assert.deepEqual(presetResult.draft.removedProviderIds, [])
+  assert.equal(presetResult.otherProviders.length, 1)
+  assert.equal(presetResult.otherProviders[0].providerId, 'magpie')
+
+  const draftToSave = {
+    ...presetResult.draft,
+    keys: [
+      {
+        ...presetResult.draft.keys[0],
+        secret: 'sk-micu-live',
+        models: [{ id: 'gpt-6-sol', contextWindow: '', maxTokens: '', reasoning: true, imageInput: false }],
+      },
+    ],
+  }
+  const appliedRaw = buildRelay(existingRaw, draftToSave)
+  const applied = JSON.parse(appliedRaw)
+  assert.equal(applied.providers.magpie.baseUrl, 'http://172.21.170.85:3425/v1')
+  assert.equal(applied.providers.magpie.apiKey, 'magpie-secret')
+  assert.equal(applied.providers[`botchat-${micuKeyId}`].baseUrl, 'https://www.micuapi.ai/v1')
+  assert.equal(applied.providers[`botchat-${micuKeyId}`].apiKey, 'sk-micu-live')
+
+  const reloaded = inspectRelay(appliedRaw)
+  assert.ok(reloaded)
+  assert.equal(reloaded.source, 'botchat')
+  assert.equal(reloaded.name, '米醋 Pi')
+  assert.equal(reloaded.baseUrl, 'https://www.micuapi.ai/v1')
+  assert.equal(reloaded.existingProviders?.length, 1)
+  assert.equal(reloaded.existingProviders?.[0].providerId, 'magpie')
+})
+
+test('applyPiMicuPreset fills empty config and appends a uniquely named key when already on Micu', () => {
+  const firstId = randomUUID()
+  const secondId = randomUUID()
+  const first = applyPiMicuPreset({
+    draft: { name: 'Pi 中转站', baseUrl: '', api: 'openai-completions', keys: [], removedProviderIds: [] },
+    configSource: 'empty',
+    otherProviders: [],
+    createId: () => firstId,
+  })
+  assert.equal(first.draft.baseUrl, 'https://www.micuapi.ai/v1')
+  assert.equal(first.draft.keys.length, 1)
+  assert.equal(first.draft.keys[0].label, '米醋 Pi')
+
+  const second = applyPiMicuPreset({
+    draft: first.draft,
+    configSource: first.configSource,
+    otherProviders: first.otherProviders,
+    createId: () => secondId,
+  })
+  assert.equal(second.draft.keys.length, 2)
+  assert.equal(second.draft.keys[1].id, secondId)
+  assert.equal(second.draft.keys[1].label, '米醋 Pi 2')
 })
