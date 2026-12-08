@@ -27,15 +27,33 @@ export function TerminalView({
   const containerRef = useRef<HTMLDivElement>(null)
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
   const [errorMsg, setErrorMsg] = useState('')
+  const [pasteNotice, setPasteNotice] = useState<{ text: string; title?: string; isError?: boolean } | null>(null)
   const [retrySeq, setRetrySeq] = useState(0)
+  const pasteTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (pasteTimerRef.current) window.clearTimeout(pasteTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
 
     let disposed = false
+    let pasting = false
     setStatus('connecting')
     setErrorMsg('')
+
+    const showPasteNotice = (text: string, options?: { title?: string; isError?: boolean }) => {
+      if (disposed) return
+      setPasteNotice({ text, title: options?.title, isError: options?.isError })
+      if (pasteTimerRef.current) window.clearTimeout(pasteTimerRef.current)
+      pasteTimerRef.current = window.setTimeout(() => {
+        if (!disposed) setPasteNotice(null)
+      }, 3200)
+    }
 
     const term = new Terminal({
       cursorBlink: true,
@@ -53,6 +71,54 @@ export function TerminalView({
     term.loadAddon(fitAddon)
     term.open(el)
     fitAddon.fit()
+
+    const handleClipboardPaste = async () => {
+      if (disposed || pasting) return
+      pasting = true
+      try {
+        const res = await window.desktopApi.terminal.pasteClipboard({ hostId: host.id, tabId })
+        if (disposed) return
+        if (res.kind === 'image') {
+          const formatted = /\s/.test(res.path) ? `"${res.path}"` : res.path
+          term.paste(formatted)
+          showPasteNotice(`已上传截图：${res.fileName}`, {
+            title: `已填入并复制路径：${res.path}`,
+          })
+        } else if (res.kind === 'text') {
+          term.paste(res.text)
+        } else if (res.kind === 'error') {
+          showPasteNotice(`截图上传失败：${res.error}`, { isError: true })
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        showPasteNotice(`截图上传失败：${msg}`, { isError: true })
+      } finally {
+        pasting = false
+      }
+    }
+
+    term.attachCustomKeyEventHandler((ev) => {
+      const isPasteShortcut =
+        ev.type === 'keydown' &&
+        ev.key.toLowerCase() === 'v' &&
+        ((ev.ctrlKey && !ev.altKey && !ev.metaKey) || (ev.metaKey && !ev.ctrlKey && !ev.altKey))
+      if (!isPasteShortcut) return true
+      ev.preventDefault()
+      if (!ev.repeat) {
+        void handleClipboardPaste()
+      }
+      return false
+    })
+
+    const onDomPaste = (ev: ClipboardEvent) => {
+      const items = Array.from(ev.clipboardData?.items ?? [])
+      const hasImage = items.some((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      if (!hasImage) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      void handleClipboardPaste()
+    }
+    el.addEventListener('paste', onDomPaste, true)
 
     const unsubData = window.desktopApi.terminal.onData((ev) => {
       if (!disposed && ev.tabId === tabId) {
@@ -105,6 +171,7 @@ export function TerminalView({
 
     return () => {
       disposed = true
+      el.removeEventListener('paste', onDomPaste, true)
       ro.disconnect()
       dataDisp.dispose()
       unsubData()
@@ -124,6 +191,14 @@ export function TerminalView({
           {cwd}
           {branch ? ` (${branch})` : ''}
         </span>
+        {pasteNotice && (
+          <span
+            className={`terminal-paste-notice${pasteNotice.isError ? ' error' : ''}`}
+            title={pasteNotice.title || pasteNotice.text}
+          >
+            {pasteNotice.text}
+          </span>
+        )}
         <span className={`terminal-status ${status}`}>
           {status === 'connected'
             ? host.kind === 'remote'

@@ -6458,6 +6458,23 @@ body.is-dragging-project * {
 .terminal-status.connected { color: #4ade80; }
 .terminal-status.connecting { color: #fbbf24; }
 .terminal-status.error { color: #f87171; }
+.terminal-paste-notice {
+  font-size: 10.5px;
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.28);
+  border-radius: 5px;
+  padding: 1px 7px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.terminal-paste-notice.error {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.28);
+}
 .terminal-reconnect-btn {
   display: inline-flex;
   align-items: center;

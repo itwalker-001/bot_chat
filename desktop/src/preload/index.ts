@@ -129,6 +129,7 @@ const desktopApi: DesktopApi = {
     write: (input) => ipcRenderer.send(IPC_CHANNELS.TERMINAL_WRITE, input),
     resize: (input) => ipcRenderer.send(IPC_CHANNELS.TERMINAL_RESIZE, input),
     detach: (input) => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_DETACH, input),
+    pasteClipboard: (input) => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_PASTE_CLIPBOARD, input),
     onData: (cb) => {
       const listener = (_: unknown, ev: { tabId: string; data: string }) => cb(ev)
       ipcRenderer.on(IPC_CHANNELS.TERMINAL_DATA, listener)

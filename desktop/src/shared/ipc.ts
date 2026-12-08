@@ -234,6 +234,12 @@ export interface RemoteCreateDirResult {
   error?: string
 }
 
+export type TerminalPasteResult =
+  | { kind: 'image'; path: string; fileName: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'empty' }
+  | { kind: 'error'; error: string }
+
 export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
@@ -321,6 +327,7 @@ export const IPC_CHANNELS = {
   TERMINAL_WRITE: 'terminal:write',
   TERMINAL_RESIZE: 'terminal:resize',
   TERMINAL_DETACH: 'terminal:detach',
+  TERMINAL_PASTE_CLIPBOARD: 'terminal:pasteClipboard',
   TERMINAL_DATA: 'terminal:data',
   TERMINAL_EXIT: 'terminal:exit',
 } as const
@@ -470,6 +477,7 @@ export interface DesktopApi {
     write(input: { tabId: string; data: string }): void
     resize(input: { tabId: string; cols: number; rows: number }): void
     detach(input: { tabId: string }): Promise<void>
+    pasteClipboard(input: { hostId?: string; tabId: string }): Promise<TerminalPasteResult>
     onData(cb: (ev: { tabId: string; data: string }) => void): () => void
     onExit(cb: (ev: { tabId: string; code: number | null }) => void): () => void
   }

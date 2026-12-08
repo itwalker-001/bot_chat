@@ -1,5 +1,5 @@
 import path from 'path'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { normalizeResolveInput, type ResolveApprovalInput } from '../../shared/interactions'
 import { IPC_CHANNELS } from '../../shared/ipc'
 import { isCliRelayEngine, type CliAdapterRelayDraft, type CliRelayEngine } from '../../shared/cli-relay'
@@ -737,6 +737,56 @@ export function registerIpcHandlers(services: MainServices): void {
   ipcMain.handle(IPC_CHANNELS.TERMINAL_DETACH, (_ev, input: { tabId: string }) => {
     ptyManager.detach(input.tabId)
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.TERMINAL_PASTE_CLIPBOARD,
+    async (_ev, input: { hostId?: string; tabId: string }) => {
+      try {
+        const img = clipboard.readImage()
+        if (!img.isEmpty()) {
+          const pngBuf = img.toPNG()
+          if (pngBuf.length === 0) return { kind: 'empty' as const }
+          const saved = fileStore.saveAttachmentFromBase64({
+            name: 'screenshot.png',
+            mimeType: 'image/png',
+            base64: pngBuf.toString('base64'),
+          })
+          const localHost = hostsRegistry.getLocalHost()
+          let execHost = input.hostId ? hostsRegistry.getHost(input.hostId) : undefined
+          if (!execHost) {
+            const snapshot = await hostStore.loadSnapshot(localHost)
+            const tab = snapshot.directTabs.find((t) => t.id === input.tabId)
+            const project = snapshot.projects.find((p) => p.id === (tab?.projectId ?? snapshot.activeProjectId))
+            execHost = (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
+          }
+          let targetPath = saved.path
+          if (execHost.kind === 'remote') {
+            if (!sshPool.isConnected(execHost.id)) {
+              await sshPool.connect(execHost.id)
+            }
+            const remoteHome = await sshPool.resolveRemoteHome(execHost.id)
+            const remoteAttachDir = path.posix.join(remoteHome, '.bot_chat_remote', 'attachments')
+            const rawBase = saved.path.split(/[\\/]/).pop() || `${saved.id}-screenshot.png`
+            const baseName = rawBase.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_')
+            const remoteAbsPath = path.posix.join(remoteAttachDir, baseName)
+            await sshPool.uploadFile(execHost.id, remoteAbsPath, pngBuf)
+            targetPath = remoteAbsPath
+          }
+          clipboard.writeText(targetPath)
+          const fileName = targetPath.split(/[\\/]/).pop() || 'screenshot.png'
+          return { kind: 'image' as const, path: targetPath, fileName }
+        }
+        const text = clipboard.readText()
+        if (text) return { kind: 'text' as const, text }
+        return { kind: 'empty' as const }
+      } catch (err) {
+        return {
+          kind: 'error' as const,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    },
+  )
 
   void broadcast
 }
