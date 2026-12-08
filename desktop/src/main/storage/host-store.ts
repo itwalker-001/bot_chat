@@ -1381,7 +1381,9 @@ export class LocalSqliteHostStore implements HostStore {
 
       db.prepare(`
         UPDATE conversations SET name = ?, subtitle = ?, updated_at = ?
-        WHERE id = ? AND kind = 'direct'
+        WHERE kind = 'direct' AND id IN (
+          SELECT conversation_id FROM conversation_members WHERE member_id = ?
+        )
       `).run(nextName, nextRole, now, botId)
     })
     tx()

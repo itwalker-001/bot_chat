@@ -22,7 +22,6 @@ import {
   HardDrive,
   History,
   Laptop,
-  Layers,
   LockKeyhole,
   MessageCircle,
   MousePointer2,
@@ -500,8 +499,8 @@ export default function App() {
     const directs: Conversation[] = projectBotIds.map((botId) => {
       const cid = directConvId(effectiveProjectId, botId)
       const existing = conversations.find((c) => c.id === cid)
-      if (existing) return existing
       const p = people[botId]
+      if (existing) return { ...existing, name: p?.name ?? existing.name, subtitle: p?.role ?? existing.subtitle }
       return {
         id: cid,
         projectId: effectiveProjectId,
@@ -1837,12 +1836,12 @@ export default function App() {
                 <button
                   key={p.id}
                   type="button"
-                  className={`rail-project-btn is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
+                  className={`rail-project-btn has-logo is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
                   title={`${p.name}（新建项目时可复制的基础 Bot 模板）`}
                   aria-label={p.name}
                   onClick={() => void store.switchProject(p.id)}
                 >
-                  <Layers size={18} strokeWidth={1.9} />
+                  <img src="./bot-library.svg" alt="" draggable={false} />
                   {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
                 </button>
               )

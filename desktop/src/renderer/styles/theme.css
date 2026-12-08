@@ -5,12 +5,6 @@
    Supports crisp Light (default) & Obsidian Dark (`data-theme="dark"`)
    ========================================================================== */
 
-@property --aurora-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
-
 :root {
   color-scheme: light;
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -47,6 +41,7 @@
   --accent-soft-hover: #e3e6fa;
   --accent-border: #c9cef5;
   --accent-text: #4753ba;
+  --selection-glow: 0 0 12px -2px color-mix(in srgb, var(--accent) 42%, transparent);
 
   /* Bubbles */
   --bubble-bot: #f4f4f5;
@@ -408,18 +403,16 @@ body.is-dragging-project * {
 .rail-project-btn.has-logo:hover {
   background: transparent;
   border-color: transparent;
-  box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--border-strong);
 }
 .rail-project-btn.active {
-  border-color: var(--text-primary);
+  border-color: var(--accent-border);
   background: var(--bg-active);
   color: var(--text-primary);
-  box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--accent), var(--selection-glow);
 }
 .rail-project-btn.has-logo.active {
   border-color: transparent;
   background: transparent;
-  box-shadow: 0 0 0 2px var(--bg-rail), 0 0 0 3.5px var(--accent);
 }
 .rail-project-btn.is-general {
   border-color: transparent;
@@ -434,7 +427,6 @@ body.is-dragging-project * {
   border-color: transparent;
   background: var(--bg-active);
   color: var(--text-primary);
-  box-shadow: none;
 }
 .rail-project-btn.active::before {
   content: '';
@@ -446,25 +438,6 @@ body.is-dragging-project * {
   height: 18px;
   border-radius: 0 3px 3px 0;
   background: var(--accent);
-}
-.rail-project-btn.is-streaming:not(.active):not(.has-logo) {
-  border: 1px solid transparent;
-  background:
-    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
-    conic-gradient(
-      from var(--aurora-angle),
-      color-mix(in srgb, var(--accent) 20%, var(--border)) 0deg,
-      var(--accent) 80deg,
-      #a78bfa 150deg,
-      #38bdf8 220deg,
-      color-mix(in srgb, var(--accent) 20%, var(--border)) 290deg,
-      color-mix(in srgb, var(--accent) 20%, var(--border)) 360deg
-    ) border-box;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 0 10px -2px color-mix(in srgb, var(--accent) 36%, transparent);
-  animation: auroraSpin 2.6s linear infinite;
-}
-.rail-project-btn.is-streaming.has-logo:not(.active) {
-  box-shadow: 0 0 0 1.5px var(--bg-rail), 0 0 0 3px color-mix(in srgb, var(--accent) 70%, #38bdf8), 0 0 12px -1px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .rail-project-stream-dot {
   position: absolute;
@@ -884,21 +857,9 @@ body.is-dragging-project * {
 .conversation-item:hover { background: var(--bg-hover); }
 
 .conversation-item.selected {
-  border: 1px solid transparent;
-  background:
-    linear-gradient(var(--bg-active), var(--bg-active)) padding-box,
-    linear-gradient(var(--bg-sidebar), var(--bg-sidebar)) padding-box,
-    conic-gradient(
-      from var(--aurora-angle),
-      color-mix(in srgb, var(--accent) 24%, var(--border)) 0deg,
-      var(--accent) 75deg,
-      #a78bfa 145deg,
-      #38bdf8 215deg,
-      color-mix(in srgb, var(--accent) 24%, var(--border)) 290deg,
-      color-mix(in srgb, var(--accent) 24%, var(--border)) 360deg
-    ) border-box;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 2px 12px -2px color-mix(in srgb, var(--accent) 34%, transparent);
-  animation: auroraSpin 2.8s linear infinite;
+  border-color: var(--accent);
+  background: var(--bg-active);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--selection-glow);
 }
 
 .item-avatar {
@@ -1627,11 +1588,6 @@ body.is-dragging-project * {
   to { transform: rotate(360deg); }
 }
 
-@keyframes auroraSpin {
-  from { --aurora-angle: 0deg; }
-  to { --aurora-angle: 360deg; }
-}
-
 @keyframes activityWaveBar {
   0%, 100% { transform: scaleY(0.32); opacity: 0.65; }
   45% { transform: scaleY(1); opacity: 1; }
@@ -1739,22 +1695,11 @@ body.is-dragging-project * {
 }
 
 .direct-tab.tab-active {
-  border: 1px solid transparent;
-  background:
-    linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
-    conic-gradient(
-      from var(--aurora-angle),
-      color-mix(in srgb, var(--accent) 28%, var(--border)) 0deg,
-      var(--accent) 85deg,
-      #a78bfa 160deg,
-      #38bdf8 230deg,
-      color-mix(in srgb, var(--accent) 28%, var(--border)) 300deg,
-      color-mix(in srgb, var(--accent) 28%, var(--border)) 360deg
-    ) border-box;
+  border-color: var(--accent);
+  background: var(--bg-active);
   color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--accent) 34%, transparent);
-  animation: auroraSpin 2.6s linear infinite;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--selection-glow);
 }
 
 .direct-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6659,9 +6604,7 @@ body.is-dragging-project * {
 @media (prefers-reduced-motion: reduce) {
   .activity-spinner svg,
   .activity-wave i,
-  .conversation-item.selected,
-  .direct-tab.tab-active,
-  .rail-project-btn.is-streaming,
+  .rail-project-stream-dot,
   .stream-spark::before,
   .stream-spark svg,
   .stream-shimmer-text,
