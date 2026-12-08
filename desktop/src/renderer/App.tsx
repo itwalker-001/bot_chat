@@ -50,11 +50,11 @@ import {
 import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
 import {
   DEFAULT_PROJECT_ID,
-  contextScopeLabels,
   defaultTabId,
   directConvId,
   directPaneKey,
   engineNames,
+  formatContextScopeLabel,
   groupHandoffTabId,
   type Accessory,
   type ArtifactRef,
@@ -223,7 +223,8 @@ export default function App() {
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
   const [editingTabId, setEditingTabId] = useState<string | null>(null)
   const [editingTabTitle, setEditingTabTitle] = useState('')
-  const [contextScope, setContextScope] = useState<ContextScope>('sinceLast')
+  const [contextScope, setContextScope] = useState<ContextScope>('recent1')
+  const [selectedContextMessageIds, setSelectedContextMessageIds] = useState<Record<string, string[]>>({})
   const [mentionOpen, setMentionOpen] = useState(false)
   const [directMentionTabId, setDirectMentionTabId] = useState<string | null>(null)
   const [directMentionIndex, setDirectMentionIndex] = useState(0)
@@ -1400,9 +1401,20 @@ export default function App() {
         setSendWarning(`请先检查被 @ Bot 的模型配置：${invalid.map(({ bot }) => bot.name).join('、')}。可在输入框右下角直接调整。`)
         return
       }
+      if (targets.length > 0 && contextScope === 'selected') {
+        const picked = selectedContextMessageIds[conversation.id] ?? []
+        if (picked.length === 0) {
+          setSendWarning('请先在上方勾选要带入的聊天记录，或切换其他上下文范围。')
+          return
+        }
+      }
     }
 
     const targetHostIds = (selectedTargetHosts[key] ?? []).filter((id) => hosts.some((h) => h.id === id))
+    const selectedMsgIds =
+      conversation.kind === 'group' && contextScope === 'selected'
+        ? selectedContextMessageIds[conversation.id]
+        : undefined
     setSendWarning('')
     store.enqueueMessage({
       conversationId: conversation.id,
@@ -1410,12 +1422,17 @@ export default function App() {
       tabId,
       text,
       scope: conversation.kind === 'group' ? contextScope : undefined,
+      selectedMessageIds: selectedMsgIds?.length ? selectedMsgIds : undefined,
       pinnedArtifacts: conversation.kind === 'group' ? pinnedArtifacts[conversation.id] : undefined,
       attachments: attachments.length ? attachments : undefined,
       targetHostIds: targetHostIds.length ? targetHostIds : undefined,
     })
     if (conversation.kind === 'group') {
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
+      if (contextScope === 'selected') {
+        setSelectedContextMessageIds((prev) => ({ ...prev, [conversation.id]: [] }))
+        setContextScope('recent1')
+      }
     }
     setDrafts((ds) => ({ ...ds, [key]: '' }))
     resetInputHistory(key)
@@ -1683,7 +1700,7 @@ export default function App() {
                         <Users size={14} />
                         <strong>群聊上下文接续 · {tab.handoff.sourceGroupName}</strong>
                         <span className="handoff-badge">
-                          {contextScopeLabels[tab.handoff.scope]} · {tab.handoff.items.length} 条
+                          {formatContextScopeLabel(tab.handoff.scope)} · {tab.handoff.items.length} 条
                           {tab.handoff.artifacts?.length ? ` · ${tab.handoff.artifacts.length} 个产物` : ''}
                           {tab.handoff.replyText ? ' · 含本次回复' : ''}
                         </span>
@@ -2636,6 +2653,19 @@ export default function App() {
                       }
                     }
                     const currentPinned = pinnedArtifacts[conversation.id] ?? []
+                    const currentSelectedMsgIds = selectedContextMessageIds[conversation.id] ?? []
+                    const currentSelectedMsgSet = new Set(currentSelectedMsgIds)
+                    const isGroupSelectingMessages = draftMentionedBots.length > 0 && contextScope === 'selected'
+                    const toggleGroupContextMessage = (messageId: string) => {
+                      setSelectedContextMessageIds((prev) => {
+                        const existing = prev[conversation.id] ?? []
+                        const next = existing.includes(messageId)
+                          ? existing.filter((id) => id !== messageId)
+                          : [...existing, messageId]
+                        return { ...prev, [conversation.id]: next }
+                      })
+                      setSendWarning('')
+                    }
                     const activeGroupStreams = Object.entries(activeStreams).filter(
                       ([, info]) => info.conversationId === conversation.id && !info.tabId,
                     )
@@ -2663,8 +2693,32 @@ export default function App() {
                               return visible.map((m) => {
                                 const matchedRoute = m.sender !== 'me' ? byReplyId.get(m.id) : undefined
                                 const unmatchedRoutes = m.sender === 'me' ? unmatchedBySourceId.get(m.id) : undefined
+                                const isMsgSelected = isGroupSelectingMessages && currentSelectedMsgSet.has(m.id)
                                 return (
-                              <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id}>
+                              <div
+                                className={`message-row ${m.sender === 'me' ? 'mine' : ''} ${isGroupSelectingMessages ? 'is-selectable' : ''} ${isMsgSelected ? 'is-context-selected' : ''}`}
+                                key={m.id}
+                                onClick={(e) => {
+                                  if (!isGroupSelectingMessages) return
+                                  const target = e.target as HTMLElement | null
+                                  if (target?.closest('a, button, input, textarea, select, pre, code')) return
+                                  toggleGroupContextMessage(m.id)
+                                }}
+                              >
+                                {isGroupSelectingMessages && (
+                                  <button
+                                    type="button"
+                                    className={`msg-select-checkbox ${isMsgSelected ? 'checked' : ''}`}
+                                    aria-label={isMsgSelected ? '取消选择此条消息' : '选择此条消息作为上下文'}
+                                    aria-pressed={isMsgSelected}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      toggleGroupContextMessage(m.id)
+                                    }}
+                                  >
+                                    {isMsgSelected && <Check size={11} strokeWidth={3} />}
+                                  </button>
+                                )}
                                 <Avatar id={m.sender} size="small" />
                                 <div className="message-content">
                                   <div className="message-meta">
@@ -2713,7 +2767,7 @@ export default function App() {
                                               <strong>@{route.name}</strong> · {route.model} · 带入{' '}
                                               {route.contextItems?.length ?? 0} 条前情
                                               {route.artifacts?.length ? ` + ${route.artifacts.length} 个产物` : ''}（
-                                              {contextScopeLabels[route.scope ?? 'sinceLast']}）
+                                              {formatContextScopeLabel(route.scope ?? 'sinceLast')}）
                                             </small>
                                             <button
                                               type="button"
@@ -2792,7 +2846,7 @@ export default function App() {
                                             <small>
                                               <strong>@{route.name}</strong> · {route.model} · 带入{' '}
                                               {route.contextItems?.length ?? 0} 条前情（
-                                              {contextScopeLabels[route.scope ?? 'sinceLast']}）
+                                              {formatContextScopeLabel(route.scope ?? 'sinceLast')}）
                                             </small>
                                           </div>
                                           <button
@@ -3000,17 +3054,48 @@ export default function App() {
                             {draftMentionedBots.length > 0 && (
                               <div className="composer-context-bar">
                                 <span className="context-bar-label">
-                                  将带入群聊上下文给 {draftMentionedBots.map((id) => `@${people[id].name}`).join('、')}
+                                  {contextScope === 'selected' ? (
+                                    currentSelectedMsgIds.length > 0 ? (
+                                      <>
+                                        已选 {currentSelectedMsgIds.length} 条群消息给{' '}
+                                        {draftMentionedBots.map((id) => `@${people[id].name}`).join('、')}
+                                        <button
+                                          type="button"
+                                          className="context-clear-btn"
+                                          onClick={() =>
+                                            setSelectedContextMessageIds((prev) => ({ ...prev, [conversation.id]: [] }))
+                                          }
+                                        >
+                                          清空
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        请在上方勾选聊天记录带给{' '}
+                                        {draftMentionedBots.map((id) => `@${people[id].name}`).join('、')}
+                                      </>
+                                    )
+                                  ) : (
+                                    <>
+                                      将带入群聊上下文给{' '}
+                                      {draftMentionedBots.map((id) => `@${people[id].name}`).join('、')}
+                                    </>
+                                  )}
                                 </span>
                                 <div className="context-scope-pills" role="group" aria-label="上下文带入范围">
-                                  {(['sinceLast', 'recent6', 'all'] as ContextScope[]).map((scope) => (
+                                  {(['recent1', 'sinceLast', 'selected', 'all'] as const).map((scope) => (
                                     <button
                                       key={scope}
                                       type="button"
                                       className={contextScope === scope ? 'scope-active' : ''}
-                                      onClick={() => setContextScope(scope)}
+                                      onClick={() => {
+                                        setContextScope(scope)
+                                        setSendWarning('')
+                                      }}
                                     >
-                                      {contextScopeLabels[scope]}
+                                      {scope === 'selected' && currentSelectedMsgIds.length > 0
+                                        ? `自选消息 (${currentSelectedMsgIds.length})`
+                                        : formatContextScopeLabel(scope)}
                                     </button>
                                   ))}
                                 </div>

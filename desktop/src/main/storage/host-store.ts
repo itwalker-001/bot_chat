@@ -8,6 +8,7 @@ import {
   GENERAL_PROJECT_ID,
   defaultTabId,
   directConvId,
+  parseRecentContextCount,
   type ArtifactRef,
   type BotPaneState,
   type ContextScope,
@@ -1813,15 +1814,19 @@ export class LocalSqliteHostStore implements HostStore {
         const snapshot = await this.loadSnapshot(host)
         const group = snapshot.conversations.find((c) => c.id === input.conversationId)
         const groupMsgs = snapshot.messages.filter((m) => m.conversationId === input.conversationId)
-        const scope: ContextScope = input.scope ?? 'sinceLast'
+        const scope: ContextScope = input.scope ?? 'recent1'
+        const recentCount = parseRecentContextCount(scope)
+        const selectedIdSet = scope === 'selected' ? new Set(input.selectedMessageIds ?? []) : null
 
         routes = (group?.members ?? [])
           .filter((id) => id !== 'me' && snapshot.people[id] && mentionedNames.has(snapshot.people[id].name))
           .map((botId) => {
             const bot = snapshot.people[botId]
             let slice = groupMsgs
-            if (scope === 'recent6') {
-              slice = groupMsgs.slice(-6)
+            if (selectedIdSet) {
+              slice = groupMsgs.filter((m) => selectedIdSet.has(m.id))
+            } else if (recentCount !== null) {
+              slice = groupMsgs.slice(-recentCount)
             } else if (scope === 'sinceLast') {
               let lastIdx = -1
               for (let i = groupMsgs.length - 1; i >= 0; i--) {

@@ -48,7 +48,7 @@ export interface HostConfig {
   profileLogo?: string
 }
 
-export type ContextScope = 'recent6' | 'sinceLast' | 'all'
+export type ContextScope = 'recent1' | 'recent6' | 'sinceLast' | 'selected' | 'all' | `recent:${number}`
 
 export interface ContextSnapshotItem {
   senderName: string
@@ -325,10 +325,39 @@ export const directPaneKey = (projectId: string, botId: string): string =>
 export const defaultTabId = (botId: string, projectId = DEFAULT_PROJECT_ID): string =>
   projectId === DEFAULT_PROJECT_ID ? `${botId}:main` : `${projectId}:${botId}:main`
 
-export const contextScopeLabels: Record<ContextScope, string> = {
+export const MAX_RECENT_CONTEXT_COUNT = 200
+
+export const parseRecentContextCount = (scope?: ContextScope | string): number | null => {
+  if (!scope) return null
+  if (scope === 'recent1') return 1
+  if (scope === 'recent6') return 6
+  const match = /^recent:(\d+)$/.exec(scope)
+  if (!match) return null
+  const parsed = Number.parseInt(match[1], 10)
+  if (!Number.isFinite(parsed) || parsed < 1) return 1
+  return Math.min(MAX_RECENT_CONTEXT_COUNT, parsed)
+}
+
+export const makeRecentContextScope = (count: number): ContextScope => {
+  const normalized = Number.isFinite(count) ? Math.max(1, Math.min(MAX_RECENT_CONTEXT_COUNT, Math.floor(count))) : 1
+  return `recent:${normalized}`
+}
+
+export const contextScopeLabels: Record<'recent1' | 'recent6' | 'sinceLast' | 'selected' | 'all', string> = {
+  recent1: '近 1 条群消息',
   recent6: '近 6 条群消息',
   sinceLast: '自上次参与起',
+  selected: '自选消息',
   all: '全部群消息',
+}
+
+export const formatContextScopeLabel = (scope?: ContextScope | string): string => {
+  if (scope === 'selected') return contextScopeLabels.selected
+  const recentCount = parseRecentContextCount(scope)
+  if (recentCount !== null) return `近 ${recentCount} 条群消息`
+  if (scope === 'sinceLast') return contextScopeLabels.sinceLast
+  if (scope === 'all') return contextScopeLabels.all
+  return contextScopeLabels.recent1
 }
 
 export const ENABLED_ENGINES: EngineId[] = ['pi', 'agy', 'claude-code', 'codex', 'gemini']

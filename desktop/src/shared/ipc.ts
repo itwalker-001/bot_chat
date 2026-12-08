@@ -133,6 +133,7 @@ export interface SendMessageInput {
   tabId?: string
   text: string
   scope?: ContextScope
+  selectedMessageIds?: string[]
   pinnedArtifacts?: ArtifactRef[]
   attachments?: MessageAttachment[]
   targetHostIds?: string[]

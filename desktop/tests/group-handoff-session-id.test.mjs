@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { groupHandoffTabId } from '../src/shared/types.ts'
+import {
+  formatContextScopeLabel,
+  groupHandoffTabId,
+  makeRecentContextScope,
+  parseRecentContextCount,
+} from '../src/shared/types.ts'
 import { matchGroupRouteCards } from '../src/shared/group-route-match.ts'
 import { buildGroupToDirectHandoffPrompt } from '../src/main/router/group-handoff-prompt.ts'
 
@@ -85,4 +90,24 @@ test('matchGroupRouteCards matches replies by sourceMessageId and keeps the late
   assert.equal(byReplyId.get('a-new-fail'), undefined)
   assert.equal(byReplyId.get('a-new-retry')?.source.id, 'u-new')
   assert.equal(unmatchedBySourceId.size, 0)
+})
+
+test('custom recent context scope parses legacy and dynamic counts', () => {
+  assert.equal(parseRecentContextCount('recent1'), 1)
+  assert.equal(parseRecentContextCount('recent6'), 6)
+  assert.equal(parseRecentContextCount('recent:12'), 12)
+  assert.equal(parseRecentContextCount('recent:999'), 200)
+  assert.equal(parseRecentContextCount('sinceLast'), null)
+  assert.equal(parseRecentContextCount('all'), null)
+
+  assert.equal(makeRecentContextScope(0), 'recent:1')
+  assert.equal(makeRecentContextScope(5), 'recent:5')
+  assert.equal(makeRecentContextScope(500), 'recent:200')
+
+  assert.equal(formatContextScopeLabel('recent:1'), '近 1 条群消息')
+  assert.equal(formatContextScopeLabel('recent:8'), '近 8 条群消息')
+  assert.equal(formatContextScopeLabel('recent6'), '近 6 条群消息')
+  assert.equal(formatContextScopeLabel('selected'), '自选消息')
+  assert.equal(formatContextScopeLabel('sinceLast'), '自上次参与起')
+  assert.equal(formatContextScopeLabel('all'), '全部群消息')
 })
