@@ -102,6 +102,7 @@ import { formatPickedWebElement, type PickedWebElement } from './components/brow
 import { SessionHistoryView } from './components/SessionHistoryView'
 import { TerminalView } from './components/TerminalView'
 import { PiRelaySettings } from './components/PiRelaySettings'
+import { BotProfileTextField } from './components/BotProfileTextField'
 import { ComposerStatusBar } from './components/ComposerStatusBar'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
@@ -3055,24 +3056,8 @@ export default function App() {
               {botDetailTab === 'info' && (
                 <section className="settings-info">
                   <div className="bot-fields">
-                    <label className="field-label" htmlFor="bot-edit-name">
-                      名称
-                      <input
-                        id="bot-edit-name"
-                        className="field-input"
-                        value={people[activeBotId].name}
-                        onChange={(e) => void store.updateBot(activeBotId, { name: e.target.value })}
-                      />
-                    </label>
-                    <label className="field-label" htmlFor="bot-edit-role">
-                      职责
-                      <input
-                        id="bot-edit-role"
-                        className="field-input"
-                        value={people[activeBotId].role}
-                        onChange={(e) => void store.updateBot(activeBotId, { role: e.target.value })}
-                      />
-                    </label>
+                    <BotProfileTextField key={`${activeBotId}-name`} id="bot-edit-name" label="名称" value={people[activeBotId].name} onCommit={(name) => store.updateBot(activeBotId, { name })} />
+                    <BotProfileTextField key={`${activeBotId}-role`} id="bot-edit-role" label="职责" value={people[activeBotId].role} onCommit={(role) => store.updateBot(activeBotId, { role })} />
                   </div>
                   <div className="feature-field-title">
                     <span>角色与记忆</span>
