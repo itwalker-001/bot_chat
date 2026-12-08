@@ -20,6 +20,7 @@ import type {
   InteractionResolution,
   Message,
   MessageAttachment,
+  MessageTargetHost,
   Person,
   Project,
   ProxyConfig,
@@ -134,6 +135,8 @@ export interface SendMessageInput {
   scope?: ContextScope
   pinnedArtifacts?: ArtifactRef[]
   attachments?: MessageAttachment[]
+  targetHostIds?: string[]
+  targetHosts?: MessageTargetHost[]
 }
 
 export interface SaveAttachmentInput {

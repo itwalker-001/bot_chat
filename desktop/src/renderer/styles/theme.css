@@ -3040,6 +3040,40 @@ body.is-dragging-project * {
   border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer;
 }
 .composer-element-chip button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.composer-target-hosts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 2px; }
+.composer-host-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 280px; padding: 4px 6px 4px 8px;
+  border: 1px solid var(--accent-soft); border-radius: 7px;
+  background: var(--accent-soft); color: var(--accent-text); font-size: 11px;
+}
+.composer-host-chip > svg { flex: none; color: var(--accent); }
+.composer-host-chip-label { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-host-chip-addr { color: var(--text-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-host-chip button {
+  display: grid; place-items: center; flex: none; padding: 2px;
+  border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.composer-host-chip button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.msg-target-hosts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.msg-host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.msg-host-badge > svg { flex: none; color: var(--accent); }
 .composer-attachments {
   display: flex;
   flex-wrap: wrap;

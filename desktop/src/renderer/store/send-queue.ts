@@ -8,6 +8,7 @@ export interface SendInput {
   scope?: ContextScope
   pinnedArtifacts?: ArtifactRef[]
   attachments?: MessageAttachment[]
+  targetHostIds?: string[]
 }
 
 export interface QueuedSend {

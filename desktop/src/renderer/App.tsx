@@ -224,6 +224,8 @@ export default function App() {
   const [contextScope, setContextScope] = useState<ContextScope>('sinceLast')
   const [mentionOpen, setMentionOpen] = useState(false)
   const [directMentionTabId, setDirectMentionTabId] = useState<string | null>(null)
+  const [directMentionIndex, setDirectMentionIndex] = useState(0)
+  const [selectedTargetHosts, setSelectedTargetHosts] = useState<Record<string, string[]>>({})
   const directInputRefs = useRef<Record<string, HTMLTextAreaElement | null>>({})
   const inputHistoryCursorsRef = useRef<Record<string, InputHistoryCursor>>({})
   const [mentionIndex, setMentionIndex] = useState(0)
@@ -1212,6 +1214,81 @@ export default function App() {
     )
   }
 
+  function matchHostMentionQuery(host: { name: string; host?: string; address?: string }, rawQuery: string): boolean {
+    const stripped = rawQuery.replace(/^主机[:：]?/u, '').trim().toLowerCase()
+    if (!stripped) return true
+    return (
+      host.name.toLowerCase().includes(stripped) ||
+      (host.host?.toLowerCase().includes(stripped) ?? false) ||
+      (host.address?.toLowerCase().includes(stripped) ?? false)
+    )
+  }
+
+  function attachTargetHost(key: string, hostId: string, isGroup: boolean) {
+    setSelectedTargetHosts((prev) => {
+      const current = prev[key] ?? []
+      if (current.includes(hostId)) return prev
+      return { ...prev, [key]: [...current, hostId] }
+    })
+    setDrafts((ds) => ({
+      ...ds,
+      [key]: (ds[key] ?? '').replace(/@[^@\s]*$/u, ''),
+    }))
+    resetInputHistory(key)
+    if (isGroup) {
+      setMentionOpen(false)
+      setMentionIndex(0)
+      requestAnimationFrame(() => groupInputRef.current?.focus())
+    } else {
+      setDirectMentionTabId(null)
+      setDirectMentionIndex(0)
+      requestAnimationFrame(() => directInputRefs.current[key]?.focus())
+    }
+  }
+
+  function removeTargetHost(key: string, hostId: string) {
+    setSelectedTargetHosts((prev) => {
+      const next = (prev[key] ?? []).filter((id) => id !== hostId)
+      if (next.length === 0) {
+        const copy = { ...prev }
+        delete copy[key]
+        return copy
+      }
+      return { ...prev, [key]: next }
+    })
+  }
+
+  function renderTargetHosts(key: string) {
+    const ids = selectedTargetHosts[key]
+    if (!ids?.length) return null
+    const targetHosts = ids
+      .map((id) => hosts.find((h) => h.id === id))
+      .filter((h): h is (typeof hosts)[number] => Boolean(h))
+    if (!targetHosts.length) return null
+    return (
+      <div className="composer-target-hosts" aria-label="临时授权目标主机">
+        {targetHosts.map((host) => (
+          <span
+            className="composer-host-chip"
+            key={host.id}
+            title={`本轮临时授权目标主机：${host.name} (${host.address || host.host || ''})\n发送时生成临时 SSH/SCP 句柄并在本轮结束后自动销毁，点击 × 解除关联`}
+          >
+            <Server size={12} />
+            <span className="composer-host-chip-label">@主机:{host.name}</span>
+            {host.host && <span className="composer-host-chip-addr">{host.host}</span>}
+            <button
+              type="button"
+              aria-label={`移除临时授权主机 ${host.name}`}
+              onClick={() => removeTargetHost(key, host.id)}
+            >
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+      </div>
+    )
+  }
+
   function renderSendQueue(conversationId: string, tabId?: string) {
     const queue = sendQueue.filter((q) => q.hostId === activeHostId &&
       q.input.conversationId === conversationId && q.input.tabId === tabId)
@@ -1324,6 +1401,7 @@ export default function App() {
       }
     }
 
+    const targetHostIds = (selectedTargetHosts[key] ?? []).filter((id) => hosts.some((h) => h.id === id))
     setSendWarning('')
     store.enqueueMessage({
       conversationId: conversation.id,
@@ -1333,6 +1411,7 @@ export default function App() {
       scope: conversation.kind === 'group' ? contextScope : undefined,
       pinnedArtifacts: conversation.kind === 'group' ? pinnedArtifacts[conversation.id] : undefined,
       attachments: attachments.length ? attachments : undefined,
+      targetHostIds: targetHostIds.length ? targetHostIds : undefined,
     })
     if (conversation.kind === 'group') {
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
@@ -1495,16 +1574,41 @@ export default function App() {
       ...(activeProject?.kind === 'project' && (!bot.id.startsWith('ga-') || activeProject.id === bot.ownerProjectId)
         ? [{ name: '项目记忆', detail: activeProject.name }] : []),
     ].filter((option) => directMentionTabId === tab.id && memoryMentionQuery !== undefined && option.name.includes(memoryMentionQuery))
+    const tabSelectedHostIds = selectedTargetHosts[tab.id] ?? []
+    const directHostOptions = directMentionTabId === tab.id && memoryMentionQuery !== undefined
+      ? hosts.filter(
+          (h) =>
+            h.kind === 'remote' &&
+            h.id !== projectExecHost.id &&
+            !tabSelectedHostIds.includes(h.id) &&
+            matchHostMentionQuery(h, memoryMentionQuery),
+        )
+      : []
+    const directMentionItems: Array<
+      | { kind: 'memory'; name: string; detail: string }
+      | { kind: 'host'; host: (typeof hosts)[number] }
+    > = [
+      ...memoryOptions.map((option) => ({ kind: 'memory' as const, name: option.name, detail: option.detail })),
+      ...directHostOptions.map((host) => ({ kind: 'host' as const, host })),
+    ]
     const insertMemoryMention = (name: string) => {
       const next = tabDraft.replace(/@[^@\s]*$/u, `@${name} `)
       setDrafts((ds) => ({ ...ds, [tab.id]: next }))
       resetInputHistory(tab.id)
       setDirectMentionTabId(null)
+      setDirectMentionIndex(0)
       requestAnimationFrame(() => {
         const input = directInputRefs.current[tab.id]
         input?.focus()
         input?.setSelectionRange(next.length, next.length)
       })
+    }
+    const selectDirectMention = (item: (typeof directMentionItems)[number]) => {
+      if (item.kind === 'memory') {
+        insertMemoryMention(item.name)
+      } else {
+        attachTargetHost(tab.id, item.host.id, false)
+      }
     }
     const effectiveCwd = activeProject?.rootPath?.trim() || '~'
     const activeTabStream = Object.entries(activeStreams).find(([, s]) => s.tabId === tab.id)
@@ -1756,6 +1860,7 @@ export default function App() {
                 {renderSendQueue(convId, tab.id)}
                 {renderPendingAttachments(tab.id)}
                 {renderPickedElements(tab.id)}
+                {renderTargetHosts(tab.id)}
                 <textarea
                   ref={(el) => { directInputRefs.current[tab.id] = el }}
                   aria-label={`在 ${tab.title} 输入消息`}
@@ -1766,20 +1871,40 @@ export default function App() {
                     resetInputHistory(tab.id)
                     setDrafts((ds) => ({ ...ds, [tab.id]: value }))
                     setDirectMentionTabId(/(?:^|[\s，,])@[^\s@]*$/u.test(value) ? tab.id : null)
+                    setDirectMentionIndex(0)
                   }}
-                  onBlur={() => setDirectMentionTabId(null)}
+                  onBlur={() => {
+                    setDirectMentionTabId(null)
+                    setDirectMentionIndex(0)
+                  }}
                   onPaste={(e) => handleComposerPaste(tab.id, e)}
                   onKeyDown={(e) => {
-                    if (memoryOptions.length > 0 && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
-                      e.preventDefault()
-                      insertMemoryMention(memoryOptions[0].name)
-                      return
+                    if (directMentionItems.length > 0 && !e.nativeEvent.isComposing) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault()
+                        setDirectMentionIndex((i) => (i + 1) % directMentionItems.length)
+                        return
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        setDirectMentionIndex((i) => (i - 1 + directMentionItems.length) % directMentionItems.length)
+                        return
+                      }
+                      if (!e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
+                        e.preventDefault()
+                        selectDirectMention(directMentionItems[Math.min(directMentionIndex, directMentionItems.length - 1)])
+                        return
+                      }
                     }
-                    if (memoryOptions.length === 0 && handleComposerHistoryKeyDown(e, tab.id, tabDraft, tabInputHistory, () => setDirectMentionTabId(null))) {
+                    if (directMentionItems.length === 0 && handleComposerHistoryKeyDown(e, tab.id, tabDraft, tabInputHistory, () => {
+                      setDirectMentionTabId(null)
+                      setDirectMentionIndex(0)
+                    })) {
                       return
                     }
                     if (e.key === 'Escape') {
                       setDirectMentionTabId(null)
+                      setDirectMentionIndex(0)
                       return
                     }
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1787,20 +1912,59 @@ export default function App() {
                       void handleSend(tab.id)
                     }
                   }}
-                  placeholder={`在「${tab.title}」发送消息给${bot.name}...（支持粘贴截图或拖入文件）`}
+                  placeholder={`在「${tab.title}」发送消息给${bot.name}...（输入 @ 可关联主机或记忆）`}
                 />
-                {memoryOptions.length > 0 && (
-                  <div className="mention-menu" role="listbox" aria-label="记忆目标">
-                    <div className="mention-title">记忆目标</div>
-                    {memoryOptions.map((option, index) => (
-                      <button key={option.name} type="button" role="option" aria-selected={index === 0}
-                        className={index === 0 ? 'mention-active' : ''}
-                        onMouseDown={(e) => e.preventDefault()} onClick={() => insertMemoryMention(option.name)}>
-                        <BookOpen size={15} />
-                        <span>{option.name}</span>
-                        <span className="mention-role">{option.detail}</span>
-                      </button>
-                    ))}
+                {directMentionItems.length > 0 && (
+                  <div className="mention-menu" role="listbox" aria-label="快捷提及">
+                    {memoryOptions.length > 0 && (
+                      <>
+                        <div className="mention-title">记忆目标</div>
+                        {memoryOptions.map((option, index) => {
+                          const active = index === Math.min(directMentionIndex, directMentionItems.length - 1)
+                          return (
+                            <button
+                              key={`mem:${option.name}`}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              className={active ? 'mention-active' : ''}
+                              onMouseEnter={() => setDirectMentionIndex(index)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => insertMemoryMention(option.name)}
+                            >
+                              <BookOpen size={15} />
+                              <span>{option.name}</span>
+                              <span className="mention-role">{option.detail}</span>
+                            </button>
+                          )
+                        })}
+                      </>
+                    )}
+                    {directHostOptions.length > 0 && (
+                      <>
+                        <div className="mention-title">临时授权主机</div>
+                        {directHostOptions.map((host, hIndex) => {
+                          const flatIndex = memoryOptions.length + hIndex
+                          const active = flatIndex === Math.min(directMentionIndex, directMentionItems.length - 1)
+                          return (
+                            <button
+                              key={`host:${host.id}`}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              className={active ? 'mention-active' : ''}
+                              onMouseEnter={() => setDirectMentionIndex(flatIndex)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => attachTargetHost(tab.id, host.id, false)}
+                            >
+                              <Server size={15} />
+                              <span>@主机:{host.name}</span>
+                              <span className="mention-role">{host.address || host.host || ''}</span>
+                            </button>
+                          )
+                        })}
+                      </>
+                    )}
                   </div>
                 )}
                 <div className="composer-bottom">
@@ -2444,6 +2608,28 @@ export default function App() {
                     const mentionCandidates = conversation.members.filter(
                       (id) => id !== 'me' && people[id]?.name.includes(mentionQuery),
                     )
+                    const groupSelectedHostIds = selectedTargetHosts[conversation.id] ?? []
+                    const groupHostCandidates = hosts.filter(
+                      (h) =>
+                        h.kind === 'remote' &&
+                        h.id !== projectExecHost.id &&
+                        !groupSelectedHostIds.includes(h.id) &&
+                        matchHostMentionQuery(h, mentionQuery),
+                    )
+                    const groupMentionItems: Array<
+                      | { kind: 'member'; id: string }
+                      | { kind: 'host'; host: (typeof hosts)[number] }
+                    > = [
+                      ...mentionCandidates.map((id) => ({ kind: 'member' as const, id })),
+                      ...groupHostCandidates.map((host) => ({ kind: 'host' as const, host })),
+                    ]
+                    const selectGroupMention = (item: (typeof groupMentionItems)[number]) => {
+                      if (item.kind === 'member') {
+                        appendMention(item.id)
+                      } else {
+                        attachTargetHost(conversation.id, item.host.id, true)
+                      }
+                    }
                     const currentPinned = pinnedArtifacts[conversation.id] ?? []
                     const activeGroupStreams = Object.entries(activeStreams).filter(
                       ([, info]) => info.conversationId === conversation.id && !info.tabId,
@@ -2688,6 +2874,7 @@ export default function App() {
                             {renderSendQueue(conversation.id)}
                             {renderPendingAttachments(conversation.id)}
                             {renderPickedElements(conversation.id)}
+                            {renderTargetHosts(conversation.id)}
                             {currentPinned.length > 0 && (
                               <div className="pinned-artifacts-bar">
                                 <span className="pinned-label">
@@ -2721,20 +2908,20 @@ export default function App() {
                                 setMentionIndex(0)
                               }}
                               onKeyDown={(e) => {
-                                if (mentionOpen && mentionCandidates.length > 0) {
+                                if (mentionOpen && groupMentionItems.length > 0) {
                                   if (e.key === 'ArrowDown') {
                                     e.preventDefault()
-                                    setMentionIndex((i) => (i + 1) % mentionCandidates.length)
+                                    setMentionIndex((i) => (i + 1) % groupMentionItems.length)
                                     return
                                   }
                                   if (e.key === 'ArrowUp') {
                                     e.preventDefault()
-                                    setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length)
+                                    setMentionIndex((i) => (i - 1 + groupMentionItems.length) % groupMentionItems.length)
                                     return
                                   }
-                                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                  if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing) {
                                     e.preventDefault()
-                                    appendMention(mentionCandidates[Math.min(mentionIndex, mentionCandidates.length - 1)])
+                                    selectGroupMention(groupMentionItems[Math.min(mentionIndex, groupMentionItems.length - 1)])
                                     return
                                   }
                                 }
@@ -2753,23 +2940,51 @@ export default function App() {
                                   setMentionOpen(false)
                                 }
                               }}
-                              placeholder="发送消息到群聊，输入 @ 提及 bot..."
+                              placeholder="发送消息到群聊，输入 @ 提及 bot 或主机..."
                             />
-                            {mentionOpen && mentionCandidates.length > 0 && (
+                            {mentionOpen && groupMentionItems.length > 0 && (
                               <div className="mention-menu">
-                                <div className="mention-title">提及成员</div>
-                                {mentionCandidates.map((id, idx) => (
-                                  <button
-                                    key={id}
-                                    className={idx === Math.min(mentionIndex, mentionCandidates.length - 1) ? 'mention-active' : ''}
-                                    onMouseEnter={() => setMentionIndex(idx)}
-                                    onClick={() => appendMention(id)}
-                                  >
-                                    <Avatar id={id} size="small" />
-                                    <span>{people[id].name}</span>
-                                    <span className="mention-role">{people[id]?.role}</span>
-                                  </button>
-                                ))}
+                                {mentionCandidates.length > 0 && (
+                                  <>
+                                    <div className="mention-title">提及成员</div>
+                                    {mentionCandidates.map((id, idx) => (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        className={idx === Math.min(mentionIndex, groupMentionItems.length - 1) ? 'mention-active' : ''}
+                                        onMouseEnter={() => setMentionIndex(idx)}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => appendMention(id)}
+                                      >
+                                        <Avatar id={id} size="small" />
+                                        <span>{people[id].name}</span>
+                                        <span className="mention-role">{people[id]?.role}</span>
+                                      </button>
+                                    ))}
+                                  </>
+                                )}
+                                {groupHostCandidates.length > 0 && (
+                                  <>
+                                    <div className="mention-title">临时授权主机</div>
+                                    {groupHostCandidates.map((host, hIdx) => {
+                                      const flatIdx = mentionCandidates.length + hIdx
+                                      return (
+                                        <button
+                                          key={`host:${host.id}`}
+                                          type="button"
+                                          className={flatIdx === Math.min(mentionIndex, groupMentionItems.length - 1) ? 'mention-active' : ''}
+                                          onMouseEnter={() => setMentionIndex(flatIdx)}
+                                          onMouseDown={(e) => e.preventDefault()}
+                                          onClick={() => attachTargetHost(conversation.id, host.id, true)}
+                                        >
+                                          <Server size={15} />
+                                          <span>@主机:{host.name}</span>
+                                          <span className="mention-role">{host.address || host.host || ''}</span>
+                                        </button>
+                                      )
+                                    })}
+                                  </>
+                                )}
                               </div>
                             )}
                             {retryError && <div className="composer-warning" role="alert">{retryError}

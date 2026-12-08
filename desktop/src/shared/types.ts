@@ -274,6 +274,12 @@ export interface MessageAttachment {
   previewDataUrl?: string
 }
 
+export interface MessageTargetHost {
+  id: string
+  name: string
+  address?: string
+}
+
 export interface Message {
   id: string
   conversationId: string
@@ -290,6 +296,7 @@ export interface Message {
   approval?: ApprovalCard
   artifacts?: ArtifactRef[]
   attachments?: MessageAttachment[]
+  targetHosts?: MessageTargetHost[]
   streaming?: boolean
   statusNotice?: string
 }

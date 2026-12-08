@@ -20,6 +20,7 @@ import {
   type InteractionResolution,
   type Message,
   type MessageAttachment,
+  type MessageTargetHost,
   type Person,
   type Project,
   type RoutePreview,
@@ -633,6 +634,9 @@ export class LocalSqliteHostStore implements HostStore {
     if (!messageCols.some((column) => column.name === 'failed')) {
       db.exec('ALTER TABLE messages ADD COLUMN failed INTEGER NOT NULL DEFAULT 0')
     }
+    if (!messageCols.some((column) => column.name === 'target_hosts_json')) {
+      db.exec('ALTER TABLE messages ADD COLUMN target_hosts_json TEXT')
+    }
     this.dbs.set(host.id, db)
     return db
   }
@@ -805,6 +809,7 @@ export class LocalSqliteHostStore implements HostStore {
       const attachments = rawAttachments?.length
         ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
         : undefined
+      const targetHosts = safeJson<MessageTargetHost[]>(r.target_hosts_json as string | null)
       return {
         id,
         conversationId: String(r.conversation_id),
@@ -820,6 +825,7 @@ export class LocalSqliteHostStore implements HostStore {
         approval: safeJson(r.approval_json as string | null),
         ...(arts?.length ? { artifacts: arts } : {}),
         ...(attachments?.length ? { attachments } : {}),
+        ...(targetHosts?.length ? { targetHosts } : {}),
       }
     })
 
@@ -1737,6 +1743,7 @@ export class LocalSqliteHostStore implements HostStore {
       const attachments = rawAttachments?.length
         ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
         : undefined
+      const targetHosts = safeJson<MessageTargetHost[]>(r.target_hosts_json as string | null)
       return {
         id,
         conversationId: String(r.conversation_id),
@@ -1752,6 +1759,7 @@ export class LocalSqliteHostStore implements HostStore {
         approval: safeJson(r.approval_json as string | null),
         ...(arts?.length ? { artifacts: arts } : {}),
         ...(attachments?.length ? { attachments } : {}),
+        ...(targetHosts?.length ? { targetHosts } : {}),
       }
     })
 
@@ -1858,9 +1866,10 @@ export class LocalSqliteHostStore implements HostStore {
     const storedAttachments = input.attachments?.length
       ? input.attachments.map(({ previewDataUrl: _p, ...rest }) => rest)
       : undefined
+    const storedTargetHosts = input.targetHosts?.length ? input.targetHosts : undefined
     db.prepare(`
-      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, attachments_json, created_at)
-      VALUES (?, ?, ?, 'me', ?, ?, NULL, ?, NULL, NULL, ?, ?)
+      INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, attachments_json, target_hosts_json, created_at)
+      VALUES (?, ?, ?, 'me', ?, ?, NULL, ?, NULL, NULL, ?, ?, ?)
     `).run(
       id,
       input.conversationId,
@@ -1869,6 +1878,7 @@ export class LocalSqliteHostStore implements HostStore {
       time,
       routes ? JSON.stringify(routes) : null,
       storedAttachments ? JSON.stringify(storedAttachments) : null,
+      storedTargetHosts ? JSON.stringify(storedTargetHosts) : null,
       now,
     )
 
@@ -1915,6 +1925,7 @@ export class LocalSqliteHostStore implements HostStore {
       time,
       routes,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(storedTargetHosts ? { targetHosts: storedTargetHosts } : {}),
     }
   }
 

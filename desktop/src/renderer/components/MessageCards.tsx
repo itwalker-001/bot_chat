@@ -30,6 +30,7 @@ import {
   Paperclip,
   Pencil,
   Search,
+  Server,
   ShieldAlert,
   Terminal,
   Wrench,
@@ -383,6 +384,16 @@ export function MessageBubble({
     return (
       <div className="bubble-wrap">
         <div className="bubble bubble-md">
+          {message.targetHosts?.length ? (
+            <div className="msg-target-hosts" aria-label="临时授权目标主机">
+              {message.targetHosts.map((host) => (
+                <span className="msg-host-badge" key={host.id} title={host.address || host.name}>
+                  <Server size={11} />
+                  <span>@主机:{host.name}</span>
+                </span>
+              ))}
+            </div>
+          ) : null}
           <MessageAttachmentsView attachments={message.attachments} />
           {hasText ? (
             <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>

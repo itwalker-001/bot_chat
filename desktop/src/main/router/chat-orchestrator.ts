@@ -23,6 +23,8 @@ import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
 import { canWriteAssistantMemory, memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
+import { resolveTargetHosts } from './host-mention'
+import { formatHostHandlesPromptHint, type ProvisionedTurnHandles } from '../runtime/host-handle-manager'
 import { resolveGroupRouteModel } from './group-route-model'
 import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
 
@@ -36,6 +38,7 @@ interface ActiveRunTracker {
   failed?: boolean
   abortedByUser?: boolean
   approval?: ApprovalCard
+  cleanupHostHandles?: () => Promise<void>
 }
 
 interface DirectProgressItem {
@@ -258,6 +261,12 @@ export class ChatOrchestrator {
   private readonly onProjectMemorySynced?: (ev: { hostId: string; projectId: string; content: string }) => void
   private readonly onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
   private readonly resolveHost: (hostId?: string) => HostConfig
+  private readonly listHosts?: () => HostConfig[]
+  private readonly provisionHostHandles?: (input: {
+    execHost: HostConfig
+    turnId: string
+    targets: HostConfig[]
+  }) => Promise<ProvisionedTurnHandles>
   private readonly ensureHostConnected?: (hostId: string) => Promise<void>
   private readonly uploadRemoteAttachments?: (
     execHostId: string,
@@ -280,6 +289,12 @@ export class ChatOrchestrator {
     onProjectMemorySynced?: (ev: { hostId: string; projectId: string; content: string }) => void
     onBotDocSynced?: (ev: { hostId: string; botId: string; kind: 'soul' | 'memory'; content: string }) => void
     resolveHost: (hostId?: string) => HostConfig
+    listHosts?: () => HostConfig[]
+    provisionHostHandles?: (input: {
+      execHost: HostConfig
+      turnId: string
+      targets: HostConfig[]
+    }) => Promise<ProvisionedTurnHandles>
     ensureHostConnected?: (hostId: string) => Promise<void>
     uploadRemoteAttachments?: (execHostId: string, attachments: MessageAttachment[]) => Promise<MessageAttachment[]>
     pullRemoteBotSkills?: (execHostId: string, storageHostId: string, botId: string) => Promise<void>
@@ -292,6 +307,8 @@ export class ChatOrchestrator {
     this.onProjectMemorySynced = deps.onProjectMemorySynced
     this.onBotDocSynced = deps.onBotDocSynced
     this.resolveHost = deps.resolveHost
+    this.listHosts = deps.listHosts
+    this.provisionHostHandles = deps.provisionHostHandles
     this.ensureHostConnected = deps.ensureHostConnected
     this.uploadRemoteAttachments = deps.uploadRemoteAttachments
     this.pullRemoteBotSkills = deps.pullRemoteBotSkills
@@ -319,8 +336,9 @@ export class ChatOrchestrator {
     userMessageId?: string
     userText: string
     attachments?: MessageAttachment[]
+    targetHostIds?: string[]
   }): Promise<{ assistantMessage: Message; sessionKey: string }> {
-    const { host: storageHost, conversationId, projectId, botId, tabId, userMessageId, userText, attachments } = input
+    const { host: storageHost, conversationId, projectId, botId, tabId, userMessageId, userText, attachments, targetHostIds } = input
     const snapshot = await this.hostStore.loadSnapshot(storageHost)
     const bot = snapshot.people[botId]
     if (!bot) throw new Error(`Bot not found: ${botId}`)
@@ -419,6 +437,8 @@ export class ChatOrchestrator {
       }),
       wikiIndexPaths: [memoryFilePath, projectMemoryFilePath].filter((p): p is string => Boolean(p)),
       promptText: userText,
+      rawUserText: userText,
+      targetHostIds,
       directHandoff,
       groupHandoff,
       attachments,
@@ -441,10 +461,11 @@ export class ChatOrchestrator {
     triggerText: string
     routes: RoutePreview[]
     attachments?: MessageAttachment[]
+    targetHostIds?: string[]
     sourceMessageId?: string
     retry?: boolean
   }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
-    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, sourceMessageId, retry } = input
+    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, targetHostIds, sourceMessageId, retry } = input
     const snapshot = await this.hostStore.loadSnapshot(storageHost)
     const groupConv = snapshot.conversations.find((c) => c.id === groupId)
     const project = snapshot.projects.find((p) => p.id === (groupConv?.projectId ?? snapshot.activeProjectId))
@@ -548,6 +569,8 @@ export class ChatOrchestrator {
         }),
         wikiIndexPaths: [memoryFilePath, projectMemoryFilePath].filter((p): p is string => Boolean(p)),
         promptText: formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
+        rawUserText: triggerText,
+        targetHostIds,
         attachments,
         sessionDir,
         skillsDir,
@@ -577,6 +600,8 @@ export class ChatOrchestrator {
     systemPrompt: string
     wikiIndexPaths?: string[]
     promptText: string
+    rawUserText?: string
+    targetHostIds?: string[]
     directHandoff?: { priorMessages: Message[]; botName: string }
     groupHandoff?: { handoff: GroupHandoff; botName: string }
     attachments?: MessageAttachment[]
@@ -604,6 +629,8 @@ export class ChatOrchestrator {
       systemPrompt,
       wikiIndexPaths,
       promptText,
+      rawUserText,
+      targetHostIds,
       directHandoff,
       groupHandoff,
       attachments,
@@ -781,6 +808,11 @@ export class ChatOrchestrator {
               // Non-fatal: skills will still be pulled when opening/refreshing the Skills dialog
             })
           }
+          if (tracker.cleanupHostHandles) {
+            const cleanup = tracker.cleanupHostHandles
+            tracker.cleanupHostHandles = undefined
+            void cleanup().catch(() => {})
+          }
           this.activeRuns.delete(sessionKey)
           break
         }
@@ -870,12 +902,43 @@ export class ChatOrchestrator {
         )
       }
 
-      const finalPromptText = appendAttachmentHint(
+      let finalPromptText = appendAttachmentHint(
         basePromptText,
         effectiveAttachments,
         engineId,
         execHost.kind === 'remote',
       )
+
+      const resolvedTargets = resolveTargetHosts({
+        userText: rawUserText ?? promptText,
+        targetHostIds,
+        execHost,
+        hosts: this.listHosts?.() ?? [],
+      })
+      if (
+        resolvedTargets.remoteTargets.length > 0 ||
+        resolvedTargets.selfTargets.length > 0 ||
+        resolvedTargets.unreachableLocalTargets.length > 0
+      ) {
+        let provisionedHandles: ProvisionedTurnHandles | undefined
+        if (resolvedTargets.remoteTargets.length > 0 && this.provisionHostHandles) {
+          provisionedHandles = await this.provisionHostHandles({
+            execHost,
+            turnId: assistantMessage.id,
+            targets: resolvedTargets.remoteTargets,
+          })
+          tracker.cleanupHostHandles = provisionedHandles.cleanup
+        }
+        const hostHint = formatHostHandlesPromptHint({
+          handles: provisionedHandles?.handles ?? [],
+          selfTargets: resolvedTargets.selfTargets,
+          unreachableLocalTargets: resolvedTargets.unreachableLocalTargets,
+        })
+        if (hostHint) {
+          finalPromptText = finalPromptText.trim() ? `${finalPromptText.trim()}\n\n${hostHint}` : hostHint
+        }
+      }
+
       await adapter.sendMessage(
         {
           sessionKey,

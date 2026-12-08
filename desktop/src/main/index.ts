@@ -5,6 +5,7 @@ import { IPC_CHANNELS } from '../shared/ipc'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
 import { GitWorktreeService } from './runtime/git-worktree'
+import { HostHandleManager } from './runtime/host-handle-manager'
 import { applyProxyConfig } from './runtime/proxy'
 import { PtyManager } from './runtime/pty-manager'
 import { SshPool } from './runtime/ssh-pool'
@@ -164,6 +165,7 @@ app.whenReady().then(() => {
   const sshPool = new SshPool(hostsRegistry, (hostId, status, reason) => {
     sendToRenderer(IPC_CHANNELS.HOSTS_STATUS_CHANGED, { hostId, status, reason })
   })
+  const hostHandleManager = new HostHandleManager(hostsRegistry, sshPool)
   const htmlPreview = new HtmlPreviewService(sshPool)
   session.fromPartition('persist:preview').protocol.handle(HTML_PREVIEW_SCHEME, (request) => htmlPreview.handle(request))
   const gitWorktree = new GitWorktreeService(sshPool)
@@ -181,6 +183,8 @@ app.whenReady().then(() => {
     onProjectMemorySynced: (ev) => sendToRenderer(IPC_CHANNELS.WORKSPACE_PROJECT_MEMORY_CHANGED, ev),
     onBotDocSynced: (ev) => sendToRenderer(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, ev),
     resolveHost: (hostId) => (hostId ? hostsRegistry.getHost(hostId) : undefined) ?? hostsRegistry.getLocalHost(),
+    listHosts: () => hostsRegistry.list().hosts,
+    provisionHostHandles: (input) => hostHandleManager.provisionTurnHandles(input),
     ensureHostConnected: async (hostId) => {
       if (!sshPool.isConnected(hostId)) {
         await sshPool.connect(hostId)
@@ -303,6 +307,7 @@ app.whenReady().then(() => {
   })
 
   app.on('before-quit', () => {
+    void hostHandleManager.cleanupAll()
     ptyManager.disposeAll()
     void adapterRegistry.disposeAll()
     sshPool.disconnectAll()

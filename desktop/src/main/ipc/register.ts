@@ -409,7 +409,16 @@ export function registerIpcHandlers(services: MainServices): void {
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_SEND_MESSAGE, async (_ev, input: SendMessageInput) => {
     const host = hostsRegistry.getActiveHost()
-    const userMessage = await hostStore.sendMessage(host, input)
+    const resolvedTargetHosts = input.targetHostIds?.length
+      ? input.targetHostIds
+          .map((id) => hostsRegistry.getHost(id))
+          .filter((h): h is HostConfig => Boolean(h))
+          .map((h) => ({ id: h.id, name: h.name, address: h.address || h.host }))
+      : undefined
+    const userMessage = await hostStore.sendMessage(host, {
+      ...input,
+      targetHosts: resolvedTargetHosts?.length ? resolvedTargetHosts : undefined,
+    })
     if (input.tabId) {
       const botId = input.conversationId.includes('::')
         ? input.conversationId.split('::')[1]
@@ -423,6 +432,7 @@ export function registerIpcHandlers(services: MainServices): void {
         userMessageId: userMessage.id,
         userText: input.text,
         attachments: input.attachments,
+        targetHostIds: input.targetHostIds,
       })
       return {
         userMessage,
@@ -440,6 +450,7 @@ export function registerIpcHandlers(services: MainServices): void {
         triggerText: input.text,
         routes: userMessage.routes,
         attachments: input.attachments,
+        targetHostIds: input.targetHostIds,
         sourceMessageId: userMessage.id,
       })
       return { userMessage, assistantMessages, sessionKeys }
