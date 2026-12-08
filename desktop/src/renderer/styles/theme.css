@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+@property --aurora-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
 /* ==========================================================================
    Bot Chat · Linear / Cursor Inspired Design System (Zinc + Indigo)
    Supports crisp Light (default) & Obsidian Dark (`data-theme="dark"`)
@@ -857,9 +863,20 @@ body.is-dragging-project * {
 .conversation-item:hover { background: var(--bg-hover); }
 
 .conversation-item.selected {
-  border-color: var(--accent);
-  background: var(--bg-active);
+  border-color: transparent;
+  background:
+    linear-gradient(var(--bg-active), var(--bg-active)) padding-box,
+    conic-gradient(
+      from var(--aurora-angle),
+      color-mix(in srgb, var(--accent) 24%, var(--border)) 0deg,
+      var(--accent) 75deg,
+      #a78bfa 145deg,
+      #38bdf8 215deg,
+      color-mix(in srgb, var(--accent) 24%, var(--border)) 290deg,
+      color-mix(in srgb, var(--accent) 24%, var(--border)) 360deg
+    ) border-box;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--selection-glow);
+  animation: auroraSpin 2.8s linear infinite;
 }
 
 .item-avatar {
@@ -1695,11 +1712,22 @@ body.is-dragging-project * {
 }
 
 .direct-tab.tab-active {
-  border-color: var(--accent);
-  background: var(--bg-active);
+  border-color: transparent;
+  background:
+    linear-gradient(var(--bg-active), var(--bg-active)) padding-box,
+    conic-gradient(
+      from var(--aurora-angle),
+      color-mix(in srgb, var(--accent) 28%, var(--border)) 0deg,
+      var(--accent) 85deg,
+      #a78bfa 160deg,
+      #38bdf8 230deg,
+      color-mix(in srgb, var(--accent) 28%, var(--border)) 300deg,
+      color-mix(in srgb, var(--accent) 28%, var(--border)) 360deg
+    ) border-box;
   color: var(--text-primary);
   font-weight: 600;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), var(--selection-glow);
+  animation: auroraSpin 2.6s linear infinite;
 }
 
 .direct-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -6635,6 +6663,11 @@ body.is-dragging-project * {
   50% { transform: scale(1.25); opacity: 0.95; }
 }
 
+@keyframes auroraSpin {
+  from { --aurora-angle: 0deg; }
+  to { --aurora-angle: 360deg; }
+}
+
 @keyframes streamBarSweep {
   0% { left: -45%; }
   100% { left: 100%; }
@@ -6643,6 +6676,8 @@ body.is-dragging-project * {
 @media (prefers-reduced-motion: reduce) {
   .activity-spinner svg,
   .activity-wave i,
+  .conversation-item.selected,
+  .direct-tab.tab-active,
   .rail-project-stream-dot,
   .stream-spark::before,
   .stream-spark svg,

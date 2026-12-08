@@ -10,7 +10,12 @@ import type {
   ThinkingLevel,
   ToolPermissionPolicy,
 } from '../../shared/types'
-import { sharedRelayBalanceClient, type RelayBalanceClient } from '../runtime/relay-balance'
+import {
+  createRemoteSshRelayFetch,
+  sharedRelayBalanceClient,
+  type RelayBalanceClient,
+  type RelayFetchLike,
+} from '../runtime/relay-balance'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import { SshProcessTransport } from './ssh-transport'
@@ -136,6 +141,16 @@ export abstract class BaseAgentAdapter {
     }
   }
 
+  protected buildRelayFallbackFetch(host: HostConfig): RelayFetchLike | undefined {
+    if (host.kind !== 'remote' || !this.sshPool || typeof this.sshPool.execStream !== 'function') {
+      return undefined
+    }
+    if (!this.sshPool.isConnected(host.id)) {
+      return undefined
+    }
+    return createRemoteSshRelayFetch(this.sshPool, host.id)
+  }
+
   protected async queryCliRelayBalance(
     cliRelayStore: CliRelayStore | undefined,
     engine: CliRelayEngine,
@@ -148,7 +163,13 @@ export abstract class BaseAgentAdapter {
       return { available: false, buckets: {}, fetchedAt: Date.now() }
     }
     return this.relayBalanceClient.queryBalance(
-      { baseUrl: relay.baseUrl, secret: relay.secret, relayName: relay.name },
+      {
+        baseUrl: relay.baseUrl,
+        secret: relay.secret,
+        relayName: relay.name,
+        cacheScope: host.id,
+        hostFetch: host.kind === 'remote' ? (this.buildRelayFallbackFetch(host) ?? null) : undefined,
+      },
       force,
     )
   }

@@ -344,7 +344,14 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     if (!settingsRelay) {
       return { available: false, buckets: {}, fetchedAt: Date.now() }
     }
-    return this.relayBalanceClient.queryBalance(settingsRelay, force)
+    return this.relayBalanceClient.queryBalance(
+      {
+        ...settingsRelay,
+        cacheScope: host.id,
+        hostFetch: host.kind === 'remote' ? (this.buildRelayFallbackFetch(host) ?? null) : undefined,
+      },
+      force,
+    )
   }
 
   private async readSettingsRelayCredentials(

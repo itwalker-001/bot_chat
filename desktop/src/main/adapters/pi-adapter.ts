@@ -348,7 +348,17 @@ export class PiAdapter extends BaseAgentAdapter {
       } else if (spec?.modelId) {
         matched = entries.find(([, cfg]) => (cfg.models ?? []).some((m) => m.id === spec.modelId))
       } else {
-        matched = entries[0]
+        matched =
+          entries.find(([, cfg]) => {
+            const url = (cfg.baseUrl ?? '').trim()
+            const key = (cfg.apiKey ?? '').trim()
+            if (!url || !key || (cfg.models ?? []).length === 0) return false
+            try {
+              return !OFFICIAL_PI_API_HOSTS.has(new URL(url).hostname.toLowerCase())
+            } catch {
+              return false
+            }
+          }) ?? entries[0]
       }
       if (!matched) {
         return { available: false, buckets: {}, fetchedAt: Date.now() }
@@ -364,7 +374,13 @@ export class PiAdapter extends BaseAgentAdapter {
         return { available: false, buckets: {}, fetchedAt: Date.now() }
       }
       return this.relayBalanceClient.queryBalance(
-        { baseUrl, secret: apiKey, relayName: providerCfg.name || providerKey },
+        {
+          baseUrl,
+          secret: apiKey,
+          relayName: providerCfg.name || providerKey,
+          cacheScope: host.id,
+          hostFetch: host.kind === 'remote' ? (this.buildRelayFallbackFetch(host) ?? null) : undefined,
+        },
         force,
       )
     } catch {

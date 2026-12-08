@@ -310,7 +310,38 @@ test('RelayBalanceClient normalizes URLs, supports /api/user/self and Micu billi
   assert.ok(requestedUrls.includes('https://www.micuapi.ai/v1/dashboard/billing/usage'))
 })
 
+test('remote relay balance never reads a matching desktop service', async () => {
+  let desktopHits = 0
+  let remoteHits = 0
+  const balanceResponse = (quota) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ success: true, data: { quota, used_quota: 0 } }),
+    text: async () => '',
+  })
+  const client = new RelayBalanceClient(async () => {
+    desktopHits++
+    return balanceResponse(500_000)
+  })
+  const input = { baseUrl: 'http://127.0.0.1:3425/v1', secret: 'same-key', cacheScope: 'remote-host' }
+  const remote = await client.queryBalance({
+    ...input,
+    hostFetch: async () => {
+      remoteHits++
+      return balanceResponse(1_000_000)
+    },
+  })
+  assert.equal(remote.relayBalance?.balanceUsd, 2)
+  assert.equal(remoteHits, 1)
+  assert.equal(desktopHits, 0)
+
+  const unavailable = await client.queryBalance({ ...input, hostFetch: null })
+  assert.equal(unavailable.available, false)
+  assert.equal(desktopHits, 0)
+})
+
 test('all five adapters expose unified statusline segments via getQuotaUsage', async () => {
+  const { EventEmitter } = await import('node:events')
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-all-adapters-statusline-'))
   try {
     const relayStore = new CliRelayStore(tmpDir, { encrypt: (v) => v, decrypt: (v) => v })
@@ -341,6 +372,23 @@ test('all five adapters expose unified statusline segments via getQuotaUsage', a
 
     const mockSsh = {
       isConnected: () => true,
+      execStream: async () => {
+        const stream = new EventEmitter()
+        stream.setEncoding = () => {}
+        stream.close = () => {}
+        stream.end = (payload) => {
+          queueMicrotask(() => {
+            const body = payload.includes('/api/user/self')
+              ? '{}\n401'
+              : payload.includes('/subscription')
+                ? '{"hard_limit_usd":50}\n200'
+                : '{"total_usage":500}\n200'
+            stream.emit('data', body)
+            stream.emit('close', 0)
+          })
+        }
+        return stream
+      },
       execCommand: async (_hostId, cmd) => {
         if (cmd.includes('models.json')) {
           return {
@@ -386,4 +434,79 @@ test('all five adapters expose unified statusline segments via getQuotaUsage', a
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('PiAdapter queries remote SSH curl and skips empty-model providers when model is omitted', async () => {
+  const { EventEmitter } = await import('node:events')
+  let desktopHits = 0
+  const desktopClient = new RelayBalanceClient(async () => {
+    desktopHits++
+    return { ok: true, status: 200, json: async () => ({ success: true, data: { quota: 500_000, used_quota: 0 } }), text: async () => '' }
+  })
+
+  const sshCommands = []
+  const sshStdinPayloads = []
+  const mockSsh = {
+    isConnected: () => true,
+    execCommand: async (_hostId, cmd) => {
+      if (cmd.includes('models.json')) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            providers: {
+              magpie: { name: 'magpie', baseUrl: 'http://172.21.170.85:3425/v1', apiKey: 'sk-magpie', models: [] },
+              'botchat-micu': {
+                name: 'GPT',
+                baseUrl: 'https://www.micuapi.ai/v1',
+                apiKey: 'sk-micu-secret',
+                models: [{ id: 'gpt-6-sol', name: 'GPT-6 Sol' }],
+              },
+            },
+          }),
+          stderr: '',
+        }
+      }
+      return { code: 1, stdout: '', stderr: '' }
+    },
+    execStream: async (_hostId, cmd) => {
+      sshCommands.push(cmd)
+      const stream = new EventEmitter()
+      stream.setEncoding = () => {}
+      stream.close = () => {}
+      stream.end = (payload) => {
+        sshStdinPayloads.push(payload)
+        queueMicrotask(() => {
+          if (payload.includes('/api/user/self')) {
+            stream.emit('data', '{"success":false,"message":"Unauthorized"}\n200')
+          } else if (payload.includes('/v1/dashboard/billing/subscription')) {
+            stream.emit('data', '{"hard_limit_usd":120}\n200')
+          } else if (payload.includes('/v1/dashboard/billing/usage')) {
+            stream.emit('data', '{"total_usage":2500}\n200')
+          } else {
+            stream.emit('data', '{}\n404')
+          }
+          stream.emit('close', 0)
+        })
+      }
+      return stream
+    },
+  }
+
+  const host = { id: 'ssh-62', name: '172.21.170.62', kind: 'remote', status: 'connected' }
+  const pi = new PiAdapter(mockSsh)
+  pi.setRelayBalanceClient(desktopClient)
+
+  // Omitting model should skip magpie (models: []) and pick botchat-micu.
+  const snap = await pi.getQuotaUsage(host, undefined, true)
+  assert.equal(snap.available, true)
+  assert.equal(snap.relayBalance?.source, 'billing')
+  assert.equal(snap.relayBalance?.usedUsd, 25)
+  assert.equal(snap.relayBalance?.balanceUsd, 95)
+  assert.equal(snap.relayBalance?.relayName, 'GPT')
+  assert.equal(desktopHits, 0)
+  // Secret must never appear in the remote shell command string
+  assert.ok(sshCommands.length >= 2)
+  assert.equal(sshCommands.length, sshStdinPayloads.length)
+  assert.ok(sshCommands.every((c) => !c.includes('sk-micu-secret')))
+  assert.ok(sshStdinPayloads.some((p) => p.includes('https://www.micuapi.ai/v1/dashboard/billing/subscription')))
 })
