@@ -1,0 +1,73 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { parseFileLink } from '../../shared/file-links'
+import type { FilePreviewInput, FilePreviewResult } from '../../shared/ipc'
+import type { HostConfig } from '../../shared/types'
+import type { SshPool } from './ssh-pool'
+
+export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+export async function readFilePreview(
+  input: FilePreviewInput,
+  projectRoot: string | undefined,
+  host: HostConfig,
+  sshPool: SshPool,
+): Promise<FilePreviewResult> {
+  try {
+    if (typeof input.href !== 'string' || (input.basePath !== undefined && typeof input.basePath !== 'string')) {
+      throw new Error('文件链接无效')
+    }
+    const target = parseFileLink(input.href)
+    const remote = host.kind === 'remote'
+    const paths = remote ? path.posix : path
+    const home = remote ? await sshPool.resolveRemoteHome(host.id) : os.homedir()
+    const expandHome = (value: string) => value === '~' ? home
+      : /^~[\\/]/.test(value) ? paths.join(home, value.slice(2)) : value
+    if (remote && /^[a-z]:[\\/]/i.test(target.path)) throw new Error('远程主机不支持 Windows 文件路径')
+    const root = expandHome(projectRoot?.trim() || '~')
+    if (!paths.isAbsolute(root)) throw new Error('项目目录必须为绝对路径')
+    if (input.basePath && !paths.isAbsolute(input.basePath)) throw new Error('文档基准路径无效')
+    const base = input.basePath ? paths.dirname(input.basePath) : root
+    const absolutePath = paths.resolve(base, expandHome(target.path))
+    let buffer: Buffer
+    if (remote) {
+      buffer = await sshPool.readFile(host.id, absolutePath, MAX_PREVIEW_BYTES)
+    } else {
+      const file = await fs.open(absolutePath, 'r')
+      try {
+        const stat = await file.stat()
+        if (!stat.isFile()) throw new Error('目标不是普通文件')
+        if (stat.size > MAX_PREVIEW_BYTES) throw new Error('文件超过 2 MB，暂不支持预览')
+        const data = Buffer.alloc(MAX_PREVIEW_BYTES + 1)
+        let total = 0
+        while (total < data.length) {
+          const { bytesRead } = await file.read(data, total, data.length - total)
+          if (!bytesRead) break
+          total += bytesRead
+        }
+        if (total > MAX_PREVIEW_BYTES) throw new Error('文件超过 2 MB，暂不支持预览')
+        buffer = data.subarray(0, total)
+      } finally {
+        await file.close()
+      }
+    }
+    let content: string
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+      if (content.includes('\0')) throw new Error('binary')
+    } catch {
+      throw new Error('该文件不是 UTF-8 文本，暂不支持预览')
+    }
+    return {
+      ok: true, path: absolutePath, content, markdown: /\.(md|markdown|mdown)$/i.test(absolutePath),
+      line: target.line, column: target.column,
+    }
+  } catch (error) {
+    const code = (error as { code?: string | number } | null)?.code
+    const message = code === 'ENOENT' || code === 2 ? '文件不存在，请确认路径是否正确'
+      : code === 'EACCES' || code === 3 ? '没有权限读取此文件'
+      : error instanceof Error ? error.message : String(error)
+    return { ok: false, error: message }
+  }
+}

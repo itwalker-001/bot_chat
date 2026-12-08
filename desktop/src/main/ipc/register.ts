@@ -7,6 +7,7 @@ import type {
   CreateBotInput,
   CreateGroupInput,
   CreateProjectInput,
+  FilePreviewInput,
   HostProfilePatch,
   SaveAttachmentInput,
   SendMessageInput,
@@ -22,6 +23,7 @@ import type { GitWorktreeService } from '../runtime/git-worktree'
 import type { PtyManager } from '../runtime/pty-manager'
 import type { SshPool } from '../runtime/ssh-pool'
 import { browseRemoteDirectory, createRemoteDirectory } from '../runtime/ssh-remote-browse'
+import { readFilePreview } from '../runtime/file-preview'
 import type { BootstrapStorage } from '../storage/bootstrap'
 import type { CliRelayStore } from '../storage/cli-relay-store'
 import type { BotFileStore } from '../storage/file-store'
@@ -181,6 +183,17 @@ export function registerIpcHandlers(services: MainServices): void {
     const project = snapshot.projects.find((p) => p.id === (projectId ?? snapshot.activeProjectId))
     return (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
   }
+
+  ipcMain.handle(IPC_CHANNELS.FILES_READ_PREVIEW, async (_ev, input: FilePreviewInput) => {
+    if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
+    const localHost = hostsRegistry.getLocalHost()
+    const snapshot = await hostStore.loadSnapshot(localHost)
+    const project = snapshot.projects.find((p) => p.id === input.projectId)
+    if (!project) return { ok: false, error: '项目不存在' }
+    const host = project.hostId ? hostsRegistry.getHost(project.hostId) : localHost
+    if (!host) return { ok: false, error: '项目绑定的主机不存在' }
+    return readFilePreview(input, project.rootPath, host, sshPool)
+  })
 
   // 2. Hosts & Identity (Unified local DB; remote SSH hosts act purely as project directory & execution providers)
   ipcMain.handle(IPC_CHANNELS.HOSTS_LIST, () => hostsRegistry.list())

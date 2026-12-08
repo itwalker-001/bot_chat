@@ -27,6 +27,9 @@ const desktopApi: DesktopApi = {
     pickDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_PICK_DIR),
     changeDataDir: (input) => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_CHANGE_DIR, input),
   },
+  files: {
+    readPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.FILES_READ_PREVIEW, input),
+  },
   proxy: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PROXY_GET),
     set: (config) => ipcRenderer.invoke(IPC_CHANNELS.PROXY_SET, config),

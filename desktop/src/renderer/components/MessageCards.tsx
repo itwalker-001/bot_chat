@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import remarkGfm from 'remark-gfm'
 import {
   AlertCircle,
@@ -380,7 +381,7 @@ function renderAssistantText(text: string, markdownComponents: Components): Reac
   while ((match = memoryProtocolPattern.exec(text))) {
     const before = text.slice(cursor, match.index)
     if (before) {
-      nodes.push(<ReactMarkdown key={`text-${cursor}`} remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>{before}</ReactMarkdown>)
+      nodes.push(<ReactMarkdown key={`text-${cursor}`} remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>{before}</ReactMarkdown>)
     }
     nodes.push(<MemoryProtocolCard key={`memory-${match.index}`} scope={match[1]} file={match[2]} complete />)
     cursor = match.index + match[0].length
@@ -390,12 +391,12 @@ function renderAssistantText(text: string, markdownComponents: Components): Reac
   if (partial) {
     const before = remainder.slice(0, partial.index)
     if (before) {
-      nodes.push(<ReactMarkdown key={`text-${cursor}-partial`} remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>{before}</ReactMarkdown>)
+      nodes.push(<ReactMarkdown key={`text-${cursor}-partial`} remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>{before}</ReactMarkdown>)
     }
     const protocolText = partial[0]
     nodes.push(<MemoryProtocolCard key={`memory-partial-${cursor}`} scope={protocolText.match(/scope="(bot|project)"/i)?.[1]} file={protocolText.match(/file="([a-z0-9-]+\.md|MEMORY\.md)"/i)?.[1]} complete={false} />)
   } else if (remainder) {
-    nodes.push(<ReactMarkdown key={`text-${cursor}-end`} remarkPlugins={[remarkGfm]} skipHtml components={markdownComponents}>{remainder}</ReactMarkdown>)
+    nodes.push(<ReactMarkdown key={`text-${cursor}-end`} remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>{remainder}</ReactMarkdown>)
   }
   return nodes
 }
@@ -435,41 +436,16 @@ export function MessageBubble({
   message,
   people,
   onOpenUrl,
+  onOpenFile,
 }: {
   message: Message
   people: Record<string, Person>
   onOpenUrl?: (url: string, opts?: { external?: boolean }) => void
+  onOpenFile?: (href: string) => void
 }) {
   const isMine = message.sender === 'me'
   const markdownComponents = useMemo<Components>(() => {
-    const renderLink: Components['a'] = ({ node: _node, href, children, onClick, ...props }) => (
-      <a
-        {...props}
-        href={href}
-        title={
-          href && /^https?:\/\//i.test(href)
-            ? `${href}\n点击在内置浏览器预览 · Ctrl/Cmd+点击在系统浏览器打开`
-            : href
-        }
-        onClick={(e) => {
-          onClick?.(e)
-          if (!href || href.startsWith('#')) return
-          e.preventDefault()
-          if (/^https?:\/\//i.test(href)) {
-            const external = e.metaKey || e.ctrlKey
-            if (onOpenUrl) {
-              onOpenUrl(href, { external })
-            } else {
-              void window.desktopApi.window.openExternal(href)
-            }
-          } else if (/^mailto:/i.test(href)) {
-            void window.desktopApi.window.openExternal(href)
-          }
-        }}
-      >
-        {children}
-      </a>
-    )
+    const renderLink = documentLinkRenderer(onOpenUrl, onOpenFile)
     if (!isMine) {
       return {
         pre: renderMarkdownPre,
@@ -491,7 +467,7 @@ export function MessageBubble({
       td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
       th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
     }
-  }, [isMine, people, onOpenUrl])
+  }, [isMine, people, onOpenUrl, onOpenFile])
 
   if (isMine) {
     const hasText = Boolean(message.text.trim())
@@ -500,7 +476,7 @@ export function MessageBubble({
         <div className="bubble bubble-md">
           <MessageAttachmentsView attachments={message.attachments} />
           {hasText ? (
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml components={markdownComponents}>
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>
               {message.text}
             </ReactMarkdown>
           ) : null}

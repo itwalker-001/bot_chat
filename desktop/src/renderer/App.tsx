@@ -48,7 +48,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import type { BotSkillInfo } from '@shared/ipc'
+import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
 import {
   DEFAULT_PROJECT_ID,
   contextScopeLabels,
@@ -87,6 +87,7 @@ import {
 } from './components/Avatars'
 import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './components/ModelFields'
 import { BotDocDialog } from './components/BotDocDialog'
+import { FilePreviewDialog } from './components/FilePreviewDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ProjectRailList } from './components/ProjectRailList'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
@@ -271,6 +272,7 @@ export default function App() {
     onConfirm: () => Promise<void>
   } | null>(null)
   const [docModalOpen, setDocModalOpen] = useState(false)
+  const [filePreview, setFilePreview] = useState<FilePreviewInput | null>(null)
   const [docModalKind, setDocModalKind] = useState<'soul' | 'memory'>('soul')
   const [skillsModalOpen, setSkillsModalOpen] = useState(false)
   const [toolPolicyModalOpen, setToolPolicyModalOpen] = useState(false)
@@ -1608,7 +1610,8 @@ export default function App() {
                               </DropdownMenu.Root>
                             ))}
                         </div>
-                        <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} />
+                        <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview}
+                          onOpenFile={(href) => setFilePreview({ projectId: tab.projectId ?? effectiveProjectId, href })} />
                         <MessageToolTrace
                           message={m}
                           expandedToolIds={expandedToolIds}
@@ -2382,7 +2385,8 @@ export default function App() {
                                     <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
                                     <span>{m.time}</span>
                                   </div>
-                                  <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} />
+                                  <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview}
+                                    onOpenFile={(href) => setFilePreview({ projectId: conversation.projectId ?? effectiveProjectId, href })} />
                                   {m.sender !== 'me' && !m.streaming && m.failed && m.sourceMessageId && (() => {
                                     const source = visible.find((item) => item.id === m.sourceMessageId)
                                     if (!source?.routes?.some((route) => route.botId === m.sender)) return null
@@ -3184,6 +3188,12 @@ export default function App() {
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
+
+        {filePreview && <FilePreviewDialog key={`${filePreview.projectId}:${filePreview.href}`} input={filePreview}
+          onClose={() => setFilePreview(null)} onOpenUrl={(url, opts) => {
+            openUrlInPreview(url, opts)
+            setFilePreview(null)
+          }} />}
 
         {/* Bot SOUL.md / MEMORY.md Modal */}
         {people[activeBotId] && (

@@ -313,23 +313,51 @@ export class SshPool {
     })
   }
 
-  private readSftpBuffer(sftp: SFTPWrapper, remotePath: string): Promise<Buffer> {
+  private readSftpBuffer(sftp: SFTPWrapper, remotePath: string, maxBytes?: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const rs = sftp.createReadStream(remotePath)
       const chunks: Buffer[] = []
+      let total = 0
       let settled = false
+      const timer = maxBytes === undefined ? undefined : setTimeout(() => {
+        done(new Error('读取远程文件超时'))
+        rs.destroy()
+      }, 15_000)
       const done = (err?: Error) => {
         if (settled) return
         settled = true
+        if (timer) clearTimeout(timer)
         if (err) reject(err)
         else resolve(Buffer.concat(chunks))
       }
       rs.on('data', (chunk: Buffer | string) => {
-        chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+        const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+        total += buffer.length
+        if (maxBytes !== undefined && total > maxBytes) {
+          done(new Error('文件超过 2 MB，暂不支持预览'))
+          rs.destroy()
+          return
+        }
+        chunks.push(buffer)
       })
       rs.once('error', (err: Error) => done(err))
       rs.once('end', () => done())
     })
+  }
+
+  /** Read a bounded regular file through SFTP without executing its contents. */
+  async readFile(hostId: string, remotePath: string, maxBytes: number): Promise<Buffer> {
+    const sftp = await this.openSftp(hostId)
+    try {
+      const stat = await new Promise<import('ssh2').Stats>((resolve, reject) => {
+        sftp.stat(remotePath, (err, attrs) => err ? reject(err) : resolve(attrs))
+      })
+      if (!stat.isFile()) throw new Error('目标不是普通文件')
+      if (stat.size > maxBytes) throw new Error('文件超过 2 MB，暂不支持预览')
+      return await this.readSftpBuffer(sftp, remotePath, maxBytes)
+    } finally {
+      sftp.end()
+    }
   }
 
   private readdirSftp(

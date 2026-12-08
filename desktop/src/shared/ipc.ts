@@ -240,6 +240,17 @@ export type TerminalPasteResult =
   | { kind: 'empty' }
   | { kind: 'error'; error: string }
 
+export interface FilePreviewInput {
+  projectId: string
+  href: string
+  /** Absolute path of the document containing a relative link. */
+  basePath?: string
+}
+
+export type FilePreviewResult =
+  | { ok: true; path: string; content: string; markdown: boolean; line?: number; column?: number }
+  | { ok: false; error: string }
+
 export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
@@ -252,6 +263,7 @@ export const IPC_CHANNELS = {
   STORAGE_GET_INFO: 'storage:getInfo',
   STORAGE_PICK_DIR: 'storage:pickDir',
   STORAGE_CHANGE_DIR: 'storage:changeDir',
+  FILES_READ_PREVIEW: 'files:readPreview',
 
   PROXY_GET: 'proxy:get',
   PROXY_SET: 'proxy:set',
@@ -349,6 +361,9 @@ export interface DesktopApi {
       nextDir: string
       mode: 'move' | 'switch'
     }): Promise<{ ok: boolean; dataDir: string; error?: string }>
+  }
+  files: {
+    readPreview(input: FilePreviewInput): Promise<FilePreviewResult>
   }
   proxy: {
     get(): Promise<ProxyConfig>
