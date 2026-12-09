@@ -27,6 +27,7 @@
   --bg-elevated: #ffffff;
   --bg-hover: rgba(24, 24, 27, 0.045);
   --bg-active: #ececf0;
+  --bg-active-solid: #ececf0;
   --bg-overlay: rgba(9, 9, 11, 0.45);
 
   /* Borders */
@@ -103,6 +104,7 @@
   --bg-elevated: #1a1a20;
   --bg-hover: rgba(255, 255, 255, 0.055);
   --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-active-solid: #26262d;
   --bg-overlay: rgba(0, 0, 0, 0.68);
 
   /* Borders */
@@ -112,9 +114,9 @@
 
   /* Text */
   --text-primary: #f4f4f5;
-  --text-secondary: #b4b4be;
-  --text-muted: #848491;
-  --text-faint: #5e5e6a;
+  --text-secondary: #b8b8c4;
+  --text-muted: #9696a5;
+  --text-faint: #767686;
 
   /* Accent (Bright Linear Indigo) */
   --accent: #7380ec;
@@ -895,7 +897,7 @@ body.is-dragging-project * {
 .conversation-item.selected {
   border-color: transparent;
   background:
-    linear-gradient(var(--bg-active), var(--bg-active)) padding-box,
+    linear-gradient(var(--bg-active-solid), var(--bg-active-solid)) padding-box,
     conic-gradient(
       from var(--aurora-angle),
       color-mix(in srgb, var(--accent) 24%, var(--border)) 0deg,
@@ -1076,6 +1078,22 @@ body.is-dragging-project * {
 .accessory-coffee { background: #ffedd5; color: #9a3412; }
 .accessory-heart { background: #fee2e2; color: #b91c1c; }
 .accessory-compass { background: #e0f2fe; color: #0369a1; }
+
+:root[data-theme="dark"] .avatar.coral { background: #3b1c20; color: #fca5a5; }
+:root[data-theme="dark"] .avatar.blue { background: #1e2340; color: #a5b4fc; }
+:root[data-theme="dark"] .avatar.green { background: #163022; color: #86efac; }
+:root[data-theme="dark"] .avatar.gold { background: #332714; color: #fcd34d; }
+
+:root[data-theme="dark"] .accessory-code { background: #232846; color: #a5b4fc; }
+:root[data-theme="dark"] .accessory-shield { background: #173124; color: #6ee7b7; }
+:root[data-theme="dark"] .accessory-sparkle { background: #332917; color: #fcd34d; }
+:root[data-theme="dark"] .accessory-rocket { background: #382317; color: #fdba74; }
+:root[data-theme="dark"] .accessory-palette { background: #381e2c; color: #f9a8d4; }
+:root[data-theme="dark"] .accessory-flower { background: #381e2c; color: #f9a8d4; }
+:root[data-theme="dark"] .accessory-music { background: #2b2142; color: #c4b5fd; }
+:root[data-theme="dark"] .accessory-coffee { background: #362519; color: #fdba74; }
+:root[data-theme="dark"] .accessory-heart { background: #3b1d22; color: #fca5a5; }
+:root[data-theme="dark"] .accessory-compass { background: #172e3d; color: #7dd3fc; }
 .accessory-option.accessory-none { background: var(--bg-subtle); color: var(--text-muted); }
 
 /* Sidebar Footer Host Switcher */
@@ -1744,7 +1762,7 @@ body.is-dragging-project * {
 .direct-tab.tab-active {
   border-color: transparent;
   background:
-    linear-gradient(var(--bg-active), var(--bg-active)) padding-box,
+    linear-gradient(var(--bg-active-solid), var(--bg-active-solid)) padding-box,
     conic-gradient(
       from var(--aurora-angle),
       color-mix(in srgb, var(--accent) 28%, var(--border)) 0deg,
@@ -4367,7 +4385,7 @@ body.is-dragging-project * {
   display: block;
   margin-top: 5px;
   font-size: 11px;
-  color: var(--ink-muted);
+  color: var(--text-muted);
   word-break: break-all;
 }
 
