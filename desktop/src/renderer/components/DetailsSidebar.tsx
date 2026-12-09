@@ -161,10 +161,9 @@ export function DetailsSidebar({
                     {content}
                   </div>
                 ) : (
-                  <Tooltip content={`进入 ${p?.name ?? 'Bot'} 私聊`}><button
+                  <Tooltip key={id} content={`进入 ${p?.name ?? 'Bot'} 私聊`}><button
                     type="button"
                     className={`group-member-card ${isStreaming ? 'is-streaming' : ''}`}
-                    key={id}
                     onClick={() => void onStartDirect(id)}
                   >
                     {content}
@@ -333,8 +332,7 @@ export function DetailsSidebar({
             <div className="field-label">配饰</div>
             <div className="accessory-list">
               {accessories.map((item) => (
-                <Tooltip content={item.label}><button
-                  key={item.id}
+                <Tooltip key={item.id} content={item.label}><button
                   type="button"
                   aria-label={item.label}
                   aria-pressed={(activeBot.accessory ?? 'none') === item.id}

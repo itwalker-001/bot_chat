@@ -247,8 +247,7 @@ export const TurnDiffRollupCard = memo(function TurnDiffRollupCard({
                 ? FileMinus2
                 : FilePen
           return (
-            <Tooltip content={file.path}><button
-              key={file.path}
+            <Tooltip key={file.path} content={file.path}><button
               type="button"
               className="turn-diff-row"
               onClick={() => onOpenFileDiff?.(toGitEntry(file))}

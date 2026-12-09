@@ -114,11 +114,13 @@ export function ConversationSidebar({
               </button></Tooltip>
             )}
             <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <Tooltip content="新建聊天或 Bot"><button className="icon-btn"  aria-label="新建聊天">
-                  <Plus size={19} />
-                </button></Tooltip>
-              </DropdownMenu.Trigger>
+              <Tooltip content="新建聊天或 Bot">
+                <DropdownMenu.Trigger asChild>
+                  <button className="icon-btn" aria-label="新建聊天">
+                    <Plus size={19} />
+                  </button>
+                </DropdownMenu.Trigger>
+              </Tooltip>
               <DropdownMenu.Portal>
                 <DropdownMenu.Content className="popup" sideOffset={6} align="end">
                   <DropdownMenu.Item className="popup-item" onSelect={onOpenCreateGroup}>

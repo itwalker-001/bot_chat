@@ -148,9 +148,8 @@ export function AvatarChoices({
               const preset = `${style.id}:${seed}`
               const chosen = selected === preset || (style.id === 'beam' && selected === seed)
               return (
-                <Tooltip content={`${style.label} ${seed}`}><button
+                <Tooltip key={preset} content={`${style.label} ${seed}`}><button
                   type="button"
-                  key={preset}
                   className={`avatar-choice ${chosen ? 'chosen-avatar' : ''}`}
                   aria-label={`${style.label} ${seed}`}
                   aria-pressed={chosen}

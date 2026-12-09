@@ -284,8 +284,7 @@ export function GitChangesSidebar({
     const isStaged = entry.area === 'staged'
 
     return (
-      <Tooltip content={entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path}><div
-        key={key}
+      <Tooltip key={key} content={entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path}><div
         role="button"
         tabIndex={0}
         className={`git-file-row ${isActive ? 'is-active' : ''}`}

@@ -121,19 +121,21 @@ export function WorkspacePopover({
   return (
     <>
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild>
-        <Tooltip content="按需为当前会话绑定项目工作目录与 Git Worktree"><button type="button" className="workspace-pill" >
-          <FolderGit2 size={13} />
-          <code>{boundCwd || '未绑定工作目录'}</code>
-          {tab.branch && (
-            <span className={isCurrentManagedWorktree ? 'branch-tag worktree-tag' : 'branch-tag'}>
-              <GitBranch size={11} />
-              {tab.branch}
-            </span>
-          )}
-          <ChevronDown size={12} />
-        </button></Tooltip>
-      </Popover.Trigger>
+      <Tooltip content="按需为当前会话绑定项目工作目录与 Git Worktree">
+        <Popover.Trigger asChild>
+          <button type="button" className="workspace-pill">
+            <FolderGit2 size={13} />
+            <code>{boundCwd || '未绑定工作目录'}</code>
+            {tab.branch && (
+              <span className={isCurrentManagedWorktree ? 'branch-tag worktree-tag' : 'branch-tag'}>
+                <GitBranch size={11} />
+                {tab.branch}
+              </span>
+            )}
+            <ChevronDown size={12} />
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
       <Popover.Portal>
         <Popover.Content className="workspace-popover worktree-popover" align="start" sideOffset={6}>
           <div className="model-popover-head">

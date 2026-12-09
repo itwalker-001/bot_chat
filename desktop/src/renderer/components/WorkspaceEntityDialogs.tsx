@@ -488,8 +488,7 @@ export function WorkspaceEntityDialogs({
             {logoError && <p className="logo-error">{logoError}</p>}
             <div className="accessory-list">
               {accessories.map((a) => (
-                <Tooltip content={a.label}><button
-                  key={a.id}
+                <Tooltip key={a.id} content={a.label}><button
                   aria-label={a.label}
                   aria-pressed={newBotAccessory === a.id}
                   className={`accessory-option accessory-${a.id} ${newBotAccessory === a.id ? 'chosen-accessory' : ''}`}

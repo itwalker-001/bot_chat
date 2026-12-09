@@ -66,8 +66,7 @@ function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachme
       <div className="msg-attachments">
         {attachments.map((att) =>
           att.kind === 'image' && att.previewDataUrl ? (
-            <Tooltip content={`点击查看大图：${att.name}`}><button
-              key={att.id}
+            <Tooltip key={att.id} content={`点击查看大图：${att.name}`}><button
               type="button"
               className="msg-attach-img-btn"
               onClick={() => setLightboxItem({ src: att.previewDataUrl!, name: att.name })}
@@ -75,7 +74,7 @@ function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachme
               <img className="msg-attach-img" src={att.previewDataUrl} alt={att.name} loading="lazy" decoding="async" />
             </button></Tooltip>
           ) : (
-            <Tooltip content={att.path}><span className="msg-attach-file" key={att.id} >
+            <Tooltip key={att.id} content={att.path}><span className="msg-attach-file">
               <FileText size={13} />
               <span className="msg-attach-file-name">{att.name}</span>
               <small>{formatFileSize(att.size)}</small>
@@ -383,7 +382,7 @@ export const MessageBubble = memo(function MessageBubble({
           {message.targetHosts?.length ? (
             <div className="msg-target-hosts" aria-label="临时授权目标主机">
               {message.targetHosts.map((host) => (
-                <Tooltip content={host.address || host.name}><span className="msg-host-badge" key={host.id} >
+                <Tooltip key={host.id} content={host.address || host.name}><span className="msg-host-badge">
                   <Server size={11} />
                   <span>@主机:{host.name}</span>
                 </span></Tooltip>
@@ -932,8 +931,7 @@ function InteractionCardView({
         <div className="approval-actions">
           {dynamicOptions ? (
             dynamicOptions.map((opt) => (
-              <Tooltip content={opt.description}><button
-                key={opt.id}
+              <Tooltip key={opt.id} content={opt.description}><button
                 type="button"
                 className={approvalOptionClass(opt)}
                 onClick={() => onResolve(messageId, { kind: 'option', optionId: opt.id })}

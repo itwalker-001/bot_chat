@@ -1315,7 +1315,7 @@ export default function App() {
     return (
       <div className="composer-elements" aria-label="待发送网页元素">
         {elements.map((element) => (
-          <Tooltip content={`${element.pageUrl}\n${element.selector}`}><span className="composer-element-chip" key={element.id} >
+          <Tooltip key={element.id} content={`${element.pageUrl}\n${element.selector}`}><span className="composer-element-chip">
             <MousePointer2 size={12} />
             <span>{element.tagName} · {element.text || element.selector}</span>
             <button type="button" aria-label={`移除网页元素 ${element.tagName}`}
@@ -1382,10 +1382,8 @@ export default function App() {
     return (
       <div className="composer-target-hosts" aria-label="临时授权目标主机">
         {targetHosts.map((host) => (
-          <Tooltip content={`本轮临时授权目标主机：${host.name} (${host.address || host.host || ''})\n发送时生成临时 SSH/SCP 句柄并在本轮结束后自动销毁，点击 × 解除关联`}><span
+          <Tooltip key={host.id} content={`本轮临时授权目标主机：${host.name} (${host.address || host.host || ''})\n发送时生成临时 SSH/SCP 句柄并在本轮结束后自动销毁，点击 × 解除关联`}><span
             className="composer-host-chip"
-            key={host.id}
-
           >
             <Server size={12} />
             <span className="composer-host-chip-label">@主机:{host.name}</span>
@@ -2176,19 +2174,21 @@ export default function App() {
                   </div>
                   <div className="composer-actions">
                     <Popover.Root key={`${botId}-${tab.id}`}>
-                      <Popover.Trigger asChild>
-                        <Tooltip content={`${engineNames[tabEngine] ?? tabEngine} · 切换当前聊天的适配器与模型`}><button
-                          type="button"
-                          className={`composer-model ${!tabModel.trim() ? 'is-unset' : ''}`}
-                          aria-label="选择适配器和模型"
-                        >
-                          <EngineIcon engine={tabEngine} />
-                          <span>
-                            {displayModel(tabEngine, tabModel, modelsByEngine[tabEngine])}
-                          </span>
-                          <ChevronDown size={14} />
-                        </button></Tooltip>
-                      </Popover.Trigger>
+                      <Tooltip content={`${engineNames[tabEngine] ?? tabEngine} · 切换当前聊天的适配器与模型`}>
+                        <Popover.Trigger asChild>
+                          <button
+                            type="button"
+                            className={`composer-model ${!tabModel.trim() ? 'is-unset' : ''}`}
+                            aria-label="选择适配器和模型"
+                          >
+                            <EngineIcon engine={tabEngine} />
+                            <span>
+                              {displayModel(tabEngine, tabModel, modelsByEngine[tabEngine])}
+                            </span>
+                            <ChevronDown size={14} />
+                          </button>
+                        </Popover.Trigger>
+                      </Tooltip>
                       <Popover.Portal>
                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
                           <ModelFields
@@ -2279,8 +2279,7 @@ export default function App() {
             .map((p) => {
               const isStreaming = streamingProjectIds.has(p.id)
               return (
-                <Tooltip content={`${p.name}（新建项目时可复制的基础 Bot 模板）`} side="right"><button
-                  key={p.id}
+                <Tooltip key={p.id} content={`${p.name}（新建项目时可复制的基础 Bot 模板）`} side="right"><button
                   type="button"
                   className={`rail-project-btn has-logo is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
                   aria-label={p.name}
@@ -2497,8 +2496,7 @@ export default function App() {
                         (isSecondary && focusedPane === 'secondary')
                       const isTabBusy = streamingTabIds.has(tab.id)
                       return (
-                        <Tooltip content="双击重命名聊天"><div
-                          key={tab.id}
+                        <Tooltip key={tab.id} content="双击重命名聊天"><div
                           role="tab"
                           aria-selected={isPrimary || isSecondary}
                           className={`direct-tab ${isCurrentFocused ? 'tab-active' : isPrimary || isSecondary ? 'tab-visible' : ''} ${isTabBusy ? 'is-streaming' : ''}`}
@@ -2578,13 +2576,15 @@ export default function App() {
                       </button></Tooltip>
                     )}
                     <DropdownMenu.Root>
-                      <DropdownMenu.Trigger asChild>
-                        <Tooltip content="新建 AI 聊天或 CLI 终端"><button type="button" className="tab-add-btn"  aria-label="新建聊天">
-                          <Plus size={14} />
-                          <span>新聊天</span>
-                          <ChevronDown size={12} />
-                        </button></Tooltip>
-                      </DropdownMenu.Trigger>
+                      <Tooltip content="新建 AI 聊天或 CLI 终端">
+                        <DropdownMenu.Trigger asChild>
+                          <button type="button" className="tab-add-btn" aria-label="新建聊天">
+                            <Plus size={14} />
+                            <span>新聊天</span>
+                            <ChevronDown size={12} />
+                          </button>
+                        </DropdownMenu.Trigger>
+                      </Tooltip>
                       <DropdownMenu.Portal>
                         <DropdownMenu.Content className="popup tab-add-popup" sideOffset={6} align="end">
                           <DropdownMenu.Item
@@ -3231,14 +3231,16 @@ export default function App() {
                                   const ready = available && Boolean(model.trim()) && known
                                   return (
                                     <Popover.Root key={id}>
-                                      <Popover.Trigger asChild>
-                                        <Tooltip content={`@${bot.name} · ${ready ? `${engineNames[engine] ?? engine} · ${model}` : '模型未就绪'} · 选择模型`}><button type="button" className={`composer-model group-composer-model ${ready ? '' : 'is-unset'}`}
-                                          aria-label={`为 ${bot.name} 选择适配器和模型`}>
-                                          <EngineIcon engine={engine} />
-                                          <span>@{bot.name} · {ready ? displayModel(engine, model, modelsByEngine[engine]) : '未选模型'}</span>
-                                          <ChevronDown size={14} />
-                                        </button></Tooltip>
-                                      </Popover.Trigger>
+                                      <Tooltip content={`@${bot.name} · ${ready ? `${engineNames[engine] ?? engine} · ${model}` : '模型未就绪'} · 选择模型`}>
+                                        <Popover.Trigger asChild>
+                                          <button type="button" className={`composer-model group-composer-model ${ready ? '' : 'is-unset'}`}
+                                            aria-label={`为 ${bot.name} 选择适配器和模型`}>
+                                            <EngineIcon engine={engine} />
+                                            <span>@{bot.name} · {ready ? displayModel(engine, model, modelsByEngine[engine]) : '未选模型'}</span>
+                                            <ChevronDown size={14} />
+                                          </button>
+                                        </Popover.Trigger>
+                                      </Tooltip>
                                       <Popover.Portal>
                                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
                                           <ModelFields key={`${effectiveProjectId}:${activeProject?.hostId ?? 'local'}`}

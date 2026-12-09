@@ -207,17 +207,19 @@ export function ThinkingLevelPicker({
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild>
-        <Tooltip content={`思考等级：${thinkingLevelLabels[activeLevel]}`}><button
-          type="button"
-          className={`composer-effort ${activeLevel ? 'is-custom' : ''}`}
-          aria-label="选择思考等级"
-        >
-          <EffortBars level={activeLevel} />
-          <span>{thinkingLevelLabels[activeLevel]}</span>
-          <ChevronDown size={12} />
-        </button></Tooltip>
-      </Popover.Trigger>
+      <Tooltip content={`思考等级：${thinkingLevelLabels[activeLevel]}`}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={`composer-effort ${activeLevel ? 'is-custom' : ''}`}
+            aria-label="选择思考等级"
+          >
+            <EffortBars level={activeLevel} />
+            <span>{thinkingLevelLabels[activeLevel]}</span>
+            <ChevronDown size={12} />
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
       <Popover.Portal>
         <Popover.Content className="effort-popover" align="end" side="top" sideOffset={10}>
           <div className="effort-popover-head">
@@ -426,8 +428,7 @@ export function ModelFields({
             const active = installed && engine === id
             const name = engineNames[id] ?? id
             return (
-              <Tooltip content={installed ? name : `${name}（当前主机未安装，不可用）`}><button
-                key={id}
+              <Tooltip key={id} content={installed ? name : `${name}（当前主机未安装，不可用）`}><button
                 type="button"
                 role="tab"
                 disabled={!installed}

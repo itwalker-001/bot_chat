@@ -378,8 +378,7 @@ export function BrowserPreviewPane({
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id
             return (
-              <Tooltip content={tab.url || tab.title}><div
-                key={tab.id}
+              <Tooltip key={tab.id} content={tab.url || tab.title}><div
                 role="tab"
                 aria-selected={isActive}
                 className={`browser-tab ${isActive ? 'is-active' : ''}`}

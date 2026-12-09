@@ -193,17 +193,19 @@ function GitBranchSwitcher({
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!switchingBranch) setOpen(next) }}>
-      <Popover.Trigger asChild>
-        <Tooltip content={`Git 分支：${branchName}（点击切换）`}><button
-          type="button"
-          className={`composer-status-branch is-clickable ${open ? 'is-open' : ''}`}
-          disabled={!hostReady}
-        >
-          <GitBranch size={11} />
-          <span>{branchName}</span>
-          <ChevronDown size={10} className="branch-chevron" />
-        </button></Tooltip>
-      </Popover.Trigger>
+      <Tooltip content={`Git 分支：${branchName}（点击切换）`}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={`composer-status-branch is-clickable ${open ? 'is-open' : ''}`}
+            disabled={!hostReady}
+          >
+            <GitBranch size={11} />
+            <span>{branchName}</span>
+            <ChevronDown size={10} className="branch-chevron" />
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
       <Popover.Portal>
         <Popover.Content
           className="git-branch-popover"
@@ -483,21 +485,25 @@ function GitWorktreePopover({
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
-      <Popover.Trigger asChild>
-        <Tooltip content={
-            isInManagedWorktree
-              ? '当前标签页正使用独立 Git Worktree 隔离目录（点击管理或切回主仓库）'
-              : '可选：按需为当前标签页启用 Git Worktree 隔离目录'
-          }><button
-          type="button"
-          className={`composer-status-worktree ${isInManagedWorktree ? 'is-isolated' : ''} ${open ? 'is-open' : ''}`}
-          disabled={!hostReady}
-        >
-          <GitFork size={11} />
-          <span>{isInManagedWorktree ? (compact ? 'WT' : 'Worktree · 隔离') : (compact ? 'WT' : 'Worktree')}</span>
-          <ChevronDown size={10} className="branch-chevron" />
-        </button></Tooltip>
-      </Popover.Trigger>
+      <Tooltip
+        content={
+          isInManagedWorktree
+            ? '当前标签页正使用独立 Git Worktree 隔离目录（点击管理或切回主仓库）'
+            : '可选：按需为当前标签页启用 Git Worktree 隔离目录'
+        }
+      >
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={`composer-status-worktree ${isInManagedWorktree ? 'is-isolated' : ''} ${open ? 'is-open' : ''}`}
+            disabled={!hostReady}
+          >
+            <GitFork size={11} />
+            <span>{isInManagedWorktree ? (compact ? 'WT' : 'Worktree · 隔离') : (compact ? 'WT' : 'Worktree')}</span>
+            <ChevronDown size={10} className="branch-chevron" />
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
       <Popover.Portal>
         <Popover.Content
           className="git-branch-popover git-wt-popover"

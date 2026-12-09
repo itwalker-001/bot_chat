@@ -118,7 +118,7 @@ export function WikiPages({
         </div>
         <div className="wiki-pages-list">
           {pages.map((name) => (
-            <Tooltip content={name}><button key={name} type="button" className={`wiki-page-item${selected === name ? ' is-active' : ''}`}
+            <Tooltip key={name} content={name}><button type="button" className={`wiki-page-item${selected === name ? ' is-active' : ''}`}
                onClick={() => void selectPage(name)} aria-current={selected === name ? 'page' : undefined}>
               <FileText size={14} aria-hidden="true" />
               <span>{name}</span>
