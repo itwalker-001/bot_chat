@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy, X } from 'lucide-react'
+import { Tooltip } from './Tooltip'
 
 async function copyImageToClipboard(dataUrl: string): Promise<boolean> {
   if (!dataUrl) return false
@@ -71,10 +72,9 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name?: stri
       aria-label={name || '图片预览'}
       onClick={onClose}
     >
-      <button
+      <Tooltip content="关闭 (Esc)"><button
         type="button"
         className="image-lightbox-close"
-        title="关闭 (Esc)"
         aria-label="关闭预览"
         onClick={(e) => {
           e.stopPropagation()
@@ -82,18 +82,17 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name?: stri
         }}
       >
         <X size={18} />
-      </button>
+      </button></Tooltip>
       <img src={src} alt={name || '图片预览'} onClick={(e) => e.stopPropagation()} />
       <div className="image-lightbox-bar" onClick={(e) => e.stopPropagation()}>
-        <button
+        <Tooltip content="复制图片 (Ctrl/Cmd+C)"><button
           type="button"
           className={`image-lightbox-copy-btn${copied ? ' copied' : ''}`}
-          title="复制图片 (Ctrl/Cmd+C)"
           onClick={() => void handleCopyImage()}
         >
           {copied ? <Check size={15} /> : <Copy size={15} />}
           <span>{copied ? '已复制到剪贴板' : '复制图片'}</span>
-        </button>
+        </button></Tooltip>
       </div>
     </div>
   )

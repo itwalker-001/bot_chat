@@ -3,6 +3,7 @@ import { ChevronRight, FileDiff, FileMinus2, FilePen, FilePlus2 } from 'lucide-r
 import type { GitChangeEntry } from '../../shared/git-changes'
 import type { ToolCallItem } from '../../shared/types'
 import { DiffLineStats } from './GitChangesSidebar'
+import { Tooltip } from './Tooltip'
 
 export interface TurnChangedFile {
   path: string
@@ -246,11 +247,10 @@ export const TurnDiffRollupCard = memo(function TurnDiffRollupCard({
                 ? FileMinus2
                 : FilePen
           return (
-            <button
+            <Tooltip content={file.path}><button
               key={file.path}
               type="button"
               className="turn-diff-row"
-              title={file.path}
               onClick={() => onOpenFileDiff?.(toGitEntry(file))}
             >
               <Icon size={13} className={`turn-diff-row-icon kind-${file.kind}`} />
@@ -260,7 +260,7 @@ export const TurnDiffRollupCard = memo(function TurnDiffRollupCard({
                 <DiffLineStats added={file.added} removed={file.removed} />
                 <ChevronRight size={12} className="turn-diff-row-chevron" />
               </span>
-            </button>
+            </button></Tooltip>
           )
         })}
 

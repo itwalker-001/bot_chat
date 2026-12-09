@@ -5,6 +5,7 @@ import type { FilePreviewInput } from '@shared/ipc'
 import { isFileLink } from '@shared/file-links'
 import { buildDocumentImageCacheKey, documentImageCache } from '../store/document-image-cache'
 import { ImageLightbox } from './ImageLightbox'
+import { Tooltip } from './Tooltip'
 
 export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
   src: string
@@ -68,7 +69,7 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
     ) : !url ? (
       <span className="document-image-status" role="status"><Loader2 size={16} className="spin-icon" />正在读取图片…</span>
     ) : (
-      <button ref={triggerRef} type="button" className="document-image-trigger" title={`点击查看大图：${name}`}
+      <Tooltip content={`点击查看大图：${name}`}><button ref={triggerRef} type="button" className="document-image-trigger"
         onClick={(event) => { event.preventDefault(); event.stopPropagation(); setExpanded(true) }}>
         <img
           src={url}
@@ -81,7 +82,7 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
             setResult({ key, error: '图片加载失败或格式无效' })
           }}
         />
-      </button>
+      </button></Tooltip>
     )}
     {expanded && url && createPortal(<ImageLightbox src={url} name={name} onClose={() => setExpanded(false)} />,
       triggerRef.current?.closest('.dialog') ?? document.body)}

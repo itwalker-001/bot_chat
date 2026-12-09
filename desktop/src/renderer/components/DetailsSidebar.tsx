@@ -24,6 +24,7 @@ import { BotProfileTextField } from './BotProfileTextField'
 import type { ConfirmDialogState } from './BotSkillsDialog'
 import { BotWorkingDirField } from './BotWorkingDirField'
 import { formatToolPolicySummary } from './ToolPolicyDialog'
+import { Tooltip } from './Tooltip'
 
 export interface DetailsSidebarProps {
   conversation: Conversation | undefined
@@ -98,9 +99,9 @@ export function DetailsSidebar({
       <aside className="details group-details">
         <div className="details-header">
           <span>群详情</span>
-          <button className="icon-btn" title="关闭详情" onClick={onClose}>
+          <Tooltip content="关闭详情"><button className="icon-btn"  onClick={onClose}>
             <X size={17} />
-          </button>
+          </button></Tooltip>
         </div>
         <div className="details-scroll">
           <div className="group-identity">
@@ -160,15 +161,14 @@ export function DetailsSidebar({
                     {content}
                   </div>
                 ) : (
-                  <button
+                  <Tooltip content={`进入 ${p?.name ?? 'Bot'} 私聊`}><button
                     type="button"
                     className={`group-member-card ${isStreaming ? 'is-streaming' : ''}`}
                     key={id}
-                    title={`进入 ${p?.name ?? 'Bot'} 私聊`}
                     onClick={() => void onStartDirect(id)}
                   >
                     {content}
-                  </button>
+                  </button></Tooltip>
                 )
               })}
             </div>
@@ -183,10 +183,9 @@ export function DetailsSidebar({
                   const isPinned = (pinnedArtifacts[conversation.id] ?? []).some((a) => a.id === art.id)
                   return (
                     <div className={`group-artifact-row ${isPinned ? 'pinned' : ''}`} key={art.id}>
-                      <button
+                      <Tooltip content={isPinned ? '点击取消引用' : '点击附加到输入框以引用交接'}><button
                         type="button"
                         className="group-artifact-select"
-                        title={isPinned ? '点击取消引用' : '点击附加到输入框以引用交接'}
                         onClick={() =>
                           isPinned
                             ? onUnpinArtifact(conversation.id, art.id)
@@ -205,12 +204,11 @@ export function DetailsSidebar({
                           <small>{art.ref}</small>
                         </span>
                         {isPinned && <span className="group-artifact-pinned-tag">已引用</span>}
-                      </button>
+                      </button></Tooltip>
                       <div className="group-artifact-actions">
-                        <button
+                        <Tooltip content={isPinned ? '取消引用' : '引用到输入框'}><button
                           type="button"
                           className={`group-artifact-action-btn ${isPinned ? 'is-active' : ''}`}
-                          title={isPinned ? '取消引用' : '引用到输入框'}
                           aria-label={isPinned ? '取消引用' : '引用到输入框'}
                           onClick={() =>
                             isPinned
@@ -219,11 +217,10 @@ export function DetailsSidebar({
                           }
                         >
                           <Paperclip size={12} />
-                        </button>
-                        <button
+                        </button></Tooltip>
+                        <Tooltip content={`移除群产物「${art.title}」`}><button
                           type="button"
                           className="group-artifact-action-btn is-danger"
-                          title={`移除群产物「${art.title}」`}
                           aria-label={`移除群产物 ${art.title}`}
                           onClick={() => {
                             onRequestConfirm({
@@ -238,7 +235,7 @@ export function DetailsSidebar({
                           }}
                         >
                           <Trash2 size={12} />
-                        </button>
+                        </button></Tooltip>
                       </div>
                     </div>
                   )
@@ -260,9 +257,9 @@ export function DetailsSidebar({
     <aside className="details bot-details">
       <div className="details-header">
         <span>Bot 详情</span>
-        <button className="icon-btn" title="关闭详情" onClick={onClose}>
+        <Tooltip content="关闭详情"><button className="icon-btn"  onClick={onClose}>
           <X size={17} />
-        </button>
+        </button></Tooltip>
       </div>
       <div className="bot-identity">
         <Avatar id={activeBotId} />
@@ -270,15 +267,14 @@ export function DetailsSidebar({
           <strong>{activeBot.name}</strong>
           <span>{activeBot.role}</span>
         </div>
-        <button
+        <Tooltip content="删除 Bot"><button
           type="button"
           className="icon-btn bot-delete-btn"
-          title="删除 Bot"
           aria-label="删除 Bot"
           onClick={onDeleteBot}
         >
           <Trash2 size={16} />
-        </button>
+        </button></Tooltip>
       </div>
       <div className="bot-detail-tabs" role="tablist" aria-label="Bot 详情视图">
         <button
@@ -337,10 +333,9 @@ export function DetailsSidebar({
             <div className="field-label">配饰</div>
             <div className="accessory-list">
               {accessories.map((item) => (
-                <button
+                <Tooltip content={item.label}><button
                   key={item.id}
                   type="button"
-                  title={item.label}
                   aria-label={item.label}
                   aria-pressed={(activeBot.accessory ?? 'none') === item.id}
                   className={
@@ -350,7 +345,7 @@ export function DetailsSidebar({
                   onClick={() => void onUpdateBot(activeBotId, { accessory: item.id })}
                 >
                   {item.icon ? <item.icon size={19} strokeWidth={2.2} /> : <X size={16} />}
-                </button>
+                </button></Tooltip>
               ))}
             </div>
           </section>
@@ -424,28 +419,36 @@ export function DetailsSidebar({
             <div className="feature-field-title">
               <span>能力与权限</span>
             </div>
-            <div className="setting-rows">
+            <div className="runtime-list bot-doc-list">
               <button
                 type="button"
-                className="setting-row-btn"
+                className="runtime-row"
                 onClick={() => onOpenSkillsModal(activeBotId)}
               >
-                <Code2 size={17} />
-                <span>Skills</span>
-                <small>
-                  {botSkillsCount > 0 ? `已装 ${botSkillsCount} 个` : '未安装'}
-                </small>
-                <ChevronRight size={15} className="setting-row-chevron" />
+                <span className="runtime-mark skills-mark">
+                  <Code2 size={16} />
+                </span>
+                <span className="runtime-row-text">
+                  <strong>Skills</strong>
+                  <small>
+                    {botSkillsCount > 0 ? `已安装 ${botSkillsCount} 个专属技能` : '未安装 · 点击管理 Bot 专属技能'}
+                  </small>
+                </span>
+                <ChevronRight size={16} />
               </button>
               <button
                 type="button"
-                className="setting-row-btn"
+                className="runtime-row"
                 onClick={onOpenToolPolicyModal}
               >
-                <ShieldCheck size={17} />
-                <span>Tools 权限</span>
-                <small>{formatToolPolicySummary(activeBot.toolPolicy)}</small>
-                <ChevronRight size={15} className="setting-row-chevron" />
+                <span className="runtime-mark tools-mark">
+                  <ShieldCheck size={16} />
+                </span>
+                <span className="runtime-row-text">
+                  <strong>Tools 权限</strong>
+                  <small>{formatToolPolicySummary(activeBot.toolPolicy)}</small>
+                </span>
+                <ChevronRight size={16} />
               </button>
             </div>
           </section>

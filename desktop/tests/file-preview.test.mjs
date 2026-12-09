@@ -28,8 +28,12 @@ const { MessageBubble } = load('../src/renderer/components/MessageCards.tsx')
 const { detectCodeLanguage, highlightCodeToLines, splitHighlightedLines } = load('../src/renderer/components/code-highlight.ts')
 const React = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
+const TooltipPrimitive = require('@radix-ui/react-tooltip')
 const local = { id: 'local', kind: 'local' }
 const input = (href, basePath) => ({ projectId: 'project', href, basePath })
+const renderWithTooltips = (element) => renderToStaticMarkup(
+  React.createElement(TooltipPrimitive.Provider, null, element),
+)
 
 test('file links accept project paths, encoded file URLs and source locations', () => {
   assert.deepEqual(parseFileLink('/home/project/doc.md:12:3'), { path: '/home/project/doc.md', line: 12, column: 3 })
@@ -53,15 +57,22 @@ test('Markdown routes file images through the image reader and rejects executabl
   assert.equal(transformDocumentUrl('file:///repo/image.png', 'src'), 'file:///repo/image.png')
   assert.equal(transformDocumentUrl('javascript:alert(1)', 'src'), '')
   assert.equal(transformDocumentUrl('data:text/html,unsafe', 'src'), '')
-  const imageHtml = renderToStaticMarkup(React.createElement(MessageBubble, {
+  const imageHtml = renderWithTooltips(React.createElement(MessageBubble, {
     message: { id: 'm-image', sender: 'bot', text: '![图片](file:///repo/image.png)', time: '10:00' }, people: {}, projectId: 'project',
   }))
   assert.match(imageHtml, /正在读取图片/)
   assert.doesNotMatch(imageHtml, /<img[^>]*src="file:/)
-  const html = renderToStaticMarkup(React.createElement(MessageBubble, {
+  const html = renderWithTooltips(React.createElement(MessageBubble, {
     message: { id: 'm', sender: 'bot', text: '[方案](file:///repo/docs/plan.md)', time: '10:00' }, people: {}, onOpenFile() {},
   }))
   assert.match(html, /href="file:\/\/\/repo\/docs\/plan.md"/)
+})
+
+test('assistant Markdown preserves single line breaks between consecutive replies', () => {
+  const html = renderWithTooltips(React.createElement(MessageBubble, {
+    message: { id: 'm-lines', sender: 'bot-a', text: '第一条回复\n第二条回复', time: '10:00' }, people: {},
+  }))
+  assert.match(html, /第一条回复<br\/>\s*第二条回复/)
 })
 
 test('image preview preserves binary bytes and SVG content without attempting UTF-8 text decoding', async () => {
@@ -129,7 +140,7 @@ test('clicking files calls the document opener and web links retain Ctrl/Cmd ext
   const Link = documentLinkRenderer((...args) => opened.push(['web', ...args]), (href) => opened.push(['file', href]))
   const click = (href, extra = {}) => {
     const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, ...extra }
-    Link({ href, children: 'link' }).props.onClick(event)
+    Link({ href, children: 'link' }).props.children.props.onClick(event)
     return event
   }
   assert.equal(click('docs/plan.md').defaultPrevented, true)

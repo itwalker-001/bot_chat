@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Check, FolderOpen, HardDrive, Upload, X } from 'lucide-react'
 import type { HostConfig, ProxyConfig } from '../../shared/types'
 import { Avatar, AvatarChoices } from './Avatars'
+import { Tooltip } from './Tooltip'
 
 export interface AppSettingsDialogProps {
   open: boolean
@@ -146,7 +147,7 @@ export function AppSettingsDialog({
             >
               本地存储
               {hasPendingStorageChange && (
-                <span className="tab-dirty-dot" title="目录变更待应用" aria-hidden="true" />
+                <Tooltip content="目录变更待应用"><span className="tab-dirty-dot"  aria-hidden="true" /></Tooltip>
               )}
             </button>
             <button

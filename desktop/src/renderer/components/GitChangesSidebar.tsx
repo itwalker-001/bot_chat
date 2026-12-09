@@ -25,6 +25,7 @@ import type {
   GitStatusSummary,
 } from '../../shared/git-changes'
 import type { ConfirmDialogState } from './BotSkillsDialog'
+import { Tooltip } from './Tooltip'
 
 export interface GitChangesSidebarProps {
   open: boolean
@@ -283,13 +284,12 @@ export function GitChangesSidebar({
     const isStaged = entry.area === 'staged'
 
     return (
-      <div
+      <Tooltip content={entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path}><div
         key={key}
         role="button"
         tabIndex={0}
         className={`git-file-row ${isActive ? 'is-active' : ''}`}
         style={{ paddingLeft: `${12 + depth * 14}px` }}
-        title={entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path}
         onClick={() => onOpenFileDiff(entry)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -311,10 +311,9 @@ export function GitChangesSidebar({
         </div>
         <div className="git-row-actions" onClick={(e) => e.stopPropagation()}>
           {!isStaged && (
-            <button
+            <Tooltip content={isUntracked ? '删除未跟踪文件' : '放弃改动'}><button
               type="button"
               className="git-row-action-btn"
-              title={isUntracked ? '删除未跟踪文件' : '放弃改动'}
               disabled={busy}
               onClick={() =>
                 confirmDiscard(
@@ -324,31 +323,29 @@ export function GitChangesSidebar({
               }
             >
               {isUntracked ? <Trash2 size={12} /> : <Undo2 size={12} />}
-            </button>
+            </button></Tooltip>
           )}
           {!isStaged ? (
-            <button
+            <Tooltip content="暂存 (Stage)"><button
               type="button"
               className="git-row-action-btn"
-              title="暂存 (Stage)"
               disabled={busy}
               onClick={() => void onStagePaths([entry.path])}
             >
               <Plus size={13} />
-            </button>
+            </button></Tooltip>
           ) : (
-            <button
+            <Tooltip content="取消暂存 (Unstage)"><button
               type="button"
               className="git-row-action-btn"
-              title="取消暂存 (Unstage)"
               disabled={busy}
               onClick={() => void onUnstagePaths([entry.path])}
             >
               <Minus size={13} />
-            </button>
+            </button></Tooltip>
           )}
         </div>
-      </div>
+      </div></Tooltip>
     )
   }
 
@@ -361,10 +358,9 @@ export function GitChangesSidebar({
           {allEntries.length > 0 && <span className="git-changes-count-pill">{allEntries.length}</span>}
         </div>
         <div className="git-changes-header-tools">
-          <button
+          <Tooltip content="筛选文件"><button
             type="button"
             className={`icon-btn git-tool-btn ${filterOpen || normalizedQuery ? 'selected-tool' : ''}`}
-            title="筛选文件"
             aria-label="筛选文件"
             onClick={() => {
               setFilterOpen((v) => {
@@ -374,38 +370,36 @@ export function GitChangesSidebar({
             }}
           >
             <Search size={14} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}><button
             type="button"
             className="icon-btn git-tool-btn"
-            title={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}
             aria-label={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}
             onClick={() => setViewMode((m) => (m === 'list' ? 'tree' : 'list'))}
           >
             {viewMode === 'tree' ? <List size={14} /> : <ListTree size={14} />}
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content="刷新变更状态"><button
             type="button"
             className="icon-btn git-tool-btn"
-            title="刷新变更状态"
             aria-label="刷新变更状态"
             disabled={loading || busy}
             onClick={onRefresh}
           >
             <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
-          </button>
-          <button type="button" className="icon-btn git-tool-btn" title="关闭变更面板" onClick={onClose}>
+          </button></Tooltip>
+          <Tooltip content="关闭变更面板"><button type="button" className="icon-btn git-tool-btn"  onClick={onClose}>
             <X size={15} />
-          </button>
+          </button></Tooltip>
         </div>
       </div>
 
       {summary?.isGitRepo && (
         <div className="git-changes-subheader">
-          <span className="git-branch-chip" title={summary.repoRoot || cwd}>
+          <Tooltip content={summary.repoRoot || cwd}><span className="git-branch-chip" >
             <GitBranch size={12} />
             <span>{summary.branch || 'HEAD'}</span>
-          </span>
+          </span></Tooltip>
           <div className="git-subheader-right">
             <DiffLineStats added={totalStats.added} removed={totalStats.removed} />
             {allEntries.length > 0 && (
@@ -503,10 +497,9 @@ export function GitChangesSidebar({
                   <div className="git-section-actions">
                     {section.id === 'changes' && !normalizedQuery && (
                       <>
-                        <button
+                        <Tooltip content="放弃全部未暂存改动"><button
                           type="button"
                           className="git-row-action-btn"
-                          title="放弃全部未暂存改动"
                           disabled={busy}
                           onClick={() =>
                             confirmDiscard(
@@ -520,28 +513,26 @@ export function GitChangesSidebar({
                           }
                         >
                           <Undo2 size={12} />
-                        </button>
-                        <button
+                        </button></Tooltip>
+                        <Tooltip content="暂存全部更改"><button
                           type="button"
                           className="git-row-action-btn"
-                          title="暂存全部更改"
                           disabled={busy}
                           onClick={() => void onStagePaths(section.entries.map((e) => e.path))}
                         >
                           <Plus size={13} />
-                        </button>
+                        </button></Tooltip>
                       </>
                     )}
                     {section.id === 'staged' && !normalizedQuery && (
-                      <button
+                      <Tooltip content="全部取消暂存"><button
                         type="button"
                         className="git-row-action-btn"
-                        title="全部取消暂存"
                         disabled={busy}
                         onClick={() => void onUnstagePaths(section.entries.map((e) => e.path))}
                       >
                         <Minus size={13} />
-                      </button>
+                      </button></Tooltip>
                     )}
                     <button
                       type="button"

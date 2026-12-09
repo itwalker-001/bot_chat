@@ -12,6 +12,7 @@ import {
 import type { GitRepoInfo } from '@shared/ipc'
 import type { DirectTab, HostConfig } from '@shared/types'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
+import { Tooltip } from './Tooltip'
 
 export function WorkspacePopover({
   tab,
@@ -121,7 +122,7 @@ export function WorkspacePopover({
     <>
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <button type="button" className="workspace-pill" title="按需为当前会话绑定项目工作目录与 Git Worktree">
+        <Tooltip content="按需为当前会话绑定项目工作目录与 Git Worktree"><button type="button" className="workspace-pill" >
           <FolderGit2 size={13} />
           <code>{boundCwd || '未绑定工作目录'}</code>
           {tab.branch && (
@@ -131,7 +132,7 @@ export function WorkspacePopover({
             </span>
           )}
           <ChevronDown size={12} />
-        </button>
+        </button></Tooltip>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content className="workspace-popover worktree-popover" align="start" sideOffset={6}>
@@ -152,19 +153,17 @@ export function WorkspacePopover({
               onChange={(e) => void onUpdateTab({ ...tab, cwd: e.target.value })}
             />
             {activeHost.kind === 'remote' ? (
-              <button
+              <Tooltip content="浏览远程主机目录"><button
                 type="button"
                 className="button-secondary remote-browse-trigger"
-                title="浏览远程主机目录"
                 onClick={() => setRemoteBrowserOpen(true)}
               >
                 <FolderOpen size={14} /> 浏览
-              </button>
+              </button></Tooltip>
             ) : (
-              <button
+              <Tooltip content="选择本地目录"><button
                 type="button"
                 className="button-secondary"
-                title="选择本地目录"
                 onClick={async () => {
                   const picked = await onPickLocalDir()
                   if (picked) {
@@ -174,7 +173,7 @@ export function WorkspacePopover({
                 }}
               >
                 <FolderOpen size={14} />
-              </button>
+              </button></Tooltip>
             )}
           </div>
 
@@ -193,15 +192,14 @@ export function WorkspacePopover({
             <div className="worktree-section">
               <div className="worktree-section-head">
                 <strong>Git Worktree 并行隔离</strong>
-                <button
+                <Tooltip content="刷新 Git 状态"><button
                   type="button"
                   className="icon-btn worktree-refresh-btn"
-                  title="刷新 Git 状态"
                   disabled={inspecting}
                   onClick={() => void inspectRepo(boundCwd)}
                 >
                   <RefreshCw size={12} className={inspecting ? 'spin-icon' : ''} />
-                </button>
+                </button></Tooltip>
               </div>
 
               {inspecting ? (
@@ -256,15 +254,14 @@ export function WorkspacePopover({
                             {wt.isManaged && <small className="managed-tag">隔离</small>}
                           </button>
                           {wt.isManaged && (
-                            <button
+                            <Tooltip content="清理此 Worktree"><button
                               type="button"
                               className="icon-btn worktree-remove-btn"
-                              title="清理此 Worktree"
                               disabled={removingPath === wt.path}
                               onClick={() => void handleRemoveWorktree(wt.path)}
                             >
                               <Trash2 size={12} />
-                            </button>
+                            </button></Tooltip>
                           )}
                         </div>
                       ))}

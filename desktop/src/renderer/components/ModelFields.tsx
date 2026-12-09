@@ -18,6 +18,7 @@ import {
   type ThinkingLevel,
 } from '@shared/types'
 import type { ModelOption } from '@shared/events'
+import { Tooltip } from './Tooltip'
 
 const EFFORT_ID_RE = /^(.+)-(low|medium|high|xhigh)$/
 
@@ -207,16 +208,15 @@ export function ThinkingLevelPicker({
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <button
+        <Tooltip content={`思考等级：${thinkingLevelLabels[activeLevel]}`}><button
           type="button"
           className={`composer-effort ${activeLevel ? 'is-custom' : ''}`}
-          title={`思考等级：${thinkingLevelLabels[activeLevel]}`}
           aria-label="选择思考等级"
         >
           <EffortBars level={activeLevel} />
           <span>{thinkingLevelLabels[activeLevel]}</span>
           <ChevronDown size={12} />
-        </button>
+        </button></Tooltip>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content className="effort-popover" align="end" side="top" sideOffset={10}>
@@ -276,26 +276,24 @@ export function MarkdownEditor({
           {label}
         </label>
         <div className="markdown-modes" role="group" aria-label={`${label} 视图`}>
-          <button
+          <Tooltip content="预览"><button
             type="button"
             className={mode === 'preview' ? 'selected-tool' : ''}
-            title="预览"
             aria-label={`${label} 预览`}
             aria-pressed={mode === 'preview'}
             onClick={() => setMode('preview')}
           >
             <Eye size={17} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content="源码"><button
             type="button"
             className={mode === 'source' ? 'selected-tool' : ''}
-            title="源码"
             aria-label={`${label} 源码`}
             aria-pressed={mode === 'source'}
             onClick={() => setMode('source')}
           >
             <Code2 size={17} />
-          </button>
+          </button></Tooltip>
         </div>
       </div>
       {mode === 'source' ? (
@@ -428,7 +426,7 @@ export function ModelFields({
             const active = installed && engine === id
             const name = engineNames[id] ?? id
             return (
-              <button
+              <Tooltip content={installed ? name : `${name}（当前主机未安装，不可用）`}><button
                 key={id}
                 type="button"
                 role="tab"
@@ -436,7 +434,6 @@ export function ModelFields({
                 aria-selected={active}
                 aria-disabled={!installed}
                 aria-label={installed ? name : `${name}（未安装）`}
-                title={installed ? name : `${name}（当前主机未安装，不可用）`}
                 className={`model-adapter-tab ${active ? 'active' : ''} ${!installed ? 'is-missing' : ''}`}
                 onClick={() => {
                   if (!installed) return
@@ -447,18 +444,17 @@ export function ModelFields({
                 }}
               >
                 <EngineIcon engine={id} />
-              </button>
+              </button></Tooltip>
             )
           })}
         </div>
-        <span className="model-active-engine-name" title={engineNames[engine] ?? engine}>
+        <Tooltip content={engineNames[engine] ?? engine}><span className="model-active-engine-name" >
           {engineAvailable ? (engineNames[engine] ?? engine) : '未检测到可用适配器'}
-        </span>
+        </span></Tooltip>
         {onRefreshModels && engineAvailable && (
-          <button
+          <Tooltip content="刷新可用模型"><button
             type="button"
             className="runtime-refresh-btn"
-            title="刷新可用模型"
             disabled={refreshing}
             onClick={() => {
               setRefreshing(true)
@@ -466,7 +462,7 @@ export function ModelFields({
             }}
           >
             <RefreshCw size={12} className={refreshing ? 'spin-icon' : ''} />
-          </button>
+          </button></Tooltip>
         )}
       </div>
 
@@ -532,13 +528,12 @@ export function ModelFields({
                   <span className="model-option-name">{option.label}</span>
                   {option.sub && (
                     isMicuBrand({ id: option.id, name: option.sub }) ? (
-                      <span
+                      <Tooltip content={option.sub}><span
                         className="model-option-provider is-icon-only"
-                        title={option.sub}
                         aria-label={option.sub}
                       >
                         <RelayBrandIcon id={option.id} name={option.sub} size={15} />
-                      </span>
+                      </span></Tooltip>
                     ) : (
                       <span className="model-option-provider">{option.sub}</span>
                     )

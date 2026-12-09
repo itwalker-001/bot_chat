@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { GitBranch, MessageSquare, Plus, Search, TerminalSquare, Trash2, X } from 'lucide-react'
 import type { SessionHistoryItem } from '@shared/ipc'
+import { Tooltip } from './Tooltip'
 
 interface SessionHistoryViewProps {
   projectId: string
@@ -143,7 +144,7 @@ export function SessionHistoryView({
                 >
                   <div className="session-history-row-icon">
                     {isStreaming ? (
-                      <span className="session-history-live-dot" title="生成中" />
+                      <Tooltip content="生成中"><span className="session-history-live-dot"  /></Tooltip>
                     ) : it.kind === 'terminal' ? (
                       <TerminalSquare size={15} />
                     ) : (
@@ -168,10 +169,9 @@ export function SessionHistoryView({
                       </div>
                       <span className="session-history-row-time">{timeLabel}</span>
                       {!isCurrent && (
-                        <button
+                        <Tooltip content="永久删除该聊天"><button
                           type="button"
                           className="session-history-delete-btn"
-                          title="永久删除该聊天"
                           aria-label={`永久删除聊天 ${displayTitle}`}
                           onClick={(e) => {
                             e.stopPropagation()
@@ -179,7 +179,7 @@ export function SessionHistoryView({
                           }}
                         >
                           <Trash2 size={13} />
-                        </button>
+                        </button></Tooltip>
                       )}
                     </div>
                     <p className="session-history-row-preview">{preview}</p>

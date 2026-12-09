@@ -23,6 +23,7 @@ import type { CliRelayEngine } from '../../shared/cli-relay'
 import { applyPiMicuPreset, type PiRelayConfigSource } from '../../shared/pi-relay-preset'
 import { CliAdapterRelayPanel } from './CliAdapterRelayPanel'
 import { EngineIcon, RelayBrandIcon } from './ModelFields'
+import { Tooltip } from './Tooltip'
 
 type AdapterTabId = 'pi' | CliRelayEngine
 
@@ -503,15 +504,14 @@ export function PiRelaySettings({
                                 <span className="pi-relay-secret-saved-tag">已保存密钥</span>
                               )}
                             </div>
-                            <button
+                            <Tooltip content="删除此 Key"><button
                               type="button"
                               className="remote-host-icon-btn is-danger"
-                              title="删除此 Key"
                               aria-label="删除 Key"
                               onClick={() => removeKey(key)}
                             >
                               <Trash2 size={14} />
-                            </button>
+                            </button></Tooltip>
                           </div>
 
                           <div className="pi-relay-grid-2">
@@ -588,27 +588,25 @@ export function PiRelaySettings({
                                       />
                                     </label>
                                     <div className="pi-relay-model-side-actions">
-                                      <button
+                                      <Tooltip content="从 models.dev 自动填入显示名、上下文窗口、最大输出与能力"><button
                                         type="button"
                                         className="button-secondary pi-relay-lookup-btn"
                                         disabled={!m.id.trim() || isLookingUp}
-                                        title="从 models.dev 自动填入显示名、上下文窗口、最大输出与能力"
                                         onClick={() => void handleLookupModel(key.id, index, m.id)}
                                       >
                                         {isLookingUp ? <Loader2 size={12} className="spin" /> : <Wand2 size={12} />}
                                         {isLookingUp ? '查询中…' : '填入信息'}
-                                      </button>
-                                      <button
+                                      </button></Tooltip>
+                                      <Tooltip content="删除模型"><button
                                         type="button"
                                         className="remote-host-icon-btn is-danger pi-relay-model-del"
-                                        title="删除模型"
                                         aria-label="删除模型"
                                         onClick={() =>
                                           updateKey(key.id, { models: key.models.filter((_, idx) => idx !== index) })
                                         }
                                       >
                                         <Trash2 size={13} />
-                                      </button>
+                                      </button></Tooltip>
                                     </div>
                                   </div>
 
@@ -638,28 +636,26 @@ export function PiRelaySettings({
                                     <div className="pi-relay-mini-field">
                                       <span>能力</span>
                                       <div className="pi-relay-cap-group" role="group" aria-label="模型能力">
-                                        <button
+                                        <Tooltip content={`推理 / 思考（${m.reasoning ? '已开启' : '未开启'}）`}><button
                                           type="button"
                                           role="checkbox"
                                           aria-checked={m.reasoning}
                                           aria-label="推理 / 思考"
-                                          title={`推理 / 思考（${m.reasoning ? '已开启' : '未开启'}）`}
                                           className={`pi-relay-cap-icon-btn ${m.reasoning ? 'is-on' : ''}`}
                                           onClick={() => updateModel(key.id, index, { reasoning: !m.reasoning })}
                                         >
                                           <Brain size={14} />
-                                        </button>
-                                        <button
+                                        </button></Tooltip>
+                                        <Tooltip content={`图片输入（${m.imageInput ? '已开启' : '未开启'}）`}><button
                                           type="button"
                                           role="checkbox"
                                           aria-checked={!!m.imageInput}
                                           aria-label="图片输入"
-                                          title={`图片输入（${m.imageInput ? '已开启' : '未开启'}）`}
                                           className={`pi-relay-cap-icon-btn ${m.imageInput ? 'is-on' : ''}`}
                                           onClick={() => updateModel(key.id, index, { imageInput: !m.imageInput })}
                                         >
                                           <ImageIcon size={14} />
-                                        </button>
+                                        </button></Tooltip>
                                       </div>
                                     </div>
                                   </div>
@@ -720,15 +716,14 @@ export function PiRelaySettings({
                           <strong>{p.name || p.providerId}</strong>
                           <span className="pi-relay-key-label-tag">{p.api}</span>
                           {p.hasSecret && <span className="pi-relay-secret-saved-tag">已配置密钥</span>}
-                          <button
+                          <Tooltip content={`删除 Provider ${p.providerId}（确认应用后生效）`}><button
                             type="button"
                             className="remote-host-icon-btn is-danger pi-relay-other-remove"
-                            title={`删除 Provider ${p.providerId}（确认应用后生效）`}
                             aria-label={`删除 Provider ${p.providerId}`}
                             onClick={() => removeOtherProvider(p)}
                           >
                             <Trash2 size={14} />
-                          </button>
+                          </button></Tooltip>
                         </div>
                         {p.baseUrl && <div className="pi-relay-other-url">{p.baseUrl}</div>}
                         <div className="pi-relay-other-models">

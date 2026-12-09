@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { Code2, FolderOpen, RefreshCw, Trash2, X } from 'lucide-react'
 import type { BotSkillInfo } from '../../shared/ipc'
+import { Tooltip } from './Tooltip'
 
 export interface ConfirmDialogState {
   title: string
@@ -96,7 +97,7 @@ export function BotSkillsDialog({
           </div>
 
           <div className="skills-path-bar">
-            <code title={botSkills.skillsDir}>{botSkills.skillsDir || '正在读取路径…'}</code>
+            <Tooltip content={botSkills.skillsDir}><code >{botSkills.skillsDir || '正在读取路径…'}</code></Tooltip>
             <button
               type="button"
               className="button-secondary skills-refresh-btn"
@@ -117,7 +118,7 @@ export function BotSkillsDialog({
           </div>
           {botSkills.remoteSkillsDir && (
             <div className="skills-path-bar">
-              <code title={botSkills.remoteSkillsDir}>远端同步：{botSkills.remoteSkillsDir}</code>
+              <Tooltip content={botSkills.remoteSkillsDir}><code >远端同步：{botSkills.remoteSkillsDir}</code></Tooltip>
             </div>
           )}
 
@@ -129,14 +130,13 @@ export function BotSkillsDialog({
                     <strong>{skill.name}</strong>
                     <div className="skill-item-actions">
                       <span className="skill-badge">已挂载</span>
-                      <button
+                      <Tooltip content={`卸载 ${skill.name}`}><button
                         type="button"
                         className="icon-btn skill-delete-btn"
-                        title={`卸载 ${skill.name}`}
                         onClick={() => onRequestRemoveSkill(skill)}
                       >
                         <Trash2 size={13} />
-                      </button>
+                      </button></Tooltip>
                     </div>
                   </div>
                   {skill.description && <p>{skill.description}</p>}

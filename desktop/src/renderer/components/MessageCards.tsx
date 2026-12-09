@@ -50,6 +50,7 @@ import type {
   MessageAttachment,
   Person,
 } from '@shared/types'
+import { Tooltip } from './Tooltip'
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -65,21 +66,20 @@ function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachme
       <div className="msg-attachments">
         {attachments.map((att) =>
           att.kind === 'image' && att.previewDataUrl ? (
-            <button
+            <Tooltip content={`点击查看大图：${att.name}`}><button
               key={att.id}
               type="button"
               className="msg-attach-img-btn"
-              title={`点击查看大图：${att.name}`}
               onClick={() => setLightboxItem({ src: att.previewDataUrl!, name: att.name })}
             >
               <img className="msg-attach-img" src={att.previewDataUrl} alt={att.name} loading="lazy" decoding="async" />
-            </button>
+            </button></Tooltip>
           ) : (
-            <span className="msg-attach-file" key={att.id} title={att.path}>
+            <Tooltip content={att.path}><span className="msg-attach-file" key={att.id} >
               <FileText size={13} />
               <span className="msg-attach-file-name">{att.name}</span>
               <small>{formatFileSize(att.size)}</small>
-            </span>
+            </span></Tooltip>
           ),
         )}
       </div>
@@ -207,10 +207,9 @@ function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre
   const { copied, triggerCopy } = useCopyState()
   return (
     <div className="md-code-block">
-      <button
+      <Tooltip content={copied ? '已复制代码' : '复制代码'}><button
         type="button"
         className={`md-code-copy-btn ${copied ? 'is-copied' : ''}`}
-        title={copied ? '已复制代码' : '复制代码'}
         aria-label={copied ? '已复制代码' : '复制代码'}
         onClick={() => void triggerCopy(extractTextContent(children).replace(/\n$/, ''))}
       >
@@ -225,7 +224,7 @@ function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre
             <span>复制</span>
           </>
         )}
-      </button>
+      </button></Tooltip>
       <pre {...props}>{children}</pre>
     </div>
   )
@@ -234,10 +233,9 @@ function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre
 function MessageCopyButton({ text }: { text: string }) {
   const { copied, triggerCopy } = useCopyState()
   return (
-    <button
+    <Tooltip content={copied ? '已复制消息' : '复制消息'}><button
       type="button"
       className={`msg-copy-btn ${copied ? 'is-copied' : ''}`}
-      title={copied ? '已复制消息' : '复制消息'}
       aria-label={copied ? '已复制消息' : '复制消息'}
       onClick={() => void triggerCopy(text)}
     >
@@ -252,7 +250,7 @@ function MessageCopyButton({ text }: { text: string }) {
           <span>复制</span>
         </>
       )}
-    </button>
+    </button></Tooltip>
   )
 }
 
@@ -292,7 +290,7 @@ function renderAssistantText(text: string, markdownComponents: Components, strea
     ) : (
       <ReactMarkdown
         key={`text-${idx}`}
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkSoftBreaks]}
         skipHtml
         urlTransform={transformDocumentUrl}
         components={markdownComponents}
@@ -385,10 +383,10 @@ export const MessageBubble = memo(function MessageBubble({
           {message.targetHosts?.length ? (
             <div className="msg-target-hosts" aria-label="临时授权目标主机">
               {message.targetHosts.map((host) => (
-                <span className="msg-host-badge" key={host.id} title={host.address || host.name}>
+                <Tooltip content={host.address || host.name}><span className="msg-host-badge" key={host.id} >
                   <Server size={11} />
                   <span>@主机:{host.name}</span>
-                </span>
+                </span></Tooltip>
               ))}
             </div>
           ) : null}
@@ -934,18 +932,17 @@ function InteractionCardView({
         <div className="approval-actions">
           {dynamicOptions ? (
             dynamicOptions.map((opt) => (
-              <button
+              <Tooltip content={opt.description}><button
                 key={opt.id}
                 type="button"
                 className={approvalOptionClass(opt)}
-                title={opt.description}
                 onClick={() => onResolve(messageId, { kind: 'option', optionId: opt.id })}
               >
                 {opt.intent === 'allow_once' || opt.intent === 'allow_session' || opt.intent === 'allow_always' ? (
                   <Check size={13} />
                 ) : null}
                 {opt.label}
-              </button>
+              </button></Tooltip>
             ))
           ) : (
             <>

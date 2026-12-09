@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { FileText, Plus, Trash2 } from 'lucide-react'
+import { Tooltip } from './Tooltip'
 
 export function WikiPages({
   open, scope, id, mode, onIndexChange,
@@ -113,22 +114,22 @@ export function WikiPages({
       <nav aria-label="记忆页面" className="wiki-pages-nav">
         <div className="wiki-pages-nav-head">
           <span>文件</span>
-          <button type="button" className="icon-btn" title="新增页面" aria-label="新增页面" onClick={() => void addPage()}><Plus size={15} /></button>
+          <Tooltip content="新增页面"><button type="button" className="icon-btn"  aria-label="新增页面" onClick={() => void addPage()}><Plus size={15} /></button></Tooltip>
         </div>
         <div className="wiki-pages-list">
           {pages.map((name) => (
-            <button key={name} type="button" className={`wiki-page-item${selected === name ? ' is-active' : ''}`}
-              title={name} onClick={() => void selectPage(name)} aria-current={selected === name ? 'page' : undefined}>
+            <Tooltip content={name}><button key={name} type="button" className={`wiki-page-item${selected === name ? ' is-active' : ''}`}
+               onClick={() => void selectPage(name)} aria-current={selected === name ? 'page' : undefined}>
               <FileText size={14} aria-hidden="true" />
               <span>{name}</span>
-            </button>
+            </button></Tooltip>
           ))}
         </div>
       </nav>
       <section className="wiki-pages-content" aria-label={selected}>
         <div className="wiki-pages-content-head">
-          <span className="wiki-pages-filename" title={selected}>{selected}</span>
-          {selected !== 'MEMORY.md' && <button type="button" className="icon-btn" title="删除页面" aria-label="删除页面" onClick={() => void removePage()}><Trash2 size={15} /></button>}
+          <Tooltip content={selected}><span className="wiki-pages-filename" >{selected}</span></Tooltip>
+          {selected !== 'MEMORY.md' && <Tooltip content="删除页面"><button type="button" className="icon-btn"  aria-label="删除页面" onClick={() => void removePage()}><Trash2 size={15} /></button></Tooltip>}
         </div>
         {error && <p role="alert" className="wiki-pages-error">{error}</p>}
         {mode === 'source' ? (

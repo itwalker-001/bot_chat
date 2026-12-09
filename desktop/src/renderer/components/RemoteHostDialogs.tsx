@@ -17,6 +17,7 @@ import {
 import type { UpsertHostInput } from '../../shared/ipc'
 import type { AuthMethod, HostConfig, Project } from '../../shared/types'
 import type { ConfirmDialogState } from './BotSkillsDialog'
+import { Tooltip } from './Tooltip'
 
 export interface RemoteHostDialogsProps {
   hostsOpen: boolean
@@ -184,9 +185,9 @@ export function RemoteHostDialogs({
                           <div className="remote-host-meta">
                             <span className="remote-host-chip">{authLabel}</span>
                             {h.proxyJump && (
-                              <span className="remote-host-chip" title={`跳板机: ${h.proxyJump}`}>
+                              <Tooltip content={`跳板机: ${h.proxyJump}`}><span className="remote-host-chip" >
                                 跳板机 · {h.proxyJump}
-                              </span>
+                              </span></Tooltip>
                             )}
                             <span className="remote-host-chip">
                               {boundCount > 0 ? `已绑定 ${boundCount} 个项目` : '未绑定项目'}
@@ -203,19 +204,17 @@ export function RemoteHostDialogs({
                             <Plug size={13} />
                             {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中…' : '连接'}
                           </button>
-                          <button
+                          <Tooltip content="编辑连接配置"><button
                             type="button"
                             className="remote-host-icon-btn"
-                            title="编辑连接配置"
                             aria-label={`编辑 ${h.name}`}
                             onClick={() => onOpenEditHostModal(h)}
                           >
                             <Pencil size={14} />
-                          </button>
-                          <button
+                          </button></Tooltip>
+                          <Tooltip content="删除远程主机"><button
                             type="button"
                             className="remote-host-icon-btn is-danger"
-                            title="删除远程主机"
                             aria-label={`删除 ${h.name}`}
                             onClick={() =>
                               onRequestConfirm({
@@ -227,7 +226,7 @@ export function RemoteHostDialogs({
                             }
                           >
                             <Trash2 size={14} />
-                          </button>
+                          </button></Tooltip>
                         </div>
                       </div>
                     )

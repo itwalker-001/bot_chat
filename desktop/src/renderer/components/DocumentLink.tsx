@@ -1,5 +1,6 @@
 import { defaultUrlTransform, type Components, type UrlTransform } from 'react-markdown'
 import { isFileLink } from '@shared/file-links'
+import { Tooltip } from './Tooltip'
 
 export const transformDocumentUrl: UrlTransform = (url, key) =>
   (key === 'href' || key === 'src') && isFileLink(url) ? url : defaultUrlTransform(url)
@@ -11,8 +12,7 @@ export function documentLinkRenderer(
   return function DocumentLink({ node: _node, href, children, onClick, ...props }) {
     const isWeb = Boolean(href && /^https?:\/\//i.test(href))
     return (
-      <a {...props} href={href}
-        title={isWeb ? `${href}\n点击在内置浏览器预览 · Ctrl/Cmd+点击在系统浏览器打开` : href}
+      <Tooltip content={isWeb ? `${href}\n点击在内置浏览器预览 · Ctrl/Cmd+点击在系统浏览器打开` : href}><a {...props} href={href}
         onClick={(event) => {
           onClick?.(event)
           if (event.defaultPrevented || !href || href.startsWith('#')) return
@@ -26,7 +26,7 @@ export function documentLinkRenderer(
             onOpenFile?.(href)
           }
         }}
-      >{children}</a>
+      >{children}</a></Tooltip>
     )
   }
 }

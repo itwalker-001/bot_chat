@@ -22,6 +22,7 @@ import { DEFAULT_PROJECT_ID, GENERAL_PROJECT_ID, type HostConfig, type Person, t
 import { Avatar } from './Avatars'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
 import { WikiPages } from './WikiPages'
+import { Tooltip } from './Tooltip'
 
 function pathBasename(input: string): string {
   const cleaned = input.trim().replace(/[\\/]+$/, '')
@@ -93,10 +94,9 @@ function ProjectAvatarInput({
 
   return (
     <div className="project-avatar-field">
-      <button
+      <Tooltip content="点击上传项目头像"><button
         type="button"
         className={`project-avatar-trigger ${logo ? 'has-logo' : ''}`}
-        title="点击上传项目头像"
         aria-label="上传项目头像"
         onClick={() => fileRef.current?.click()}
       >
@@ -104,7 +104,7 @@ function ProjectAvatarInput({
         <span className="project-avatar-overlay">
           <Camera size={14} />
         </span>
-      </button>
+      </button></Tooltip>
       <input
         ref={fileRef}
         type="file"
@@ -117,14 +117,13 @@ function ProjectAvatarInput({
         }}
       />
       {logo && (
-        <button
+        <Tooltip content="恢复文字头像"><button
           type="button"
           className="project-avatar-reset"
-          title="恢复文字头像"
           onClick={() => onChangeLogo('')}
         >
           <RotateCcw size={10} /> 恢复默认
-        </button>
+        </button></Tooltip>
       )}
     </div>
   )
@@ -204,17 +203,16 @@ function ProjectHostPicker({
               {selected.status === 'connected' ? '断开' : selected.status === 'connecting' ? '连接中' : '连接'}
             </button>
           )}
-          <button
+          <Tooltip content={locked ? '切换目录来源主机' : '选择目录来源主机'}><button
             type="button"
             className={`host-mini-btn host-switch-trigger ${menuOpen ? 'open' : ''}`}
             aria-expanded={menuOpen}
             aria-haspopup="listbox"
-            title={locked ? '切换目录来源主机' : '选择目录来源主机'}
             onClick={() => setMenuOpen((v) => !v)}
           >
             <span>{locked ? '更改' : '选择主机'}</span>
             <ChevronDown size={12} />
-          </button>
+          </button></Tooltip>
         </div>
       </div>
 
@@ -244,21 +242,19 @@ function ProjectHostPicker({
                 </div>
                 {h.kind === 'remote' && (
                   <div className="project-host-option-ops" onClick={(e) => e.stopPropagation()}>
-                    <button
+                    <Tooltip content="编辑远程主机"><button
                       type="button"
                       className="icon-btn-xs"
-                      title="编辑远程主机"
                       onClick={() => {
                         setMenuOpen(false)
                         onEditRemoteHost(h)
                       }}
                     >
                       <Pencil size={11} />
-                    </button>
-                    <button
+                    </button></Tooltip>
+                    <Tooltip content="删除远程主机"><button
                       type="button"
                       className="icon-btn-xs is-danger"
-                      title="删除远程主机"
                       onClick={() => {
                         setMenuOpen(false)
                         onRemoveRemoteHost(h)
@@ -266,7 +262,7 @@ function ProjectHostPicker({
                       }}
                     >
                       <Trash2 size={11} />
-                    </button>
+                    </button></Tooltip>
                   </div>
                 )}
                 {active && <Check size={13} className="project-host-option-check" />}
@@ -416,19 +412,17 @@ export function CreateProjectDialog({
               onChange={(e) => setRootPath(e.target.value)}
             />
             {selectedHost?.kind === 'remote' ? (
-              <button
+              <Tooltip content="浏览远程主机目录"><button
                 type="button"
                 className="button-secondary remote-browse-trigger"
-                title="浏览远程主机目录"
                 onClick={() => setRemoteBrowserOpen(true)}
               >
                 <FolderOpen size={14} /> 浏览
-              </button>
+              </button></Tooltip>
             ) : (
-              <button
+              <Tooltip content="选择本地目录"><button
                 type="button"
                 className="button-secondary"
-                title="选择本地目录"
                 onClick={async () => {
                   const picked = await onPickLocalDir()
                   if (picked) {
@@ -441,7 +435,7 @@ export function CreateProjectDialog({
                 }}
               >
                 <FolderOpen size={14} />
-              </button>
+              </button></Tooltip>
             )}
           </div>
 
@@ -557,26 +551,24 @@ export function ProjectMemoryDialog({
               项目 Wiki
             </span>
             <div className="markdown-modes" role="group" aria-label="项目记忆视图">
-              <button
+              <Tooltip content="预览"><button
                 type="button"
                 className={mode === 'preview' ? 'selected-tool' : ''}
-                title="预览"
                 aria-label="预览"
                 aria-pressed={mode === 'preview'}
                 onClick={() => setMode('preview')}
               >
                 <Eye size={15} />
-              </button>
-              <button
+              </button></Tooltip>
+              <Tooltip content="编辑源码"><button
                 type="button"
                 className={mode === 'source' ? 'selected-tool' : ''}
-                title="编辑源码"
                 aria-label="编辑源码"
                 aria-pressed={mode === 'source'}
                 onClick={() => setMode('source')}
               >
                 <Code2 size={15} />
-              </button>
+              </button></Tooltip>
             </div>
           </div>
 
@@ -725,26 +717,24 @@ export function ProjectSettingsDialog({
                   onChange={(e) => setRootPath(e.target.value)}
                 />
                 {selectedHost?.kind === 'remote' ? (
-                  <button
+                  <Tooltip content="浏览远程主机目录"><button
                     type="button"
                     className="button-secondary remote-browse-trigger"
-                    title="浏览远程主机目录"
                     onClick={() => setRemoteBrowserOpen(true)}
                   >
                     <FolderOpen size={14} /> 浏览
-                  </button>
+                  </button></Tooltip>
                 ) : (
-                  <button
+                  <Tooltip content="选择本地目录"><button
                     type="button"
                     className="button-secondary"
-                    title="选择本地目录"
                     onClick={async () => {
                       const picked = await onPickLocalDir()
                       if (picked) setRootPath(picked)
                     }}
                   >
                     <FolderOpen size={14} />
-                  </button>
+                  </button></Tooltip>
                 )}
               </div>
             </div>

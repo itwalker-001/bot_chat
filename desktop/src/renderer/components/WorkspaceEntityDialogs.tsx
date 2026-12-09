@@ -14,6 +14,7 @@ import type {
 import { Avatar, AvatarChoices, GeneratedAvatar, GroupAvatar, accessories } from './Avatars'
 import { BotWorkingDirField } from './BotWorkingDirField'
 import { ModelFields } from './ModelFields'
+import { Tooltip } from './Tooltip'
 
 export interface WorkspaceEntityDialogsProps {
   people: Record<string, Person>
@@ -238,10 +239,9 @@ export function WorkspaceEntityDialogs({
             {groupDraft && conversation && (
               <>
                 <div className="group-settings-identity">
-                  <button
+                  <Tooltip content="更换群 Logo"><button
                     className="group-logo-edit"
                     type="button"
-                    title="更换群 Logo"
                     aria-label="更换群 Logo"
                     onClick={() => groupLogoInputRef.current?.click()}
                   >
@@ -249,7 +249,7 @@ export function WorkspaceEntityDialogs({
                     <span className="group-logo-edit-icon">
                       <Upload size={12} />
                     </span>
-                  </button>
+                  </button></Tooltip>
                   <div className="group-settings-name-col">
                     <label className="field-label" htmlFor="group-edit-name">
                       群名称
@@ -488,16 +488,15 @@ export function WorkspaceEntityDialogs({
             {logoError && <p className="logo-error">{logoError}</p>}
             <div className="accessory-list">
               {accessories.map((a) => (
-                <button
+                <Tooltip content={a.label}><button
                   key={a.id}
-                  title={a.label}
                   aria-label={a.label}
                   aria-pressed={newBotAccessory === a.id}
                   className={`accessory-option accessory-${a.id} ${newBotAccessory === a.id ? 'chosen-accessory' : ''}`}
                   onClick={() => onNewBotAccessoryChange(a.id)}
                 >
                   {a.icon ? <a.icon size={19} strokeWidth={2.2} /> : <X size={16} />}
-                </button>
+                </button></Tooltip>
               ))}
             </div>
             <div className="dialog-actions">

@@ -22,6 +22,7 @@ import {
   type CliRelayProfileDraft,
 } from '@shared/cli-relay'
 import type { HostConfig } from '@shared/types'
+import { Tooltip } from './Tooltip'
 
 const ENGINE_META: Record<
   CliRelayEngine,
@@ -510,15 +511,15 @@ export function CliAdapterRelayPanel({
                   ) : null}
                 </div>
                 <div className="cli-relay-card-actions">
-                  <label
-                    className={`cli-official-switch ${enabledRelays.length === 0 && draft.officialEnabled ? 'is-locked' : ''}`}
-                    title={
+                  <Tooltip content={
                       enabledRelays.length === 0 && draft.officialEnabled
                         ? '请先启用至少一个中转站后再停用官方账号'
                         : draft.officialEnabled
                           ? '关闭后将在模型列表中隐藏官方模型，宿主机官方登录态仍保留'
                           : '开启后将在模型列表中显示官方模型'
-                    }
+                    }><label
+                    className={`cli-official-switch ${enabledRelays.length === 0 && draft.officialEnabled ? 'is-locked' : ''}`}
+
                   >
                     <input
                       type="checkbox"
@@ -527,7 +528,7 @@ export function CliAdapterRelayPanel({
                       onChange={(e) => handleToggleOfficialEnabled(e.target.checked)}
                     />
                     <span>启用官方</span>
-                  </label>
+                  </label></Tooltip>
                   <button
                     type="button"
                     className={
@@ -645,15 +646,15 @@ export function CliAdapterRelayPanel({
                             ) : null}
                           </div>
                           <div className="cli-relay-card-actions">
-                            <label
-                              className={`cli-official-switch ${isOnlyEnabledSource ? 'is-locked' : ''}`}
-                              title={
+                            <Tooltip content={
                                 isOnlyEnabledSource
                                   ? '至少需保持官方账号或一个中转站处于启用状态'
                                   : isEnabled
                                     ? '停用后将在模型列表中隐藏此中转站，配置与密钥保留'
                                     : '启用后将在模型列表中显示此中转站'
-                              }
+                              }><label
+                              className={`cli-official-switch ${isOnlyEnabledSource ? 'is-locked' : ''}`}
+
                             >
                               <input
                                 type="checkbox"
@@ -662,7 +663,7 @@ export function CliAdapterRelayPanel({
                                 onChange={(e) => handleToggleRelayEnabled(relay.id, e.target.checked)}
                               />
                               <span>启用</span>
-                            </label>
+                            </label></Tooltip>
                             <button
                               type="button"
                               className={
@@ -681,15 +682,14 @@ export function CliAdapterRelayPanel({
                                 '切换为默认'
                               )}
                             </button>
-                            <button
+                            <Tooltip content="删除此中转站（不影响官方账号）"><button
                               type="button"
                               className="remote-host-icon-btn is-danger"
-                              title="删除此中转站（不影响官方账号）"
                               aria-label="删除中转站"
                               onClick={() => removeRelay(relay.id)}
                             >
                               <Trash2 size={14} />
-                            </button>
+                            </button></Tooltip>
                           </div>
                         </div>
 
@@ -794,16 +794,15 @@ export function CliAdapterRelayPanel({
                               可用模型列表（{relay.models.length} 个）
                             </span>
                             {(engine === 'gemini' || engine === 'agy') && (
-                              <button
+                              <Tooltip content="向 Base URL 的 /v1beta/models 拉取可用模型"><button
                                 type="button"
                                 className="button-secondary pi-relay-lookup-btn"
                                 disabled={!relay.baseUrl.trim() || isFetching || isRemoteDisconnected}
-                                title="向 Base URL 的 /v1beta/models 拉取可用模型"
                                 onClick={() => void handleFetchGeminiModels(relay)}
                               >
                                 {isFetching ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
                                 {isFetching ? '拉取中…' : '拉取 /v1beta/models'}
-                              </button>
+                              </button></Tooltip>
                             )}
                           </div>
                           <textarea

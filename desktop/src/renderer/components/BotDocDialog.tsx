@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Code2, Eye, FileText, X } from 'lucide-react'
 import { WikiPages } from './WikiPages'
+import { Tooltip } from './Tooltip'
 
 export function BotDocDialog({
   open,
@@ -78,26 +79,24 @@ export function BotDocDialog({
             </div>
 
             <div className="markdown-modes" role="group" aria-label="文档视图">
-              <button
+              <Tooltip content="预览"><button
                 type="button"
                 className={mode === 'preview' ? 'selected-tool' : ''}
-                title="预览"
                 aria-label="预览"
                 aria-pressed={mode === 'preview'}
                 onClick={() => setMode('preview')}
               >
                 <Eye size={15} />
-              </button>
-              <button
+              </button></Tooltip>
+              <Tooltip content="编辑源码"><button
                 type="button"
                 className={mode === 'source' ? 'selected-tool' : ''}
-                title="编辑源码"
                 aria-label="编辑源码"
                 aria-pressed={mode === 'source'}
                 onClick={() => setMode('source')}
               >
                 <Code2 size={15} />
-              </button>
+              </button></Tooltip>
             </div>
           </div>
 

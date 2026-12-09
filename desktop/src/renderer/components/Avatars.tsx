@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import type { Accessory, Conversation, HostConfig, Person } from '@shared/types'
+import { Tooltip } from './Tooltip'
 
 export const PeopleContext = createContext<Record<string, Person>>({})
 
@@ -51,7 +52,7 @@ export function Avatar({ id, size = 'normal' }: { id: string; size?: 'normal' | 
   const p = useContext(PeopleContext)[id]
   const Badge = accessories.find((a) => a.id === p?.accessory)?.icon
   return (
-    <span className={`avatar-shell ${size === 'small' ? 'avatar-shell-small' : ''}`} title={p?.name}>
+    <Tooltip content={p?.name}><span className={`avatar-shell ${size === 'small' ? 'avatar-shell-small' : ''}`} >
       {p?.logo ? (
         <img className="avatar-image" src={p.logo} alt="" />
       ) : p?.id === 'me' && !p.avatarSeed ? (
@@ -64,7 +65,7 @@ export function Avatar({ id, size = 'normal' }: { id: string; size?: 'normal' | 
           <Badge size={size === 'small' ? 12 : 13} strokeWidth={2.4} />
         </span>
       )}
-    </span>
+    </span></Tooltip>
   )
 }
 
@@ -147,17 +148,16 @@ export function AvatarChoices({
               const preset = `${style.id}:${seed}`
               const chosen = selected === preset || (style.id === 'beam' && selected === seed)
               return (
-                <button
+                <Tooltip content={`${style.label} ${seed}`}><button
                   type="button"
                   key={preset}
                   className={`avatar-choice ${chosen ? 'chosen-avatar' : ''}`}
-                  title={`${style.label} ${seed}`}
                   aria-label={`${style.label} ${seed}`}
                   aria-pressed={chosen}
                   onClick={() => onSelect(preset)}
                 >
                   <GeneratedAvatar preset={preset} />
-                </button>
+                </button></Tooltip>
               )
             })}
           </div>

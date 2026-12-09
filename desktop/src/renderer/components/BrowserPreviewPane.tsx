@@ -18,6 +18,7 @@ import type { ElectronWebviewElement } from '../env'
 import type { FilePreviewInput } from '@shared/ipc'
 import { isHtmlPreviewUrl } from '@shared/html-preview'
 import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
+import { Tooltip } from './Tooltip'
 
 export interface BrowserPreviewTab {
   id: string
@@ -377,12 +378,11 @@ export function BrowserPreviewPane({
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id
             return (
-              <div
+              <Tooltip content={tab.url || tab.title}><div
                 key={tab.id}
                 role="tab"
                 aria-selected={isActive}
                 className={`browser-tab ${isActive ? 'is-active' : ''}`}
-                title={tab.url || tab.title}
                 onClick={() => onSelectTab(tab.id)}
               >
                 {tab.loading ? (
@@ -391,10 +391,9 @@ export function BrowserPreviewPane({
                   <Globe size={13} className="browser-tab-icon" />
                 )}
                 <span className="browser-tab-title">{tab.title || fallbackTabTitle(tab.url)}</span>
-                <button
+                <Tooltip content="关闭标签页"><button
                   type="button"
                   className="browser-tab-close"
-                  title="关闭标签页"
                   aria-label={`关闭标签页 ${tab.title || '新标签页'}`}
                   onClick={(e) => {
                     e.stopPropagation()
@@ -402,57 +401,52 @@ export function BrowserPreviewPane({
                   }}
                 >
                   <X size={12} />
-                </button>
-              </div>
+                </button></Tooltip>
+              </div></Tooltip>
             )
           })}
-          <button
+          <Tooltip content="新建浏览器标签页"><button
             type="button"
             className="browser-tab-add"
-            title="新建浏览器标签页"
             aria-label="新建浏览器标签页"
             onClick={onAddTab}
           >
             <Plus size={14} />
-          </button>
+          </button></Tooltip>
         </div>
-        <button
+        <Tooltip content="收起预览面板"><button
           type="button"
           className="browser-pane-close"
-          title="收起预览面板"
           aria-label="收起预览面板"
           onClick={onClosePane}
         >
           <PanelRightClose size={16} />
-        </button>
+        </button></Tooltip>
       </div>
 
       <div className="browser-toolbar">
         <div className="browser-nav-btns">
-          <button
+          <Tooltip content="后退"><button
             type="button"
             className="browser-tool-btn"
-            title="后退"
             aria-label="后退"
             disabled={!activeTab?.canGoBack}
             onClick={() => activeWebview?.goBack()}
           >
             <ArrowLeft size={15} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content="前进"><button
             type="button"
             className="browser-tool-btn"
-            title="前进"
             aria-label="前进"
             disabled={!activeTab?.canGoForward}
             onClick={() => activeWebview?.goForward()}
           >
             <ArrowRight size={15} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content={activeTab?.loading ? '停止加载' : '刷新'}><button
             type="button"
             className="browser-tool-btn"
-            title={activeTab?.loading ? '停止加载' : '刷新'}
             aria-label={activeTab?.loading ? '停止加载' : '刷新'}
             disabled={!activeTab?.url}
             onClick={() => {
@@ -462,7 +456,7 @@ export function BrowserPreviewPane({
             }}
           >
             {activeTab?.loading ? <X size={15} /> : <RotateCw size={14} />}
-          </button>
+          </button></Tooltip>
         </div>
 
         <form
@@ -486,21 +480,19 @@ export function BrowserPreviewPane({
           />
         </form>
 
-        <button
+        <Tooltip content={pickingTabId ? '取消选取元素（Esc）' : '选取页面元素到聊天框'}><button
           type="button"
           className={`browser-tool-btn ${pickingTabId === activeTab?.id ? 'is-picking' : ''}`}
-          title={pickingTabId ? '取消选取元素（Esc）' : '选取页面元素到聊天框'}
           aria-label={pickingTabId ? '取消选取元素' : '选取页面元素到聊天框'}
           aria-pressed={pickingTabId === activeTab?.id}
           disabled={!activeTab?.url || activeTab.loading}
           onClick={() => setPickingTabId((id) => id === activeTab?.id ? null : activeTab?.id ?? null)}
         >
           <MousePointer2 size={15} />
-        </button>
-        <button
+        </button></Tooltip>
+        <Tooltip content="在系统浏览器中打开"><button
           type="button"
           className="browser-tool-btn"
-          title="在系统浏览器中打开"
           aria-label="在系统浏览器中打开"
           disabled={!activeTab?.url || isHtmlPreviewUrl(activeTab.url)}
           onClick={() => {
@@ -510,7 +502,7 @@ export function BrowserPreviewPane({
           }}
         >
           <ExternalLink size={15} />
-        </button>
+        </button></Tooltip>
       </div>
 
       <div className="browser-viewport-toolbar" aria-label="网页预览尺寸">
@@ -534,15 +526,15 @@ export function BrowserPreviewPane({
         </DropdownMenu.Root>
         {viewport === 'custom' ? (
           <div className="browser-viewport-dimensions">
-            <input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={widthDraft}
-              aria-label="预览宽度（像素）" title="宽度（像素）" onChange={(e) => setWidthDraft(e.target.value)}
+            <Tooltip content="宽度（像素）"><input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={widthDraft}
+              aria-label="预览宽度（像素）"  onChange={(e) => setWidthDraft(e.target.value)}
               onBlur={() => commitDimension('width')}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></Tooltip>
             <span>×</span>
-            <input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={heightDraft}
-              aria-label="预览高度（像素）" title="高度（像素）" onChange={(e) => setHeightDraft(e.target.value)}
+            <Tooltip content="高度（像素）"><input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={heightDraft}
+              aria-label="预览高度（像素）"  onChange={(e) => setHeightDraft(e.target.value)}
               onBlur={() => commitDimension('height')}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></Tooltip>
           </div>
         ) : <span className="browser-viewport-size">{dimensions ? `${dimensions.width} × ${dimensions.height}` : '跟随面板'}</span>}
         <DropdownMenu.Root>

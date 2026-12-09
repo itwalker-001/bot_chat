@@ -8,6 +8,7 @@ import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import { DocumentImage } from './DocumentImage'
 import { highlightCodeToLines } from './code-highlight'
+import { Tooltip } from './Tooltip'
 
 export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   input: FilePreviewInput
@@ -101,7 +102,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                 {doc && !doc.markdown && !doc.imageDataUrl ? <FileCode2 size={16} /> : <FileText size={16} />}
                 {fileName}
               </Dialog.Title>
-              <Dialog.Description className="file-preview-path" title={filePath}>{filePath}</Dialog.Description>
+              <Tooltip content={filePath}><Dialog.Description className="file-preview-path" >{filePath}</Dialog.Description></Tooltip>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
           </div>
@@ -119,37 +120,35 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
               )}
             </div>
             <div className="markdown-modes" role="group" aria-label="文件视图">
-              <button type="button" className="icon-btn" title="重新读取" aria-label="重新读取文件"
-                disabled={!result} onClick={() => setRevision((value) => value + 1)}><RotateCw size={15} /></button>
+              <Tooltip content="重新读取"><button type="button" className="icon-btn"  aria-label="重新读取文件"
+                disabled={!result} onClick={() => setRevision((value) => value + 1)}><RotateCw size={15} /></button></Tooltip>
               {isCodeView && (
                 <>
-                  <button
+                  <Tooltip content={wordWrap ? '取消自动换行' : '自动换行'}><button
                     type="button"
                     className={wordWrap ? 'selected-tool' : ''}
-                    title={wordWrap ? '取消自动换行' : '自动换行'}
                     aria-label="切换自动换行"
                     aria-pressed={wordWrap}
                     onClick={() => setWordWrap((prev) => !prev)}
                   >
                     <WrapText size={15} />
-                  </button>
-                  <button
+                  </button></Tooltip>
+                  <Tooltip content={copied ? '已复制全文' : '复制全文'}><button
                     type="button"
                     className={copied ? 'selected-tool' : ''}
-                    title={copied ? '已复制全文' : '复制全文'}
                     aria-label="复制全文"
                     onClick={() => void handleCopy()}
                   >
                     {copied ? <Check size={15} /> : <Copy size={15} />}
-                  </button>
+                  </button></Tooltip>
                 </>
               )}
               {doc?.markdown && (
                 <>
-                  <button type="button" className={mode === 'preview' ? 'selected-tool' : ''}
-                    title="预览" aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button>
-                  <button type="button" className={mode === 'source' ? 'selected-tool' : ''}
-                    title="源码" aria-label="查看源码" aria-pressed={mode === 'source'} onClick={() => setMode('source')}><Code2 size={15} /></button>
+                  <Tooltip content="预览"><button type="button" className={mode === 'preview' ? 'selected-tool' : ''}
+                     aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button></Tooltip>
+                  <Tooltip content="源码"><button type="button" className={mode === 'source' ? 'selected-tool' : ''}
+                     aria-label="查看源码" aria-pressed={mode === 'source'} onClick={() => setMode('source')}><Code2 size={15} /></button></Tooltip>
                 </>
               )}
             </div>

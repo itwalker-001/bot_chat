@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as R
 import { createPortal } from 'react-dom'
 import { Plus } from 'lucide-react'
 import type { Project } from '@shared/types'
+import { Tooltip } from './Tooltip'
 
 interface ProjectRailListProps {
   projects: Project[]
@@ -179,7 +180,7 @@ export function ProjectRailList({
         return (
           <div key={p.id} className="rail-project-slot">
             {showIndicatorBefore && <div className="rail-drop-indicator is-before" aria-hidden="true" />}
-            <button
+            <Tooltip content={`${p.name}${p.rootPath ? ` · ${p.rootPath}` : ''}${projects.length > 1 ? '（可拖拽排序）' : ''}`} side="right"><button
               ref={(el) => {
                 if (el) {
                   buttonRefs.current.set(p.id, el)
@@ -189,7 +190,6 @@ export function ProjectRailList({
               }}
               type="button"
               className={`rail-project-btn ${p.logo ? 'has-logo' : ''} ${activeProjectId === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''} ${isDragging ? 'is-dragging' : ''}`}
-              title={`${p.name}${p.rootPath ? ` · ${p.rootPath}` : ''}${projects.length > 1 ? '（可拖拽排序）' : ''}`}
               aria-label={p.name}
               onPointerDown={(e) => startDragSession(e, p, index)}
               onKeyDown={(e) => handleKeyDown(e, index)}
@@ -203,20 +203,19 @@ export function ProjectRailList({
             >
               {p.logo ? <img src={p.logo} alt="" draggable={false} /> : <span>{p.initials}</span>}
               {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
-            </button>
+            </button></Tooltip>
             {showIndicatorAfter && <div className="rail-drop-indicator is-after" aria-hidden="true" />}
           </div>
         )
       })}
-      <button
+      <Tooltip content="新建项目空间" side="right"><button
         type="button"
         className="rail-project-add"
-        title="新建项目空间"
         aria-label="新建项目空间"
         onClick={onCreateProject}
       >
         <Plus size={17} />
-      </button>
+      </button></Tooltip>
 
       {dragState &&
         draggingProject &&

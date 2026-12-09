@@ -21,6 +21,7 @@ import {
 import type { GitRepoInfo } from '@shared/ipc'
 import type { EngineId } from '@shared/types'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
+import { Tooltip } from './Tooltip'
 
 interface ComposerStatusBarProps {
   execHostId: string
@@ -46,10 +47,10 @@ function StatusSegmentView({
   if (segment.kind === 'metric') {
     const tone = segment.tone ?? 'neutral'
     return (
-      <span className="composer-quota-seg" title={segment.tooltip || `${segment.label} ${segment.value}`}>
+      <Tooltip content={segment.tooltip || `${segment.label} ${segment.value}`}><span className="composer-quota-seg" >
         <span className="composer-quota-label">{segment.label}</span>
         <span className={`composer-quota-pct tone-${tone}`}>{segment.value}</span>
-      </span>
+      </span></Tooltip>
     )
   }
 
@@ -64,7 +65,7 @@ function StatusSegmentView({
   const tooltip = [segment.tooltip, resetText ? `重置 ${resetText}` : ''].filter(Boolean).join(' · ')
 
   return (
-    <span className="composer-quota-seg" title={tooltip}>
+    <Tooltip content={tooltip}><span className="composer-quota-seg" >
       <span className="composer-quota-label">{segment.label}</span>
       {pct !== null ? (
         <>
@@ -82,7 +83,7 @@ function StatusSegmentView({
         <span className="composer-quota-muted">N/A</span>
       )}
       {!compact && resetText && <span className="composer-quota-reset">{resetText}</span>}
-    </span>
+    </span></Tooltip>
   )
 }
 
@@ -193,16 +194,15 @@ function GitBranchSwitcher({
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!switchingBranch) setOpen(next) }}>
       <Popover.Trigger asChild>
-        <button
+        <Tooltip content={`Git 分支：${branchName}（点击切换）`}><button
           type="button"
           className={`composer-status-branch is-clickable ${open ? 'is-open' : ''}`}
-          title={`Git 分支：${branchName}（点击切换）`}
           disabled={!hostReady}
         >
           <GitBranch size={11} />
           <span>{branchName}</span>
           <ChevronDown size={10} className="branch-chevron" />
-        </button>
+        </button></Tooltip>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -238,15 +238,14 @@ function GitBranchSwitcher({
                 }
               }}
             />
-            <button
+            <Tooltip content="刷新分支列表"><button
               type="button"
               className="git-branch-refresh-btn"
-              title="刷新分支列表"
               disabled={loading || Boolean(switchingBranch)}
               onClick={() => void loadBranches()}
             >
               <RefreshCw size={12} className={loading ? 'spin' : ''} />
-            </button>
+            </button></Tooltip>
           </div>
 
           {error && <div className="git-branch-error">{error}</div>}
@@ -485,20 +484,19 @@ function GitWorktreePopover({
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
       <Popover.Trigger asChild>
-        <button
-          type="button"
-          className={`composer-status-worktree ${isInManagedWorktree ? 'is-isolated' : ''} ${open ? 'is-open' : ''}`}
-          title={
+        <Tooltip content={
             isInManagedWorktree
               ? '当前标签页正使用独立 Git Worktree 隔离目录（点击管理或切回主仓库）'
               : '可选：按需为当前标签页启用 Git Worktree 隔离目录'
-          }
+          }><button
+          type="button"
+          className={`composer-status-worktree ${isInManagedWorktree ? 'is-isolated' : ''} ${open ? 'is-open' : ''}`}
           disabled={!hostReady}
         >
           <GitFork size={11} />
           <span>{isInManagedWorktree ? (compact ? 'WT' : 'Worktree · 隔离') : (compact ? 'WT' : 'Worktree')}</span>
           <ChevronDown size={10} className="branch-chevron" />
-        </button>
+        </button></Tooltip>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -515,15 +513,14 @@ function GitWorktreePopover({
                 {isInManagedWorktree ? '隔离中' : '按需启用'}
               </span>
             </div>
-            <button
+            <Tooltip content="刷新 Worktree 列表"><button
               type="button"
               className="git-branch-refresh-btn"
-              title="刷新 Worktree 列表"
               disabled={loading || busy}
               onClick={() => void loadRepo(cwd)}
             >
               <RefreshCw size={12} className={loading ? 'spin' : ''} />
-            </button>
+            </button></Tooltip>
           </div>
 
           {managedCount === 0 && !loading && (
@@ -545,10 +542,9 @@ function GitWorktreePopover({
                 const isRemoving = removingPath === wt.path
                 return (
                   <div key={wt.path} className={`git-wt-row ${active ? 'is-current' : ''}`}>
-                    <button
+                    <Tooltip content={wt.path}><button
                       type="button"
                       className="git-wt-row-main"
-                      title={wt.path}
                       disabled={busy}
                       onClick={() => void handleSelectEntry(wt.path, wt.branch)}
                     >
@@ -558,17 +554,16 @@ function GitWorktreePopover({
                         {wt.isMain ? '主仓库' : wt.isManaged ? 'WT' : '外部'}
                       </span>
                       {active && <Check size={12} className="git-branch-item-check" />}
-                    </button>
+                    </button></Tooltip>
                     {wt.isManaged && (
-                      <button
+                      <Tooltip content="移除此 Worktree"><button
                         type="button"
                         className="git-wt-remove-btn"
-                        title="移除此 Worktree"
                         disabled={busy}
                         onClick={() => void handleRemove(wt.path)}
                       >
                         {isRemoving ? <Loader2 size={11} className="spin" /> : <Trash2 size={11} />}
-                      </button>
+                      </button></Tooltip>
                     )}
                   </div>
                 )

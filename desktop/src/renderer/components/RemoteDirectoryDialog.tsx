@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import type { RemoteDirEntry } from '@shared/ipc'
 import type { HostConfig } from '@shared/types'
+import { Tooltip } from './Tooltip'
 
 interface BreadcrumbSegment {
   label: string
@@ -194,36 +195,33 @@ export function RemoteDirectoryDialog({
 
           <div className="remote-browser-nav">
             <div className="remote-browser-nav-btns">
-              <button
+              <Tooltip content="上级目录"><button
                 type="button"
                 className="host-mini-btn"
-                title="上级目录"
                 aria-label="上级目录"
                 disabled={loading || !parentDir}
                 onClick={() => parentDir && void browse(parentDir)}
               >
                 <ArrowUp size={13} />
-              </button>
-              <button
+              </button></Tooltip>
+              <Tooltip content="主目录 (~)"><button
                 type="button"
                 className="host-mini-btn"
-                title="主目录 (~)"
                 aria-label="主目录"
                 disabled={loading}
                 onClick={() => void browse(homeDir || '~')}
               >
                 <Home size={13} />
-              </button>
-              <button
+              </button></Tooltip>
+              <Tooltip content="刷新目录"><button
                 type="button"
                 className="host-mini-btn"
-                title="刷新目录"
                 aria-label="刷新目录"
                 disabled={loading}
                 onClick={() => void browse(cwd || pathInput || '~')}
               >
                 <RefreshCw size={13} className={loading ? 'spin-icon' : ''} />
-              </button>
+              </button></Tooltip>
             </div>
 
             <div className="remote-browser-path-form">
@@ -239,31 +237,28 @@ export function RemoteDirectoryDialog({
                   }
                 }}
               />
-              <button
+              <Tooltip content="跳转到输入路径"><button
                 type="button"
                 className="host-mini-btn"
                 disabled={loading}
-                title="跳转到输入路径"
                 onClick={handleGoPath}
               >
                 <CornerDownLeft size={12} /> 前往
-              </button>
+              </button></Tooltip>
             </div>
 
             <div className="remote-browser-nav-btns">
-              <button
+              <Tooltip content={showHidden ? '隐藏以 . 开头的目录' : '显示隐藏目录'}><button
                 type="button"
                 className={`host-mini-btn ${showHidden ? 'is-active' : ''}`}
-                title={showHidden ? '隐藏以 . 开头的目录' : '显示隐藏目录'}
                 aria-pressed={showHidden}
                 onClick={() => setShowHidden((v) => !v)}
               >
                 {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-              </button>
-              <button
+              </button></Tooltip>
+              <Tooltip content="在当前位置新建目录"><button
                 type="button"
                 className={`host-mini-btn ${creatingFolder ? 'is-active' : ''}`}
-                title="在当前位置新建目录"
                 disabled={loading || !cwd}
                 onClick={() => {
                   setCreatingFolder((v) => !v)
@@ -271,7 +266,7 @@ export function RemoteDirectoryDialog({
                 }}
               >
                 <FolderPlus size={13} />
-              </button>
+              </button></Tooltip>
             </div>
           </div>
 
@@ -433,19 +428,19 @@ export function RemoteDirectoryDialog({
                   <span className={`remote-browser-row-icon ${entry.isGitRepo ? 'is-git' : ''}`}>
                     {entry.isGitRepo ? <FolderGit2 size={15} /> : <Folder size={15} />}
                   </span>
-                  <span className="remote-browser-row-name" title={entry.path}>
+                  <Tooltip content={entry.path}><span className="remote-browser-row-name" >
                     {entry.name}
-                  </span>
+                  </span></Tooltip>
                   <div className="remote-browser-row-meta">
                     {entry.isSymlink && (
-                      <span className="remote-browser-tag" title="符号链接目录">
+                      <Tooltip content="符号链接目录"><span className="remote-browser-tag" >
                         <Link2 size={10} /> 链接
-                      </span>
+                      </span></Tooltip>
                     )}
                     {entry.isGitRepo && (
-                      <span className="remote-browser-tag is-git" title="Git 仓库">
+                      <Tooltip content="Git 仓库"><span className="remote-browser-tag is-git" >
                         <GitBranch size={10} /> Git
-                      </span>
+                      </span></Tooltip>
                     )}
                     <button
                       type="button"
@@ -465,10 +460,10 @@ export function RemoteDirectoryDialog({
           </div>
 
           <div className="remote-browser-footer">
-            <div className="remote-browser-selected-path" title={cwd}>
+            <Tooltip content={cwd}><div className="remote-browser-selected-path" >
               <span>当前目录</span>
               <code>{cwd || '—'}</code>
-            </div>
+            </div></Tooltip>
             <div className="dialog-actions remote-browser-footer-actions">
               <Dialog.Close asChild>
                 <button type="button" className="button-secondary">

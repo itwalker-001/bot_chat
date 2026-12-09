@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, X } from 'lucide-react'
 import type { HostConfig } from '@shared/types'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
+import { Tooltip } from './Tooltip'
 
 type Props = {
   id: string
@@ -126,30 +127,27 @@ export function BotWorkingDirField({
           }}
         />
         {currentValue.trim() && (
-          <button
+          <Tooltip content="恢复默认项目目录"><button
             type="button"
             className="button-secondary bot-cwd-clear"
-            title="恢复默认项目目录"
             aria-label="恢复默认项目目录"
             onClick={() => applyPickedDir('')}
           >
             <X size={14} />
-          </button>
+          </button></Tooltip>
         )}
         {isRemote ? (
-          <button
+          <Tooltip content="浏览远程主机目录"><button
             type="button"
             className="button-secondary remote-browse-trigger"
-            title="浏览远程主机目录"
             onClick={() => setRemoteOpen(true)}
           >
             <FolderOpen size={14} /> 浏览
-          </button>
+          </button></Tooltip>
         ) : (
-          <button
+          <Tooltip content="选择本地目录"><button
             type="button"
             className="button-secondary"
-            title="选择本地目录"
             aria-label="选择本地目录"
             onClick={async () => {
               const picked = await onPickLocalDir()
@@ -157,7 +155,7 @@ export function BotWorkingDirField({
             }}
           >
             <FolderOpen size={14} />
-          </button>
+          </button></Tooltip>
         )}
       </div>
       {error ? (

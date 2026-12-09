@@ -3,6 +3,7 @@ import { Bot, Copy, FileText, Plus, Search, Settings2, Users, X } from 'lucide-r
 import type { Conversation, HostConfig, Message, Project } from '../../shared/types'
 import type { ConvMessageSummary } from '../store/message-buckets'
 import { ActivityWave, Avatar, GroupAvatar } from './Avatars'
+import { Tooltip } from './Tooltip'
 
 function ConversationItem({
   c,
@@ -88,7 +89,7 @@ export function ConversationSidebar({
         <div className="section-title">
           <div className="project-header-meta">
             <span className="app-name">{activeProject?.name ?? 'Bot Chat'}</span>
-            <span className="app-caption project-path-caption" title={pathTitle}>
+            <Tooltip content={pathTitle}><span className="app-caption project-path-caption" >
               {activeProject?.kind === 'general' ? (
                 'Bot 库'
               ) : pHost?.kind === 'remote' ? (
@@ -99,25 +100,24 @@ export function ConversationSidebar({
               ) : (
                 activeProject?.rootPath || '未绑定项目目录'
               )}
-            </span>
+            </span></Tooltip>
           </div>
           <div className="sidebar-top-actions">
             {activeProject?.kind === 'project' && (
-              <button
+              <Tooltip content="项目设置、从模板复制 Bot 与项目共享记忆"><button
                 type="button"
                 className="icon-btn"
-                title="项目设置、从模板复制 Bot 与项目共享记忆"
                 aria-label="项目设置"
                 onClick={onOpenProjectSettings}
               >
                 <Settings2 size={17} />
-              </button>
+              </button></Tooltip>
             )}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
-                <button className="icon-btn" title="新建聊天或 Bot" aria-label="新建聊天">
+                <Tooltip content="新建聊天或 Bot"><button className="icon-btn"  aria-label="新建聊天">
                   <Plus size={19} />
-                </button>
+                </button></Tooltip>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
                 <DropdownMenu.Content className="popup" sideOffset={6} align="end">
@@ -154,9 +154,9 @@ export function ConversationSidebar({
             onChange={(e) => onQueryChange(e.target.value)}
           />
           {query && (
-            <button title="清除搜索" onClick={() => onQueryChange('')}>
+            <Tooltip content="清除搜索"><button  onClick={() => onQueryChange('')}>
               <X size={14} />
-            </button>
+            </button></Tooltip>
           )}
         </div>
       </div>

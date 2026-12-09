@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { RotateCw, TerminalSquare } from 'lucide-react'
 import type { HostConfig } from '@shared/types'
+import { Tooltip } from './Tooltip'
 
 export function TerminalView({
   host,
@@ -192,12 +193,12 @@ export function TerminalView({
           {branch ? ` (${branch})` : ''}
         </span>
         {pasteNotice && (
-          <span
+          <Tooltip content={pasteNotice.title || pasteNotice.text}><span
             className={`terminal-paste-notice${pasteNotice.isError ? ' error' : ''}`}
-            title={pasteNotice.title || pasteNotice.text}
+
           >
             {pasteNotice.text}
-          </span>
+          </span></Tooltip>
         )}
         <span className={`terminal-status ${status}`}>
           {status === 'connected'
@@ -211,14 +212,14 @@ export function TerminalView({
                 : '已断开'}
         </span>
         {(status === 'disconnected' || status === 'error') && (
-          <button
+          <Tooltip content="重新连接终端"><button
             type="button"
             className="terminal-reconnect-btn"
             onClick={() => setRetrySeq((n) => n + 1)}
-            title="重新连接终端"
+
           >
             <RotateCw size={12} /> 重连
-          </button>
+          </button></Tooltip>
         )}
       </div>
       <div ref={containerRef} className="xterm-host" />

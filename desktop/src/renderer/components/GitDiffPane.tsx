@@ -20,6 +20,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GitChangeEntry, GitFileDiffResult } from '../../shared/git-changes'
 import { DiffLineStats, getGitEntryKey } from './GitChangesSidebar'
+import { Tooltip } from './Tooltip'
 
 export interface GitDiffPaneState {
   open: boolean
@@ -304,9 +305,9 @@ export function GitDiffPane({
       <div className="git-diff-toolbar">
         <div className="git-diff-toolbar-left">
           <FileDiff size={15} className="git-diff-toolbar-icon" />
-          <span className="git-diff-toolbar-title" title={singleEntry?.path || state.title}>
+          <Tooltip content={singleEntry?.path || state.title}><span className="git-diff-toolbar-title" >
             {singleEntry ? splitPathPrefix(singleEntry.path).fileName : state.title}
-          </span>
+          </span></Tooltip>
           {singleEntry && (
             <span className="git-diff-area-tag">
               {singleEntry.area === 'staged'
@@ -320,85 +321,77 @@ export function GitDiffPane({
 
         <div className="git-diff-toolbar-actions">
           <div className="git-diff-segmented" role="group" aria-label="Diff 布局模式">
-            <button
+            <Tooltip content="单栏堆叠 (Unified)"><button
               type="button"
               className={diffStyle === 'unified' ? 'is-active' : ''}
-              title="单栏堆叠 (Unified)"
               onClick={() => setDiffStyle('unified')}
             >
               <Rows2 size={13} />
               <span>Unified</span>
-            </button>
-            <button
+            </button></Tooltip>
+            <Tooltip content="左右并排 (Split)"><button
               type="button"
               className={diffStyle === 'split' ? 'is-active' : ''}
-              title="左右并排 (Split)"
               onClick={() => setDiffStyle('split')}
             >
               <Columns2 size={13} />
               <span>Split</span>
-            </button>
+            </button></Tooltip>
           </div>
 
-          <button
+          <Tooltip content={wordWrap ? '关闭自动换行' : '开启自动换行'}><button
             type="button"
             className={`icon-btn git-tool-btn ${wordWrap ? 'selected-tool' : ''}`}
-            title={wordWrap ? '关闭自动换行' : '开启自动换行'}
             onClick={() => setWordWrap((w) => !w)}
           >
             <WrapText size={14} />
-          </button>
+          </button></Tooltip>
 
           {state.mode === 'all' && entries.length > 1 && (
-            <button
+            <Tooltip content={allCollapsed ? '展开全部文件' : '折叠全部文件'}><button
               type="button"
               className="icon-btn git-tool-btn"
-              title={allCollapsed ? '展开全部文件' : '折叠全部文件'}
               onClick={toggleCollapseAll}
             >
               {allCollapsed ? <UnfoldVertical size={14} /> : <FoldVertical size={14} />}
-            </button>
+            </button></Tooltip>
           )}
 
           {singleEntry &&
             (singleEntry.area === 'staged' ? (
-              <button
+              <Tooltip content="取消暂存 (Unstage)"><button
                 type="button"
                 className="icon-btn git-tool-btn"
-                title="取消暂存 (Unstage)"
                 disabled={busy}
                 onClick={() => void onUnstagePaths([singleEntry.path])}
               >
                 <Minus size={14} />
-              </button>
+              </button></Tooltip>
             ) : (
-              <button
+              <Tooltip content="暂存 (Stage)"><button
                 type="button"
                 className="icon-btn git-tool-btn"
-                title="暂存 (Stage)"
                 disabled={busy}
                 onClick={() => void onStagePaths([singleEntry.path])}
               >
                 <Plus size={14} />
-              </button>
+              </button></Tooltip>
             ))}
 
-          <button
+          <Tooltip content="刷新 Diff"><button
             type="button"
             className="icon-btn git-tool-btn"
-            title="刷新 Diff"
             onClick={onRefresh}
           >
             <RefreshCw size={14} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content="关闭 Diff 面板"><button
             type="button"
             className="icon-btn git-tool-btn"
-            title="关闭 Diff 面板"
             onClick={onClose}
           >
             <X size={15} />
-          </button>
+          </button></Tooltip>
         </div>
       </div>
 
@@ -435,23 +428,22 @@ export function GitDiffPane({
                   <span className="git-diff-section-chevron">
                     {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                   </span>
-                  <span className="git-diff-section-path" title={entry.path}>
+                  <Tooltip content={entry.path}><span className="git-diff-section-path" >
                     {prefix && <span className="git-diff-path-prefix">{prefix}</span>}
                     <span className="git-diff-path-file">{fileName}</span>
-                  </span>
+                  </span></Tooltip>
                   <div
                     className="git-diff-section-right"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <DiffLineStats added={added} removed={removed} />
-                    <button
+                    <Tooltip content={copiedKey === key ? '已复制路径' : '复制文件路径'}><button
                       type="button"
                       className="git-row-action-btn"
-                      title={copiedKey === key ? '已复制路径' : '复制文件路径'}
                       onClick={() => void handleCopyPath(entry.path, key)}
                     >
                       {copiedKey === key ? <Check size={12} /> : <Copy size={12} />}
-                    </button>
+                    </button></Tooltip>
                   </div>
                 </div>
 

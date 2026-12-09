@@ -121,6 +121,7 @@ import { GitDiffPane, type GitDiffPaneState } from './components/GitDiffPane'
 import { RemoteHostDialogs } from './components/RemoteHostDialogs'
 import { WorkspaceEntityDialogs } from './components/WorkspaceEntityDialogs'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
+import { Tooltip } from './components/Tooltip'
 
 const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
   `${dataDir.replace(/[\\/]+$/, '')}/hosts/${hostId}/bot-chat.sqlite`
@@ -960,33 +961,30 @@ export default function App() {
       </div>
       {!isMac && (
         <div className="window-controls">
-          <button
+          <Tooltip content="最小化"><button
             type="button"
             className="window-ctrl-btn"
-            title="最小化"
             aria-label="最小化"
             onClick={() => void window.desktopApi.window.minimize()}
           >
             <Minus size={14} strokeWidth={1.75} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content={winMaximized ? '还原窗口' : '最大化'}><button
             type="button"
             className="window-ctrl-btn"
-            title={winMaximized ? '还原窗口' : '最大化'}
             aria-label={winMaximized ? '还原窗口' : '最大化'}
             onClick={() => void window.desktopApi.window.toggleMaximize()}
           >
             {winMaximized ? <Copy size={12} strokeWidth={1.75} /> : <Square size={12} strokeWidth={1.75} />}
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content="关闭"><button
             type="button"
             className="window-ctrl-btn is-close"
-            title="关闭"
             aria-label="关闭"
             onClick={() => void window.desktopApi.window.close()}
           >
             <X size={15} strokeWidth={1.75} />
-          </button>
+          </button></Tooltip>
         </div>
       )}
     </div>
@@ -1284,19 +1282,18 @@ export default function App() {
         {list.map((att) => (
           <div className={`composer-attach-item ${att.kind === 'image' ? 'is-image' : ''}`} key={att.id}>
             {att.kind === 'image' && att.previewDataUrl ? (
-              <button
+              <Tooltip content={`点击查看大图：${att.name}`}><button
                 type="button"
                 className="composer-attach-img-btn"
-                title={`点击查看大图：${att.name}`}
                 onClick={() => setComposerLightbox({ src: att.previewDataUrl!, name: att.name })}
               >
                 <img src={att.previewDataUrl} alt={att.name} />
-              </button>
+              </button></Tooltip>
             ) : (
-              <span className="composer-attach-file" title={att.name}>
+              <Tooltip content={att.name}><span className="composer-attach-file" >
                 <FileText size={13} />
                 <span>{att.name}</span>
-              </span>
+              </span></Tooltip>
             )}
             <button
               type="button"
@@ -1318,14 +1315,14 @@ export default function App() {
     return (
       <div className="composer-elements" aria-label="待发送网页元素">
         {elements.map((element) => (
-          <span className="composer-element-chip" key={element.id} title={`${element.pageUrl}\n${element.selector}`}>
+          <Tooltip content={`${element.pageUrl}\n${element.selector}`}><span className="composer-element-chip" key={element.id} >
             <MousePointer2 size={12} />
             <span>{element.tagName} · {element.text || element.selector}</span>
             <button type="button" aria-label={`移除网页元素 ${element.tagName}`}
               onClick={() => setPickedElements((items) => ({ ...items, [key]: (items[key] ?? []).filter((item) => item.id !== element.id) }))}>
               <X size={12} />
             </button>
-          </span>
+          </span></Tooltip>
         ))}
       </div>
     )
@@ -1385,10 +1382,10 @@ export default function App() {
     return (
       <div className="composer-target-hosts" aria-label="临时授权目标主机">
         {targetHosts.map((host) => (
-          <span
+          <Tooltip content={`本轮临时授权目标主机：${host.name} (${host.address || host.host || ''})\n发送时生成临时 SSH/SCP 句柄并在本轮结束后自动销毁，点击 × 解除关联`}><span
             className="composer-host-chip"
             key={host.id}
-            title={`本轮临时授权目标主机：${host.name} (${host.address || host.host || ''})\n发送时生成临时 SSH/SCP 句柄并在本轮结束后自动销毁，点击 × 解除关联`}
+
           >
             <Server size={12} />
             <span className="composer-host-chip-label">@主机:{host.name}</span>
@@ -1400,7 +1397,7 @@ export default function App() {
             >
               <X size={12} />
             </button>
-          </span>
+          </span></Tooltip>
         ))}
       </div>
     )
@@ -1420,13 +1417,13 @@ export default function App() {
           {queue.map((item, index) => (
             <div className="composer-queue-item" key={item.id}>
               <span className="composer-queue-index">{index + 1}</span>
-              <span className="composer-queue-text" title={item.error || item.input.text}>
+              <Tooltip content={item.error || item.input.text}><span className="composer-queue-text" >
                 {item.input.text || '附件消息'}
                 {item.input.attachments?.length ? `（${item.input.attachments.length} 个附件）` : ''}
-              </span>
-              <span className="composer-queue-badge" title={item.error}>
+              </span></Tooltip>
+              <Tooltip content={item.error}><span className="composer-queue-badge" >
                 {item.status === 'error' ? '发送失败' : item.status === 'sending' ? '发送中' : '等待中'}
-              </span>
+              </span></Tooltip>
               {item.status !== 'sending' && (
                 <span className="composer-queue-item-actions">
                   {item.status === 'error' && (
@@ -1769,10 +1766,9 @@ export default function App() {
               {tab.title}
             </span>
             {pane === 'secondary' && (
-              <button
+              <Tooltip content="关闭分屏"><button
                 type="button"
                 className="pane-close"
-                title="关闭分屏"
                 aria-label="关闭分屏"
                 onClick={(e) => {
                   e.stopPropagation()
@@ -1780,7 +1776,7 @@ export default function App() {
                 }}
               >
                 <X size={13} />
-              </button>
+              </button></Tooltip>
             )}
           </div>
         )}
@@ -2168,24 +2164,22 @@ export default function App() {
                 )}
                 <div className="composer-bottom">
                   <div className="composer-left-tools">
-                    <button
+                    <Tooltip content="添加照片或文件"><button
                       type="button"
                       className="composer-attach-btn"
-                      title="添加照片或文件"
                       aria-label="添加照片或文件"
                       onClick={() => void handlePickComposerAttachments(tab.id)}
                     >
                       <Paperclip size={15} />
-                    </button>
+                    </button></Tooltip>
                     <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
                   </div>
                   <div className="composer-actions">
                     <Popover.Root key={`${botId}-${tab.id}`}>
                       <Popover.Trigger asChild>
-                        <button
+                        <Tooltip content={`${engineNames[tabEngine] ?? tabEngine} · 切换当前聊天的适配器与模型`}><button
                           type="button"
                           className={`composer-model ${!tabModel.trim() ? 'is-unset' : ''}`}
-                          title={`${engineNames[tabEngine] ?? tabEngine} · 切换当前聊天的适配器与模型`}
                           aria-label="选择适配器和模型"
                         >
                           <EngineIcon engine={tabEngine} />
@@ -2193,7 +2187,7 @@ export default function App() {
                             {displayModel(tabEngine, tabModel, modelsByEngine[tabEngine])}
                           </span>
                           <ChevronDown size={14} />
-                        </button>
+                        </button></Tooltip>
                       </Popover.Trigger>
                       <Popover.Portal>
                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
@@ -2245,25 +2239,25 @@ export default function App() {
                       }}
                     />
                     {isTabStreaming && (
-                      <button
+                      <Tooltip content="停止生成 (Esc)"><button
                         type="button"
                         className="stop-btn"
                         onClick={() => void store.abortStream(tabSessionKey)}
-                        title="停止生成 (Esc)"
+
                       >
                         <Square size={13} />
                         <span>停止</span>
-                      </button>
+                      </button></Tooltip>
                     )}
-                    <button
+                    <Tooltip content={isTabStreaming ? '加入队列，当前回复结束后自动发送' : '发送消息'}><button
                       className={`send-btn ${isTabStreaming ? 'is-queue' : ''}`}
                       onClick={() => void handleSend(tab.id)}
                       disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length) && !(pickedElements[tab.id]?.length)}
-                      title={isTabStreaming ? '加入队列，当前回复结束后自动发送' : '发送消息'}
+
                     >
                       <Send size={17} />
                       <span>{isTabStreaming ? '入队' : '发送'}</span>
-                    </button>
+                    </button></Tooltip>
                   </div>
                 </div>
               </div>
@@ -2285,17 +2279,16 @@ export default function App() {
             .map((p) => {
               const isStreaming = streamingProjectIds.has(p.id)
               return (
-                <button
+                <Tooltip content={`${p.name}（新建项目时可复制的基础 Bot 模板）`} side="right"><button
                   key={p.id}
                   type="button"
                   className={`rail-project-btn has-logo is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
-                  title={`${p.name}（新建项目时可复制的基础 Bot 模板）`}
                   aria-label={p.name}
                   onClick={() => void store.switchProject(p.id)}
                 >
                   <img src="./bot-library.svg" alt="" draggable={false} />
                   {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
-                </button>
+                </button></Tooltip>
               )
             })}
           <div className="rail-divider" />
@@ -2308,40 +2301,36 @@ export default function App() {
             onCreateProject={() => setCreateProjectOpen(true)}
           />
           <div className="rail-spacer" />
-          <button
+          <Tooltip content="远程主机" side="right"><button
             type="button"
             className="rail-button"
-            title="远程主机"
             aria-label="远程主机"
             onClick={() => setHostsOpen(true)}
           >
             <Server size={19} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content="适配器设置" side="right"><button
             type="button"
             className="rail-button"
-            title="适配器设置"
             aria-label="适配器设置"
             onClick={() => setRelayOpen(true)}
           >
             <Plug size={19} />
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'} side="right"><button
             className="rail-button"
-            title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
             aria-label="切换浅色或深色主题"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           >
             {theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}
-          </button>
-          <button
+          </button></Tooltip>
+          <Tooltip content={appVersion ? `应用设置 · v${appVersion}` : '应用设置'} side="right"><button
             className="rail-button"
-            title={appVersion ? `应用设置 · v${appVersion}` : '应用设置'}
             aria-label="应用设置"
             onClick={() => setProfileOpen(true)}
           >
             <Settings2 size={19} />
-          </button>
+          </button></Tooltip>
         </aside>
 
         <ConversationSidebar
@@ -2396,10 +2385,9 @@ export default function App() {
                   </span>
                 </div>
                 <div className="header-actions">
-                  <button
+                  <Tooltip content={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}><button
                     type="button"
                     className={`icon-btn git-header-btn ${showGitChanges || gitDiffPane.open ? 'selected-tool' : ''}`}
-                    title={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}
                     aria-label={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}
                     aria-pressed={showGitChanges}
                     onClick={() => {
@@ -2419,11 +2407,10 @@ export default function App() {
                         {gitChangeCount > 99 ? '99+' : gitChangeCount}
                       </span>
                     )}
-                  </button>
-                  <button
+                  </button></Tooltip>
+                  <Tooltip content={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}><button
                     type="button"
                     className={browserState.open ? 'icon-btn selected-tool' : 'icon-btn'}
-                    title={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}
                     aria-label={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}
                     aria-pressed={browserState.open}
                     onClick={() => {
@@ -2432,11 +2419,10 @@ export default function App() {
                     }}
                   >
                     <Globe size={18} />
-                  </button>
+                  </button></Tooltip>
                   {conversation.kind === 'direct' && directBotId ? (
-                    <button
+                    <Tooltip content="Bot 详情"><button
                       className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
-                      title="Bot 详情"
                       aria-label="Bot 详情"
                       onClick={() =>
                         setShowMembers((x) => {
@@ -2450,12 +2436,11 @@ export default function App() {
                       }
                     >
                       <Settings2 size={19} />
-                    </button>
+                    </button></Tooltip>
                   ) : (
                     <>
-                      <button
+                      <Tooltip content="群成员与详情"><button
                         className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
-                        title="群成员与详情"
                         aria-label="群成员与详情"
                         onClick={() =>
                           setShowMembers((x) => {
@@ -2469,10 +2454,9 @@ export default function App() {
                         }
                       >
                         <Users size={19} />
-                      </button>
-                      <button
+                      </button></Tooltip>
+                      <Tooltip content="群设置"><button
                         className="icon-btn"
-                        title="群设置"
                         aria-label="群设置"
                         onClick={() => {
                           setGroupDraft({
@@ -2485,7 +2469,7 @@ export default function App() {
                         }}
                       >
                         <Settings2 size={19} />
-                      </button>
+                      </button></Tooltip>
                     </>
                   )}
                   <input
@@ -2513,7 +2497,7 @@ export default function App() {
                         (isSecondary && focusedPane === 'secondary')
                       const isTabBusy = streamingTabIds.has(tab.id)
                       return (
-                        <div
+                        <Tooltip content="双击重命名聊天"><div
                           key={tab.id}
                           role="tab"
                           aria-selected={isPrimary || isSecondary}
@@ -2526,7 +2510,7 @@ export default function App() {
                             setEditingTabId(tab.id)
                             setEditingTabTitle(tab.title)
                           }}
-                          title="双击重命名聊天"
+
                         >
                           {isTabBusy ? (
                             <ActivityWave size={11} className="tab-stream-wave" />
@@ -2555,10 +2539,9 @@ export default function App() {
                             <span className="pane-badge">{isPrimary ? '左' : '右'}</span>
                           )}
                           {currentBotTabs.length > 1 && (
-                            <button
+                            <Tooltip content="关闭标签页（聊天保留在历史中）"><button
                               type="button"
                               className="direct-tab-close"
-                              title="关闭标签页（聊天保留在历史中）"
                               aria-label={`关闭标签页 ${tab.title}`}
                               onClick={(e) => {
                                 e.stopPropagation()
@@ -2566,43 +2549,41 @@ export default function App() {
                               }}
                             >
                               <X size={12} />
-                            </button>
+                            </button></Tooltip>
                           )}
-                        </div>
+                        </div></Tooltip>
                       )
                     })}
                   </div>
                   <div className="direct-tab-actions">
-                    <button
+                    <Tooltip content="查看与搜索历史聊天"><button
                       type="button"
                       className={`tab-history-btn ${sessionHistoryOpen ? 'active' : ''}`}
-                      title="查看与搜索历史聊天"
                       aria-label="历史聊天"
                       aria-pressed={sessionHistoryOpen}
                       onClick={() => setSessionHistoryOpen((v) => !v)}
                     >
                       <History size={13} />
                       <span>历史</span>
-                    </button>
+                    </button></Tooltip>
                     {currentBotTabs.length > 1 && (
-                      <button
+                      <Tooltip content={isSplit ? '关闭分屏' : '分屏并排查看'}><button
                         type="button"
                         className={isSplit ? 'icon-btn selected-tool' : 'icon-btn'}
-                        title={isSplit ? '关闭分屏' : '分屏并排查看'}
                         aria-label={isSplit ? '关闭分屏' : '分屏并排查看'}
                         aria-pressed={isSplit}
                         onClick={() => void toggleSplit(directBotId)}
                       >
                         <Columns2 size={15} />
-                      </button>
+                      </button></Tooltip>
                     )}
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger asChild>
-                        <button type="button" className="tab-add-btn" title="新建 AI 聊天或 CLI 终端" aria-label="新建聊天">
+                        <Tooltip content="新建 AI 聊天或 CLI 终端"><button type="button" className="tab-add-btn"  aria-label="新建聊天">
                           <Plus size={14} />
                           <span>新聊天</span>
                           <ChevronDown size={12} />
-                        </button>
+                        </button></Tooltip>
                       </DropdownMenu.Trigger>
                       <DropdownMenu.Portal>
                         <DropdownMenu.Content className="popup tab-add-popup" sideOffset={6} align="end">
@@ -2906,15 +2887,14 @@ export default function App() {
                                               {expandedRouteMsgId === m.id ? '收起带入内容' : '查看带入内容'}
                                             </button>
                                           </div>
-                                          <button
-                                            type="button"
-                                            className="route-handoff-btn"
-                                            disabled={Boolean(m.streaming)}
-                                            title={
+                                          <Tooltip content={
                                               m.streaming
                                                 ? '等待本次回复完成后即可接续'
                                                 : `带着本次群聊前情与 @${route.name} 的回复结果进入私聊继续`
-                                            }
+                                            }><button
+                                            type="button"
+                                            className="route-handoff-btn"
+                                            disabled={Boolean(m.streaming)}
                                             onClick={() => void openHandoffTab(route, source, m)}
                                           >
                                             {m.streaming ? (
@@ -2924,7 +2904,7 @@ export default function App() {
                                                 私聊标签接续 <ArrowRight size={12} />
                                               </>
                                             )}
-                                          </button>
+                                          </button></Tooltip>
                                         </div>
                                         {expandedRouteMsgId === m.id && (
                                           <div className="route-context-box">
@@ -3018,13 +2998,13 @@ export default function App() {
                               {activeGroupStreams.map(([key, info]) => (
                                 <span className="group-stream-pill" key={key}>
                                   <span>{people[info.botId]?.name ?? 'Bot'} 正在回复…</span>
-                                  <button
+                                  <Tooltip content="中止该 Bot 输出 (Esc)"><button
                                     type="button"
                                     onClick={() => void store.abortStream(key)}
-                                    title="中止该 Bot 输出 (Esc)"
+
                                   >
                                     <Square size={10} /> 停止
-                                  </button>
+                                  </button></Tooltip>
                                 </span>
                               ))}
                             </div>
@@ -3232,15 +3212,14 @@ export default function App() {
                             )}
                             <div className="composer-bottom">
                               <div className="composer-left-tools">
-                                <button
+                                <Tooltip content="添加照片或文件"><button
                                   type="button"
                                   className="composer-attach-btn"
-                                  title="添加照片或文件"
                                   aria-label="添加照片或文件"
                                   onClick={() => void handlePickComposerAttachments(conversation.id)}
                                 >
                                   <Paperclip size={15} />
-                                </button>
+                                </button></Tooltip>
                                 <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
                               </div>
                               <div className="composer-actions">
@@ -3253,13 +3232,12 @@ export default function App() {
                                   return (
                                     <Popover.Root key={id}>
                                       <Popover.Trigger asChild>
-                                        <button type="button" className={`composer-model group-composer-model ${ready ? '' : 'is-unset'}`}
-                                          title={`@${bot.name} · ${ready ? `${engineNames[engine] ?? engine} · ${model}` : '模型未就绪'} · 选择模型`}
+                                        <Tooltip content={`@${bot.name} · ${ready ? `${engineNames[engine] ?? engine} · ${model}` : '模型未就绪'} · 选择模型`}><button type="button" className={`composer-model group-composer-model ${ready ? '' : 'is-unset'}`}
                                           aria-label={`为 ${bot.name} 选择适配器和模型`}>
                                           <EngineIcon engine={engine} />
                                           <span>@{bot.name} · {ready ? displayModel(engine, model, modelsByEngine[engine]) : '未选模型'}</span>
                                           <ChevronDown size={14} />
-                                        </button>
+                                        </button></Tooltip>
                                       </Popover.Trigger>
                                       <Popover.Portal>
                                         <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
@@ -3278,15 +3256,15 @@ export default function App() {
                                     </Popover.Root>
                                   )
                                 })}
-                                <button
+                                <Tooltip content={activeGroupStreams.length ? '加入队列，当前回复结束后自动发送' : '发送消息'}><button
                                   className={`send-btn ${activeGroupStreams.length ? 'is-queue' : ''}`}
                                   onClick={() => void handleSend()}
                                   disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length) && !(pickedElements[conversation.id]?.length)}
-                                  title={activeGroupStreams.length ? '加入队列，当前回复结束后自动发送' : '发送消息'}
+
                                 >
                                   <Send size={17} />
                                   <span>{activeGroupStreams.length ? '入队' : '发送'}</span>
-                                </button>
+                                </button></Tooltip>
                               </div>
                             </div>
                           </div>
