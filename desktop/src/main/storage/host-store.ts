@@ -6,8 +6,10 @@ import {
   DEFAULT_PROJECT_ID,
   DEFAULT_TOOL_POLICY,
   GENERAL_PROJECT_ID,
+  INITIAL_MESSAGE_PAGE_SIZE,
   defaultTabId,
   directConvId,
+  messageBucketKey,
   parseRecentContextCount,
   type ArtifactRef,
   type BotPaneState,
@@ -34,6 +36,8 @@ import type {
   CreateBotInput,
   CreateGroupInput,
   CreateProjectInput,
+  LoadOlderMessagesInput,
+  LoadOlderMessagesResult,
   RestoredSessionResult,
   SendMessageInput,
   SessionHistoryItem,
@@ -136,10 +140,36 @@ CREATE TABLE IF NOT EXISTS artifacts (
 
 CREATE INDEX IF NOT EXISTS idx_artifacts_conv_created
   ON artifacts(conversation_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_message
+  ON artifacts(message_id);
+
+CREATE INDEX IF NOT EXISTS idx_messages_tab_created
+  ON messages(tab_id, created_at DESC);
 `
+
+export type ProjectMeta = Omit<Project, 'memory'>
 
 export interface HostStore {
   loadSnapshot(host: HostConfig): Promise<HostDbSnapshot>
+  getActiveProjectId(host: HostConfig): Promise<string>
+  getProject(host: HostConfig, projectId?: string): Promise<ProjectMeta | undefined>
+  listProjectMetas(host: HostConfig): Promise<{ activeProjectId: string; projects: ProjectMeta[] }>
+  getBot(host: HostConfig, botId: string): Promise<Person | undefined>
+  getPeopleByIds(host: HostConfig, ids: string[]): Promise<Record<string, Person>>
+  listBotIds(host: HostConfig): Promise<string[]>
+  getConversation(host: HostConfig, conversationId: string): Promise<Conversation | undefined>
+  getDirectTab(host: HostConfig, tabId: string): Promise<DirectTab | undefined>
+  listBotDirectTabs(host: HostConfig, botId: string): Promise<DirectTab[]>
+  getMessageById(host: HostConfig, messageId: string): Promise<Message | undefined>
+  getLatestGroupReply(host: HostConfig, sourceMessageId: string, botId: string): Promise<Message | undefined>
+  getDirectTabMessages(host: HostConfig, conversationId: string, tabId: string, defaultTid: string): Promise<Message[]>
+  getRecentDirectProgressMessages(
+    host: HostConfig,
+    conversationId: string,
+    preferredTabIds: string[],
+    limit: number,
+  ): Promise<Message[]>
   createProject(host: HostConfig, input: CreateProjectInput): Promise<{
     project: Project
     group?: Conversation
@@ -184,6 +214,7 @@ export interface HostStore {
   ): Promise<SessionHistoryItem[]>
   restoreSession(host: HostConfig, botId: string, tabId: string): Promise<RestoredSessionResult | null>
   deleteSession(host: HostConfig, botId: string, tabId: string): Promise<void>
+  loadOlderMessages(host: HostConfig, input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult>
   updatePaneState(host: HostConfig, botId: string, pane: BotPaneState): Promise<void>
   sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message>
   insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string; sourceMessageId?: string }): Promise<Message>
@@ -211,6 +242,60 @@ function hostMePerson(host: HostConfig): Person {
     avatarSeed: host.profileAvatarSeed,
     logo: host.profileLogo,
   }
+}
+
+const MAX_ROUTE_CONTEXT_ITEM_CHARS = 2000
+const MAX_ROUTE_CONTEXT_TOTAL_CHARS = 24000
+const MAX_ROUTE_ALL_SCAN_MESSAGES = 2000
+
+function compareMessageRowDesc(a: Record<string, unknown>, b: Record<string, unknown>): number {
+  const ca = String(a.created_at ?? '')
+  const cb = String(b.created_at ?? '')
+  if (ca !== cb) return ca > cb ? -1 : 1
+  const ra = Number(a._rowid ?? 0)
+  const rb = Number(b._rowid ?? 0)
+  return rb - ra
+}
+
+function mergeTopMessageRows(
+  rowsA: Array<Record<string, unknown>>,
+  rowsB: Array<Record<string, unknown>>,
+  maxRows: number,
+): Array<Record<string, unknown>> {
+  if (rowsB.length === 0) return rowsA.slice(0, maxRows)
+  if (rowsA.length === 0) return rowsB.slice(0, maxRows)
+  const merged = [...rowsA, ...rowsB]
+  merged.sort(compareMessageRowDesc)
+  return merged.slice(0, maxRows)
+}
+
+function compactedContextItemLen(text: string): number {
+  return text.length > MAX_ROUTE_CONTEXT_ITEM_CHARS ? MAX_ROUTE_CONTEXT_ITEM_CHARS + 6 : text.length
+}
+
+function compactRouteContextItems(items: ContextSnapshotItem[]): ContextSnapshotItem[] {
+  if (!items.length) return items
+  const keptReversed: ContextSnapshotItem[] = []
+  let total = 0
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    const raw = item.text ?? ''
+    const trimmed =
+      raw.length > MAX_ROUTE_CONTEXT_ITEM_CHARS
+        ? `${raw.slice(0, MAX_ROUTE_CONTEXT_ITEM_CHARS)}…（已截断）`
+        : raw
+    const nextTotal = total + trimmed.length
+    if (keptReversed.length > 0 && nextTotal > MAX_ROUTE_CONTEXT_TOTAL_CHARS) {
+      break
+    }
+    total = nextTotal
+    keptReversed.push({ ...item, text: trimmed })
+  }
+  return keptReversed.reverse()
+}
+
+function formatFtsTrigramQuery(q: string): string {
+  return `"${q.replace(/"/g, '""')}"`
 }
 
 function nowTimeLabel(): string {
@@ -638,6 +723,47 @@ export class LocalSqliteHostStore implements HostStore {
     if (!messageCols.some((column) => column.name === 'target_hosts_json')) {
       db.exec('ALTER TABLE messages ADD COLUMN target_hosts_json TEXT')
     }
+
+    const migratedV14 = db.prepare('SELECT version FROM schema_migrations WHERE version = 14').get()
+    if (!migratedV14) {
+      const now = new Date().toISOString()
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_artifacts_message ON artifacts(message_id);
+        CREATE INDEX IF NOT EXISTS idx_messages_source_sender ON messages(source_message_id, sender);
+        CREATE INDEX IF NOT EXISTS idx_messages_tab_created ON messages(tab_id, created_at DESC);
+      `)
+      try {
+        db.exec(`
+          CREATE VIRTUAL TABLE IF NOT EXISTS direct_tabs_fts USING fts5(
+            title,
+            first_user_preview,
+            last_message_preview,
+            branch,
+            content='direct_tabs',
+            content_rowid='rowid',
+            tokenize='trigram'
+          );
+          CREATE TRIGGER IF NOT EXISTS direct_tabs_fts_ai AFTER INSERT ON direct_tabs BEGIN
+            INSERT INTO direct_tabs_fts(rowid, title, first_user_preview, last_message_preview, branch)
+            VALUES (new.rowid, COALESCE(new.title, ''), COALESCE(new.first_user_preview, ''), COALESCE(new.last_message_preview, ''), COALESCE(new.branch, ''));
+          END;
+          CREATE TRIGGER IF NOT EXISTS direct_tabs_fts_ad AFTER DELETE ON direct_tabs BEGIN
+            INSERT INTO direct_tabs_fts(direct_tabs_fts, rowid, title, first_user_preview, last_message_preview, branch)
+            VALUES ('delete', old.rowid, COALESCE(old.title, ''), COALESCE(old.first_user_preview, ''), COALESCE(old.last_message_preview, ''), COALESCE(old.branch, ''));
+          END;
+          CREATE TRIGGER IF NOT EXISTS direct_tabs_fts_au AFTER UPDATE OF title, first_user_preview, last_message_preview, branch ON direct_tabs BEGIN
+            INSERT INTO direct_tabs_fts(direct_tabs_fts, rowid, title, first_user_preview, last_message_preview, branch)
+            VALUES ('delete', old.rowid, COALESCE(old.title, ''), COALESCE(old.first_user_preview, ''), COALESCE(old.last_message_preview, ''), COALESCE(old.branch, ''));
+            INSERT INTO direct_tabs_fts(rowid, title, first_user_preview, last_message_preview, branch)
+            VALUES (new.rowid, COALESCE(new.title, ''), COALESCE(new.first_user_preview, ''), COALESCE(new.last_message_preview, ''), COALESCE(new.branch, ''));
+          END;
+          INSERT INTO direct_tabs_fts(direct_tabs_fts) VALUES('rebuild');
+        `)
+      } catch {
+        // Non-fatal: fall back to LIKE search when FTS5/trigram is unavailable
+      }
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (14, ?)').run(now)
+    }
     this.dbs.set(host.id, db)
     return db
   }
@@ -666,6 +792,375 @@ export class LocalSqliteHostStore implements HostStore {
       }
     })
     tx()
+  }
+
+  private mapBotRow(r: Record<string, unknown>): Person {
+    const id = String(r.id)
+    let toolPolicy: ToolPermissionPolicy | undefined
+    if (r.tool_policy_json) {
+      try {
+        toolPolicy = JSON.parse(String(r.tool_policy_json)) as ToolPermissionPolicy
+      } catch {
+        toolPolicy = { ...DEFAULT_TOOL_POLICY }
+      }
+    }
+    const ownerProjectId = r.owner_project_id ? String(r.owner_project_id) : undefined
+    const isTemplate = !id.startsWith('ga-') && !ownerProjectId && (r.scope === 'global' || !r.scope)
+    return {
+      id,
+      name: String(r.name),
+      role: String(r.role ?? ''),
+      color: String(r.color ?? 'blue'),
+      initials: String(r.initials ?? '?'),
+      online: Boolean(r.online),
+      logo: r.logo ? String(r.logo) : undefined,
+      avatarSeed: r.avatar_seed ? String(r.avatar_seed) : undefined,
+      accessory: (r.accessory as Person['accessory']) ?? 'none',
+      engine: String(r.engine ?? 'pi'),
+      model: String(r.model ?? ''),
+      thinkingLevel: (String(r.thinking_level ?? '') as ThinkingLevel) || '',
+      cwd: r.cwd ? String(r.cwd) : undefined,
+      toolPolicy,
+      isTemplate,
+      ownerProjectId,
+    }
+  }
+
+  private mapTabRow(r: Record<string, unknown>): DirectTab {
+    return {
+      id: String(r.id),
+      botId: String(r.bot_id),
+      projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
+      title: String(r.title),
+      kind: r.kind as 'chat' | 'terminal',
+      engine: r.engine ? String(r.engine) : undefined,
+      model: typeof r.model === 'string' ? r.model : undefined,
+      thinkingLevel: typeof r.thinking_level === 'string' ? (r.thinking_level as ThinkingLevel) : undefined,
+      cwd: r.cwd ? String(r.cwd) : undefined,
+      branch: r.branch ? String(r.branch) : undefined,
+      externalSessionId: r.external_session_id ? String(r.external_session_id) : undefined,
+      handoff: safeJson(r.handoff_json as string | null),
+    }
+  }
+
+  private mapMessageRow(r: Record<string, unknown>, arts?: ArtifactRef[]): Message {
+    const id = String(r.id)
+    const rawAttachments = safeJson<MessageAttachment[]>(r.attachments_json as string | null)
+    const attachments = rawAttachments?.length
+      ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
+      : undefined
+    const targetHosts = safeJson<MessageTargetHost[]>(r.target_hosts_json as string | null)
+    return {
+      id,
+      conversationId: String(r.conversation_id),
+      tabId: r.tab_id ? String(r.tab_id) : undefined,
+      sender: String(r.sender),
+      text: String(r.text),
+      time: String(r.time_label),
+      label: r.label ? String(r.label) : undefined,
+      sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
+      failed: Boolean(r.failed),
+      routes: safeJson(r.routes_json as string | null),
+      tools: safeJson(r.tools_json as string | null),
+      approval: safeJson(r.approval_json as string | null),
+      ...(arts?.length ? { artifacts: arts } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+      ...(targetHosts?.length ? { targetHosts } : {}),
+    }
+  }
+
+  private loadProjectMetaRow(db: Database.Database, r: Record<string, unknown>): ProjectMeta {
+    const pid = String(r.id)
+    const kind = r.kind === 'general' ? 'general' : 'project'
+    let pBotIds: string[]
+    if (kind === 'general') {
+      const botRows = db.prepare('SELECT id, owner_project_id, scope FROM bots ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
+      pBotIds = botRows
+        .filter((b) => {
+          const bid = String(b.id)
+          const ownerProjectId = b.owner_project_id ? String(b.owner_project_id) : undefined
+          return !bid.startsWith('ga-') && !ownerProjectId && (b.scope === 'global' || !b.scope)
+        })
+        .map((b) => String(b.id))
+    } else {
+      pBotIds = (
+        db.prepare(`
+          SELECT pb.bot_id FROM project_bots pb
+          INNER JOIN bots b ON b.id = pb.bot_id
+          WHERE pb.project_id = ?
+          ORDER BY pb.sort_order ASC
+        `).all(pid) as Array<{ bot_id: string }>
+      ).map((b) => b.bot_id)
+    }
+    return {
+      id: pid,
+      name: String(r.name),
+      kind,
+      initials: String(r.initials ?? 'P'),
+      logo: r.logo ? String(r.logo) : undefined,
+      color: String(r.color ?? 'indigo'),
+      hostId: r.host_id ? String(r.host_id) : 'local',
+      rootPath: r.root_path ? String(r.root_path) : undefined,
+      botIds: pBotIds,
+    }
+  }
+
+  async getActiveProjectId(host: HostConfig): Promise<string> {
+    const db = this.openDb(host)
+    const active = db.prepare('SELECT id FROM projects WHERE is_active = 1 LIMIT 1').get() as { id: string } | undefined
+    if (active?.id) return active.id
+    const first = db.prepare('SELECT id FROM projects ORDER BY sort_order ASC, created_at ASC LIMIT 1').get() as { id: string } | undefined
+    return first?.id ?? DEFAULT_PROJECT_ID
+  }
+
+  async getProject(host: HostConfig, projectId?: string): Promise<ProjectMeta | undefined> {
+    const db = this.openDb(host)
+    const targetId = projectId ?? (await this.getActiveProjectId(host))
+    const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(targetId) as Record<string, unknown> | undefined
+    return row ? this.loadProjectMetaRow(db, row) : undefined
+  }
+
+  async listProjectMetas(host: HostConfig): Promise<{ activeProjectId: string; projects: ProjectMeta[] }> {
+    const db = this.openDb(host)
+    const rows = db.prepare('SELECT * FROM projects ORDER BY sort_order ASC, created_at ASC').all() as Array<Record<string, unknown>>
+    let activeProjectId = DEFAULT_PROJECT_ID
+    const projects: ProjectMeta[] = rows.map((r) => {
+      if (Number(r.is_active)) activeProjectId = String(r.id)
+      return this.loadProjectMetaRow(db, r)
+    })
+    if (!projects.some((p) => p.id === activeProjectId) && projects[0]) {
+      activeProjectId = projects[0].id
+    }
+    return { activeProjectId, projects }
+  }
+
+  async getBot(host: HostConfig, botId: string): Promise<Person | undefined> {
+    if (botId === 'me') return hostMePerson(host)
+    const db = this.openDb(host)
+    const row = db.prepare('SELECT * FROM bots WHERE id = ?').get(botId) as Record<string, unknown> | undefined
+    return row ? this.mapBotRow(row) : undefined
+  }
+
+  async getPeopleByIds(host: HostConfig, ids: string[]): Promise<Record<string, Person>> {
+    const people: Record<string, Person> = { me: hostMePerson(host) }
+    const uniqueBotIds = Array.from(new Set(ids.filter((id) => id && id !== 'me')))
+    if (uniqueBotIds.length === 0) return people
+    const db = this.openDb(host)
+    const placeholders = uniqueBotIds.map(() => '?').join(', ')
+    const rows = db.prepare(`SELECT * FROM bots WHERE id IN (${placeholders})`).all(...uniqueBotIds) as Array<Record<string, unknown>>
+    for (const r of rows) {
+      const p = this.mapBotRow(r)
+      people[p.id] = p
+    }
+    return people
+  }
+
+  async listBotIds(host: HostConfig): Promise<string[]> {
+    const db = this.openDb(host)
+    const rows = db.prepare('SELECT id FROM bots ORDER BY created_at ASC').all() as Array<{ id: string }>
+    return rows.map((r) => r.id)
+  }
+
+  async getConversation(host: HostConfig, conversationId: string): Promise<Conversation | undefined> {
+    const db = this.openDb(host)
+    const r = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) as Record<string, unknown> | undefined
+    if (!r) return undefined
+    const members = (
+      db.prepare('SELECT member_id FROM conversation_members WHERE conversation_id = ? ORDER BY sort_order ASC').all(conversationId) as Array<{ member_id: string }>
+    ).map((m) => m.member_id)
+    return {
+      id: String(r.id),
+      projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
+      kind: r.kind as 'group' | 'direct',
+      name: String(r.name),
+      subtitle: String(r.subtitle ?? ''),
+      logo: r.logo ? String(r.logo) : undefined,
+      pinned: Boolean(r.pinned),
+      unread: Number(r.unread ?? 0),
+      members,
+    }
+  }
+
+  async getDirectTab(host: HostConfig, tabId: string): Promise<DirectTab | undefined> {
+    const db = this.openDb(host)
+    const r = db.prepare('SELECT * FROM direct_tabs WHERE id = ?').get(tabId) as Record<string, unknown> | undefined
+    return r ? this.mapTabRow(r) : undefined
+  }
+
+  async listBotDirectTabs(host: HostConfig, botId: string): Promise<DirectTab[]> {
+    const db = this.openDb(host)
+    const rows = db
+      .prepare('SELECT * FROM direct_tabs WHERE bot_id = ? AND COALESCE(archived, 0) = 0 ORDER BY sort_order ASC, created_at ASC')
+      .all(botId) as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapTabRow(r))
+  }
+
+  async getMessageById(host: HostConfig, messageId: string): Promise<Message | undefined> {
+    const db = this.openDb(host)
+    const r = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as Record<string, unknown> | undefined
+    if (!r) return undefined
+    const artRows = db.prepare('SELECT * FROM artifacts WHERE message_id = ? ORDER BY created_at ASC').all(messageId) as Array<Record<string, unknown>>
+    const arts: ArtifactRef[] = artRows.map((a) => ({
+      id: String(a.id),
+      kind: a.kind as ArtifactRef['kind'],
+      title: String(a.title),
+      ref: String(a.ref),
+      summary: String(a.summary ?? ''),
+      access: a.access as 'read-only' | 'branch-from',
+      producerBotId: String(a.producer_bot_id),
+      preview: a.preview ? String(a.preview) : undefined,
+    }))
+    return this.mapMessageRow(r, arts.length ? arts : undefined)
+  }
+
+  async getLatestGroupReply(host: HostConfig, sourceMessageId: string, botId: string): Promise<Message | undefined> {
+    const db = this.openDb(host)
+    const r = db
+      .prepare('SELECT * FROM messages WHERE source_message_id = ? AND sender = ? ORDER BY created_at DESC LIMIT 1')
+      .get(sourceMessageId, botId) as Record<string, unknown> | undefined
+    return r ? this.mapMessageRow(r) : undefined
+  }
+
+  async getDirectTabMessages(host: HostConfig, conversationId: string, tabId: string, defaultTid: string): Promise<Message[]> {
+    const db = this.openDb(host)
+    const rows = (
+      tabId === defaultTid
+        ? db
+            .prepare('SELECT * FROM messages WHERE conversation_id = ? AND (tab_id = ? OR tab_id IS NULL) ORDER BY created_at ASC')
+            .all(conversationId, tabId)
+        : db
+            .prepare('SELECT * FROM messages WHERE conversation_id = ? AND tab_id = ? ORDER BY created_at ASC')
+            .all(conversationId, tabId)
+    ) as Array<Record<string, unknown>>
+    return rows.map((r) => this.mapMessageRow(r))
+  }
+
+  async getRecentDirectProgressMessages(
+    host: HostConfig,
+    conversationId: string,
+    preferredTabIds: string[],
+    limit: number,
+  ): Promise<Message[]> {
+    const db = this.openDb(host)
+    if (preferredTabIds.length > 0) {
+      const placeholders = preferredTabIds.map(() => '?').join(', ')
+      const handoffRows = db
+        .prepare(`
+          SELECT m.* FROM messages m
+          LEFT JOIN direct_tabs t ON m.tab_id = t.id
+          WHERE m.conversation_id = ?
+            AND m.tab_id IN (${placeholders})
+            AND COALESCE(t.archived, 0) = 0
+            AND TRIM(m.text) <> ''
+          ORDER BY m.created_at DESC
+          LIMIT ?
+        `)
+        .all(conversationId, ...preferredTabIds, limit) as Array<Record<string, unknown>>
+      if (handoffRows.length > 0) {
+        return handoffRows.reverse().map((r) => this.mapMessageRow(r))
+      }
+    }
+    const fallbackRows = db
+      .prepare(`
+        SELECT m.* FROM messages m
+        LEFT JOIN direct_tabs t ON m.tab_id = t.id
+        WHERE m.conversation_id = ?
+          AND (m.tab_id IS NULL OR COALESCE(t.archived, 0) = 0)
+          AND TRIM(m.text) <> ''
+        ORDER BY m.created_at DESC
+        LIMIT ?
+      `)
+      .all(conversationId, limit) as Array<Record<string, unknown>>
+    return fallbackRows.reverse().map((r) => this.mapMessageRow(r))
+  }
+
+  private loadArtifactsForMessageIds(db: Database.Database, messageIds: string[]): Map<string, ArtifactRef[]> {
+    const artifactsByMsg = new Map<string, ArtifactRef[]>()
+    if (messageIds.length === 0) return artifactsByMsg
+    const CHUNK = 400
+    for (let i = 0; i < messageIds.length; i += CHUNK) {
+      const slice = messageIds.slice(i, i + CHUNK)
+      const placeholders = slice.map(() => '?').join(',')
+      const rows = db
+        .prepare(`SELECT * FROM artifacts WHERE message_id IN (${placeholders}) ORDER BY created_at ASC`)
+        .all(...slice) as Array<Record<string, unknown>>
+      for (const r of rows) {
+        const msgId = r.message_id ? String(r.message_id) : ''
+        if (!msgId) continue
+        const list = artifactsByMsg.get(msgId) ?? []
+        list.push({
+          id: String(r.id),
+          kind: r.kind as ArtifactRef['kind'],
+          title: String(r.title),
+          ref: String(r.ref),
+          summary: String(r.summary ?? ''),
+          access: r.access as 'read-only' | 'branch-from',
+          producerBotId: String(r.producer_bot_id),
+          preview: r.preview ? String(r.preview) : undefined,
+        })
+        artifactsByMsg.set(msgId, list)
+      }
+    }
+    return artifactsByMsg
+  }
+
+  async loadOlderMessages(host: HostConfig, input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult> {
+    const db = this.openDb(host)
+    const limit = Math.max(1, Math.min(200, input.limit ?? INITIAL_MESSAGE_PAGE_SIZE))
+    const cursor = db
+      .prepare('SELECT created_at, rowid FROM messages WHERE id = ?')
+      .get(input.beforeMessageId) as { created_at: string; rowid: number } | undefined
+    if (!cursor) return { messages: [], hasMore: false }
+
+    let rows: Array<Record<string, unknown>>
+    if (input.tabId) {
+      const includeLegacyNull = Boolean(input.defaultTabId && input.tabId === input.defaultTabId)
+      const tabRows = db
+        .prepare(`
+          SELECT rowid AS _rowid, * FROM messages
+          WHERE conversation_id = ?
+            AND tab_id = ?
+            AND (created_at < ? OR (created_at = ? AND rowid < ?))
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT ?
+        `)
+        .all(input.conversationId, input.tabId, cursor.created_at, cursor.created_at, cursor.rowid, limit + 1) as Array<Record<string, unknown>>
+      if (includeLegacyNull) {
+        const nullRows = db
+          .prepare(`
+            SELECT rowid AS _rowid, * FROM messages
+            WHERE conversation_id = ?
+              AND tab_id IS NULL
+              AND (created_at < ? OR (created_at = ? AND rowid < ?))
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ?
+          `)
+          .all(input.conversationId, cursor.created_at, cursor.created_at, cursor.rowid, limit + 1) as Array<Record<string, unknown>>
+        rows = mergeTopMessageRows(tabRows, nullRows, limit + 1)
+      } else {
+        rows = tabRows
+      }
+    } else {
+      rows = db
+        .prepare(`
+          SELECT rowid AS _rowid, * FROM messages
+          WHERE conversation_id = ?
+            AND tab_id IS NULL
+            AND (created_at < ? OR (created_at = ? AND rowid < ?))
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT ?
+        `)
+        .all(input.conversationId, cursor.created_at, cursor.created_at, cursor.rowid, limit + 1) as Array<Record<string, unknown>>
+    }
+
+    const hasMore = rows.length > limit
+    const pageRows = (hasMore ? rows.slice(0, limit) : rows).reverse()
+    const artifactsByMsg = this.loadArtifactsForMessageIds(
+      db,
+      pageRows.map((r) => String(r.id)),
+    )
+    const messages = pageRows.map((r) => this.mapMessageRow(r, artifactsByMsg.get(String(r.id))))
+    return { messages, hasMore }
   }
 
   async loadSnapshot(host: HostConfig): Promise<HostDbSnapshot> {
@@ -775,60 +1270,85 @@ export class LocalSqliteHostStore implements HostStore {
       }
     }
 
-    const artifactRows = db.prepare('SELECT * FROM artifacts ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
-    const artifactsByMsg = new Map<string, ArtifactRef[]>()
-    for (const r of artifactRows) {
-      const msgId = r.message_id ? String(r.message_id) : ''
-      if (!msgId) continue
-      const list = artifactsByMsg.get(msgId) ?? []
-      list.push({
-        id: String(r.id),
-        kind: r.kind as ArtifactRef['kind'],
-        title: String(r.title),
-        ref: String(r.ref),
-        summary: String(r.summary ?? ''),
-        access: r.access as 'read-only' | 'branch-from',
-        producerBotId: String(r.producer_bot_id),
-        preview: r.preview ? String(r.preview) : undefined,
-      })
-      artifactsByMsg.set(msgId, list)
+    // Load only the latest page of messages per active conversation/tab via indexed Top-K queries;
+    // older history is paginated on demand and legacy direct messages (tab_id IS NULL) are folded
+    // into their default tab bucket so the renderer always sees matching pagination state.
+    const pageSize = INITIAL_MESSAGE_PAGE_SIZE
+    const limitPlusOne = pageSize + 1
+    const tabPageStmt = db.prepare(`
+      SELECT rowid AS _rowid, * FROM messages
+      WHERE conversation_id = ? AND tab_id = ?
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT ?
+    `)
+    const convNullPageStmt = db.prepare(`
+      SELECT rowid AS _rowid, * FROM messages
+      WHERE conversation_id = ? AND tab_id IS NULL
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT ?
+    `)
+
+    const directDefaultTabByConv = new Map<string, string>()
+    const directConvByDefaultTab = new Map<string, string>()
+    for (const conv of conversations) {
+      if (conv.kind !== 'direct') continue
+      const botId =
+        conv.members.find((m) => m !== 'me') ??
+        (conv.id.includes('::') ? conv.id.split('::')[1] : conv.id)
+      if (!botId) continue
+      const defTid = defaultTabId(botId, conv.projectId)
+      directDefaultTabByConv.set(conv.id, defTid)
+      directConvByDefaultTab.set(defTid, conv.id)
     }
 
-    // Skip loading messages belonging to archived historical sessions; they are lazy-loaded on click
-    const msgRows = db
-      .prepare(`
-        SELECT m.* FROM messages m
-        LEFT JOIN direct_tabs t ON m.tab_id = t.id
-        WHERE m.tab_id IS NULL OR COALESCE(t.archived, 0) = 0
-        ORDER BY m.created_at ASC
-      `)
-      .all() as Array<Record<string, unknown>>
-    const messages: Message[] = msgRows.map((r) => {
-      const id = String(r.id)
-      const arts = artifactsByMsg.get(id)
-      const rawAttachments = safeJson<MessageAttachment[]>(r.attachments_json as string | null)
-      const attachments = rawAttachments?.length
-        ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
-        : undefined
-      const targetHosts = safeJson<MessageTargetHost[]>(r.target_hosts_json as string | null)
-      return {
-        id,
-        conversationId: String(r.conversation_id),
-        tabId: r.tab_id ? String(r.tab_id) : undefined,
-        sender: String(r.sender),
-        text: String(r.text),
-        time: String(r.time_label),
-        label: r.label ? String(r.label) : undefined,
-        sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
-        failed: Boolean(r.failed),
-        routes: safeJson(r.routes_json as string | null),
-        tools: safeJson(r.tools_json as string | null),
-        approval: safeJson(r.approval_json as string | null),
-        ...(arts?.length ? { artifacts: arts } : {}),
-        ...(attachments?.length ? { attachments } : {}),
-        ...(targetHosts?.length ? { targetHosts } : {}),
+    const hasMoreMessages: Record<string, boolean> = {}
+    const msgRows: Array<Record<string, unknown>> = []
+    const seenLegacyDirectConvIds = new Set<string>()
+
+    const appendBucketRows = (bucketKey: string, descRows: Array<Record<string, unknown>>) => {
+      if (descRows.length > pageSize) {
+        hasMoreMessages[bucketKey] = true
       }
-    })
+      const pageRows = descRows.length > pageSize ? descRows.slice(0, pageSize) : descRows
+      for (let i = pageRows.length - 1; i >= 0; i--) {
+        msgRows.push(pageRows[i])
+      }
+    }
+
+    for (const conv of conversations) {
+      if (conv.kind !== 'group') continue
+      const rows = convNullPageStmt.all(conv.id, limitPlusOne) as Array<Record<string, unknown>>
+      appendBucketRows(messageBucketKey(conv.id), rows)
+    }
+
+    for (const tab of directTabs) {
+      const convId = directConvId(tab.projectId ?? DEFAULT_PROJECT_ID, tab.botId)
+      const tabRowsPage = tabPageStmt.all(convId, tab.id, limitPlusOne) as Array<Record<string, unknown>>
+      const legacyConvId = directConvByDefaultTab.get(tab.id)
+      let combined = tabRowsPage
+      if (legacyConvId) {
+        seenLegacyDirectConvIds.add(legacyConvId)
+        const nullRows = convNullPageStmt.all(legacyConvId, limitPlusOne) as Array<Record<string, unknown>>
+        combined = mergeTopMessageRows(tabRowsPage, nullRows, limitPlusOne)
+      }
+      appendBucketRows(messageBucketKey(legacyConvId ?? convId, tab.id), combined)
+    }
+
+    for (const [convId, defTid] of directDefaultTabByConv) {
+      if (seenLegacyDirectConvIds.has(convId)) continue
+      const nullRows = convNullPageStmt.all(convId, limitPlusOne) as Array<Record<string, unknown>>
+      if (nullRows.length > 0) {
+        appendBucketRows(messageBucketKey(convId, defTid), nullRows)
+      }
+    }
+
+    msgRows.sort((a, b) => compareMessageRowDesc(b, a))
+
+    const artifactsByMsg = this.loadArtifactsForMessageIds(
+      db,
+      msgRows.map((r) => String(r.id)),
+    )
+    const messages: Message[] = msgRows.map((r) => this.mapMessageRow(r, artifactsByMsg.get(String(r.id))))
 
     const { soul, memory } = this.fileStore.readAllDocs(host.id, botIds)
     this.fileStore.watchHostBots(host.id, botIds)
@@ -837,7 +1357,18 @@ export class LocalSqliteHostStore implements HostStore {
       projects.map((p) => p.id),
     )
 
-    return { projects, activeProjectId, people, conversations, messages, soul, memory, directTabs, paneState }
+    return {
+      projects,
+      activeProjectId,
+      people,
+      conversations,
+      messages,
+      hasMoreMessages,
+      soul,
+      memory,
+      directTabs,
+      paneState,
+    }
   }
 
   private cloneTemplateRowInTx(
@@ -1147,12 +1678,42 @@ export class LocalSqliteHostStore implements HostStore {
     )
   }
 
+  private extractAttachmentPaths(rows: Array<{ attachments_json?: unknown }>): string[] {
+    const paths: string[] = []
+    for (const row of rows) {
+      const atts = safeJson<MessageAttachment[]>(row.attachments_json as string | null)
+      if (!atts?.length) continue
+      for (const att of atts) {
+        if (att.path) paths.push(att.path)
+      }
+    }
+    return paths
+  }
+
+  private pruneUnreferencedAttachments(db: Database.Database, candidatePaths: string[]): number {
+    if (!candidatePaths.length) return 0
+    const remainingRows = db
+      .prepare('SELECT attachments_json FROM messages WHERE attachments_json IS NOT NULL')
+      .all() as Array<{ attachments_json: string | null }>
+    const referenced = new Set(this.extractAttachmentPaths(remainingRows).map((p) => path.resolve(p)))
+    const orphans = candidatePaths.filter((p) => !referenced.has(path.resolve(p)))
+    return this.fileStore.removeAttachmentFiles(orphans)
+  }
+
   async deleteProject(host: HostConfig, projectId: string): Promise<void> {
     if (projectId === GENERAL_PROJECT_ID || projectId === DEFAULT_PROJECT_ID) return
     const db = this.openDb(host)
     const ownedBots = (
       db.prepare('SELECT id FROM bots WHERE owner_project_id = ?').all(projectId) as Array<{ id: string }>
     ).map((b) => b.id)
+    const candidateRows = db
+      .prepare(`
+        SELECT m.attachments_json FROM messages m
+        INNER JOIN conversations c ON c.id = m.conversation_id
+        WHERE c.project_id = ? AND m.attachments_json IS NOT NULL
+      `)
+      .all(projectId) as Array<{ attachments_json: string | null }>
+    const candidatePaths = this.extractAttachmentPaths(candidateRows)
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM conversations WHERE project_id = ?').run(projectId)
       db.prepare('DELETE FROM direct_tabs WHERE project_id = ?').run(projectId)
@@ -1169,6 +1730,7 @@ export class LocalSqliteHostStore implements HostStore {
     for (const bid of ownedBots) {
       this.fileStore.removeBotWorkspace(host.id, bid)
     }
+    this.pruneUnreferencedAttachments(db, candidatePaths)
   }
 
   async reorderProjects(host: HostConfig, projectIds: string[]): Promise<void> {
@@ -1420,6 +1982,20 @@ export class LocalSqliteHostStore implements HostStore {
 
   async deleteBot(host: HostConfig, botId: string): Promise<void> {
     const db = this.openDb(host)
+    const candidateRows = db
+      .prepare(`
+        SELECT attachments_json FROM messages
+        WHERE attachments_json IS NOT NULL
+          AND (
+            sender = ?
+            OR conversation_id = ?
+            OR conversation_id IN (
+              SELECT id FROM conversations WHERE kind = 'direct' AND (id = ? OR id LIKE ?)
+            )
+          )
+      `)
+      .all(botId, botId, botId, `%::${botId}`) as Array<{ attachments_json: string | null }>
+    const candidatePaths = this.extractAttachmentPaths(candidateRows)
     const tx = db.transaction(() => {
       db.prepare("DELETE FROM conversations WHERE kind = 'direct' AND (id = ? OR id LIKE ?)").run(botId, `%::${botId}`)
       db.prepare('DELETE FROM direct_tabs WHERE bot_id = ?').run(botId)
@@ -1437,6 +2013,7 @@ export class LocalSqliteHostStore implements HostStore {
     })
     tx()
     this.fileStore.removeBotWorkspace(host.id, botId)
+    this.pruneUnreferencedAttachments(db, candidatePaths)
   }
 
   async createGroup(host: HostConfig, input: CreateGroupInput): Promise<{ group: Conversation; assistantBot: Person }> {
@@ -1539,12 +2116,17 @@ export class LocalSqliteHostStore implements HostStore {
   async deleteGroup(host: HostConfig, groupId: string): Promise<void> {
     const db = this.openDb(host)
     const gaId = `ga-${groupId}`
+    const candidateRows = db
+      .prepare('SELECT attachments_json FROM messages WHERE conversation_id = ? AND attachments_json IS NOT NULL')
+      .all(groupId) as Array<{ attachments_json: string | null }>
+    const candidatePaths = this.extractAttachmentPaths(candidateRows)
     const tx = db.transaction(() => {
       db.prepare("DELETE FROM conversations WHERE id = ? AND kind = 'group'").run(groupId)
       db.prepare('DELETE FROM bots WHERE id = ?').run(gaId)
     })
     tx()
     this.fileStore.removeBotWorkspace(host.id, gaId)
+    this.pruneUnreferencedAttachments(db, candidatePaths)
   }
 
   async deleteArtifact(host: HostConfig, artifactId: string): Promise<void> {
@@ -1559,8 +2141,18 @@ export class LocalSqliteHostStore implements HostStore {
 
   async upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab> {
     const db = this.openDb(host)
-    const exists = db.prepare('SELECT id FROM direct_tabs WHERE id = ?').get(tab.id)
-    if (exists) {
+    const existing = db
+      .prepare('SELECT id, engine, external_session_id FROM direct_tabs WHERE id = ?')
+      .get(tab.id) as { id: string; engine: string | null; external_session_id: string | null } | undefined
+    if (existing) {
+      const existingSessionId = existing.external_session_id ? String(existing.external_session_id) : null
+      const engineChanged = Boolean(tab.engine && existing.engine && existing.engine !== tab.engine)
+      const isScopedSessionId = Boolean(
+        existingSessionId && /^([a-z0-9_-]+)(?::([a-z0-9_.-]+))?@([^:]+)::([\s\S]+)$/i.test(existingSessionId),
+      )
+      // Preserve runtime-managed external_session_id so renderer metadata edits never clobber scoped IDs;
+      // drop legacy untagged session IDs on engine switch so the new engine does not misidentify them.
+      const nextSessionId = engineChanged && !isScopedSessionId ? null : existingSessionId
       db.prepare(`
         UPDATE direct_tabs SET title = ?, engine = ?, model = ?, thinking_level = ?, cwd = ?, branch = ?, external_session_id = ?, handoff_json = ?
         WHERE id = ?
@@ -1571,10 +2163,14 @@ export class LocalSqliteHostStore implements HostStore {
         tab.thinkingLevel !== undefined ? tab.thinkingLevel : null,
         tab.cwd?.trim() || null,
         tab.branch?.trim() || null,
-        tab.externalSessionId ?? null,
+        nextSessionId,
         tab.handoff ? JSON.stringify(tab.handoff) : null,
         tab.id,
       )
+      return {
+        ...tab,
+        externalSessionId: nextSessionId ?? undefined,
+      }
     } else {
       const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM direct_tabs WHERE bot_id = ?').get(tab.botId) as { cnt: number }).cnt
       db.prepare(`
@@ -1596,8 +2192,8 @@ export class LocalSqliteHostStore implements HostStore {
         cnt,
         new Date().toISOString(),
       )
+      return tab
     }
-    return tab
   }
 
   async closeTab(host: HostConfig, botId: string, tabId: string): Promise<void> {
@@ -1624,8 +2220,33 @@ export class LocalSqliteHostStore implements HostStore {
   ): Promise<SessionHistoryItem[]> {
     const db = this.openDb(host)
     const q = input.query?.trim()
-    const rows = q
-      ? (db
+    let rows: Array<Record<string, unknown>>
+    if (q) {
+      let ftsRows: Array<Record<string, unknown>> | null = null
+      if (Array.from(q).length >= 3) {
+        try {
+          ftsRows = db
+            .prepare(`
+              SELECT dt.id, dt.bot_id, dt.project_id, dt.title, dt.first_user_preview, dt.kind, dt.cwd, dt.branch,
+                     COALESCE(dt.archived, 0) AS archived,
+                     COALESCE(dt.message_count, 0) AS message_count,
+                     dt.last_message_preview, dt.last_message_time,
+                     COALESCE(dt.last_active_at, dt.created_at) AS last_active_at
+              FROM direct_tabs dt
+              INNER JOIN direct_tabs_fts fts ON fts.rowid = dt.rowid
+              WHERE dt.project_id = ? AND dt.bot_id = ?
+                AND direct_tabs_fts MATCH ?
+              ORDER BY COALESCE(dt.last_active_at, dt.created_at) DESC
+              LIMIT 200
+            `)
+            .all(input.projectId, input.botId, formatFtsTrigramQuery(q)) as Array<Record<string, unknown>>
+        } catch {
+          ftsRows = null
+        }
+      }
+      rows =
+        ftsRows ??
+        (db
           .prepare(`
             SELECT id, bot_id, project_id, title, first_user_preview, kind, cwd, branch,
                    COALESCE(archived, 0) AS archived,
@@ -1651,19 +2272,21 @@ export class LocalSqliteHostStore implements HostStore {
             `%${escapeLike(q)}%`,
             `%${escapeLike(q)}%`,
           ) as Array<Record<string, unknown>>)
-      : (db
-          .prepare(`
-            SELECT id, bot_id, project_id, title, first_user_preview, kind, cwd, branch,
-                   COALESCE(archived, 0) AS archived,
-                   COALESCE(message_count, 0) AS message_count,
-                   last_message_preview, last_message_time,
-                   COALESCE(last_active_at, created_at) AS last_active_at
-            FROM direct_tabs
-            WHERE project_id = ? AND bot_id = ?
-            ORDER BY COALESCE(last_active_at, created_at) DESC
-            LIMIT 200
-          `)
-          .all(input.projectId, input.botId) as Array<Record<string, unknown>>)
+    } else {
+      rows = db
+        .prepare(`
+          SELECT id, bot_id, project_id, title, first_user_preview, kind, cwd, branch,
+                 COALESCE(archived, 0) AS archived,
+                 COALESCE(message_count, 0) AS message_count,
+                 last_message_preview, last_message_time,
+                 COALESCE(last_active_at, created_at) AS last_active_at
+          FROM direct_tabs
+          WHERE project_id = ? AND bot_id = ?
+          ORDER BY COALESCE(last_active_at, created_at) DESC
+          LIMIT 200
+        `)
+        .all(input.projectId, input.botId) as Array<Record<string, unknown>>
+    }
 
     return rows.map((r) => ({
       id: String(r.id),
@@ -1708,72 +2331,44 @@ export class LocalSqliteHostStore implements HostStore {
       handoff: safeJson(row.handoff_json as string | null),
     }
 
-    const msgRows = db
-      .prepare('SELECT * FROM messages WHERE tab_id = ? ORDER BY created_at ASC')
-      .all(tabId) as Array<Record<string, unknown>>
-
-    const artifactsByMsg = new Map<string, ArtifactRef[]>()
-    if (msgRows.length > 0) {
-      const msgIds = msgRows.map((r) => String(r.id))
-      const placeholders = msgIds.map(() => '?').join(',')
-      const artRows = db
-        .prepare(`SELECT * FROM artifacts WHERE message_id IN (${placeholders}) ORDER BY created_at ASC`)
-        .all(...msgIds) as Array<Record<string, unknown>>
-      for (const r of artRows) {
-        const msgId = r.message_id ? String(r.message_id) : ''
-        if (!msgId) continue
-        const list = artifactsByMsg.get(msgId) ?? []
-        list.push({
-          id: String(r.id),
-          kind: r.kind as ArtifactRef['kind'],
-          title: String(r.title),
-          ref: String(r.ref),
-          summary: String(r.summary ?? ''),
-          access: r.access as 'read-only' | 'branch-from',
-          producerBotId: String(r.producer_bot_id),
-          preview: r.preview ? String(r.preview) : undefined,
-        })
-        artifactsByMsg.set(msgId, list)
-      }
+    const pageSize = INITIAL_MESSAGE_PAGE_SIZE
+    const tabProjectId = tab.projectId ?? DEFAULT_PROJECT_ID
+    const convId = directConvId(tabProjectId, tab.botId)
+    const tabMsgRows = db
+      .prepare('SELECT rowid AS _rowid, * FROM messages WHERE conversation_id = ? AND tab_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(convId, tabId, pageSize + 1) as Array<Record<string, unknown>>
+    const isDefaultTab = tabId === defaultTabId(tab.botId, tabProjectId)
+    let rawMsgRows = tabMsgRows
+    if (isDefaultTab) {
+      const nullRows = db
+        .prepare('SELECT rowid AS _rowid, * FROM messages WHERE conversation_id = ? AND tab_id IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ?')
+        .all(convId, pageSize + 1) as Array<Record<string, unknown>>
+      rawMsgRows = mergeTopMessageRows(tabMsgRows, nullRows, pageSize + 1)
     }
+    const hasMore = rawMsgRows.length > pageSize
+    const msgRows = (hasMore ? rawMsgRows.slice(0, pageSize) : rawMsgRows).reverse()
 
-    const messages: Message[] = msgRows.map((r) => {
-      const id = String(r.id)
-      const arts = artifactsByMsg.get(id)
-      const rawAttachments = safeJson<MessageAttachment[]>(r.attachments_json as string | null)
-      const attachments = rawAttachments?.length
-        ? rawAttachments.map((a) => this.fileStore.hydrateAttachmentPreview(a))
-        : undefined
-      const targetHosts = safeJson<MessageTargetHost[]>(r.target_hosts_json as string | null)
-      return {
-        id,
-        conversationId: String(r.conversation_id),
-        tabId: r.tab_id ? String(r.tab_id) : undefined,
-        sender: String(r.sender),
-        text: String(r.text),
-        time: String(r.time_label),
-        label: r.label ? String(r.label) : undefined,
-        sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
-        failed: Boolean(r.failed),
-        routes: safeJson(r.routes_json as string | null),
-        tools: safeJson(r.tools_json as string | null),
-        approval: safeJson(r.approval_json as string | null),
-        ...(arts?.length ? { artifacts: arts } : {}),
-        ...(attachments?.length ? { attachments } : {}),
-        ...(targetHosts?.length ? { targetHosts } : {}),
-      }
-    })
+    const artifactsByMsg = this.loadArtifactsForMessageIds(
+      db,
+      msgRows.map((r) => String(r.id)),
+    )
+    const messages: Message[] = msgRows.map((r) => this.mapMessageRow(r, artifactsByMsg.get(String(r.id))))
 
-    return { tab, messages }
+    return { tab, messages, hasMore }
   }
 
   async deleteSession(host: HostConfig, botId: string, tabId: string): Promise<void> {
     const db = this.openDb(host)
+    const candidateRows = db
+      .prepare('SELECT attachments_json FROM messages WHERE tab_id = ? AND attachments_json IS NOT NULL')
+      .all(tabId) as Array<{ attachments_json: string | null }>
+    const candidatePaths = this.extractAttachmentPaths(candidateRows)
     const tx = db.transaction(() => {
       db.prepare('DELETE FROM direct_tabs WHERE id = ? AND bot_id = ?').run(tabId, botId)
       db.prepare('DELETE FROM messages WHERE tab_id = ?').run(tabId)
     })
     tx()
+    this.pruneUnreferencedAttachments(db, candidatePaths)
   }
 
   async updatePaneState(host: HostConfig, paneKey: string, pane: BotPaneState): Promise<void> {
@@ -1782,6 +2377,187 @@ export class LocalSqliteHostStore implements HostStore {
       INSERT INTO project_bot_panes(pane_key, active_tab_id, split_tab_id) VALUES (?, ?, ?)
       ON CONFLICT(pane_key) DO UPDATE SET active_tab_id = excluded.active_tab_id, split_tab_id = excluded.split_tab_id
     `).run(paneKey, pane.activeTabId, pane.splitTabId ?? null)
+  }
+
+  private loadGroupMessagesRecent(
+    db: Database.Database,
+    conversationId: string,
+    limit: number,
+  ): Array<{ id: string; sender: string; text: string; time: string }> {
+    if (limit <= 0) return []
+    const rows = db
+      .prepare(`
+        SELECT id, sender, text, time_label
+        FROM messages
+        WHERE conversation_id = ? AND tab_id IS NULL
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ?
+      `)
+      .all(conversationId, limit) as Array<Record<string, unknown>>
+    return rows.reverse().map((r) => ({
+      id: String(r.id),
+      sender: String(r.sender),
+      text: String(r.text),
+      time: String(r.time_label),
+    }))
+  }
+
+  private loadGroupMessagesByIds(
+    db: Database.Database,
+    conversationId: string,
+    selectedIds: string[],
+  ): Array<{ id: string; sender: string; text: string; time: string }> {
+    const uniqueIds = Array.from(new Set(selectedIds.filter(Boolean)))
+    if (uniqueIds.length === 0) return []
+    const matched: Array<Record<string, unknown>> = []
+    const chunkSize = 500
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const chunk = uniqueIds.slice(i, i + chunkSize)
+      const placeholders = chunk.map(() => '?').join(',')
+      const rows = db
+        .prepare(`
+          SELECT rowid AS _rowid, id, sender, text, time_label, created_at
+          FROM messages
+          WHERE conversation_id = ? AND id IN (${placeholders})
+        `)
+        .all(conversationId, ...chunk) as Array<Record<string, unknown>>
+      matched.push(...rows)
+    }
+    matched.sort((a, b) => compareMessageRowDesc(b, a))
+    return matched.map((r) => ({
+      id: String(r.id),
+      sender: String(r.sender),
+      text: String(r.text),
+      time: String(r.time_label),
+    }))
+  }
+
+  private loadGroupMessagesAllBounded(
+    db: Database.Database,
+    conversationId: string,
+  ): Array<{ id: string; sender: string; text: string; time: string }> {
+    const stmt = db.prepare(`
+      SELECT id, sender, text, time_label
+      FROM messages
+      WHERE conversation_id = ? AND tab_id IS NULL
+      ORDER BY created_at DESC, rowid DESC
+    `)
+    const collectedReversed: Array<{ id: string; sender: string; text: string; time: string }> = []
+    let totalChars = 0
+    let scanned = 0
+    for (const r of stmt.iterate(conversationId) as Iterable<Record<string, unknown>>) {
+      scanned += 1
+      const text = String(r.text ?? '')
+      const nextTotal = totalChars + compactedContextItemLen(text)
+      if (collectedReversed.length > 0 && nextTotal > MAX_ROUTE_CONTEXT_TOTAL_CHARS) {
+        break
+      }
+      totalChars = nextTotal
+      collectedReversed.push({
+        id: String(r.id),
+        sender: String(r.sender),
+        text,
+        time: String(r.time_label),
+      })
+      if (scanned >= MAX_ROUTE_ALL_SCAN_MESSAGES) break
+    }
+    return collectedReversed.reverse()
+  }
+
+  private loadGroupMessagesSinceLast(
+    db: Database.Database,
+    conversationId: string,
+    botId: string,
+  ): Array<{ id: string; sender: string; text: string; time: string }> {
+    const stmt = db.prepare(`
+      SELECT id, sender, text, time_label, routes_json
+      FROM messages
+      WHERE conversation_id = ? AND tab_id IS NULL
+      ORDER BY created_at DESC, rowid DESC
+    `)
+    const latest6Reversed: Array<{ id: string; sender: string; text: string; time: string }> = []
+    const afterAnchorReversed: Array<{ id: string; sender: string; text: string; time: string }> = []
+    let totalChars = 0
+    let budgetFull = false
+    let foundAnchor = false
+    let scanned = 0
+
+    for (const r of stmt.iterate(conversationId) as Iterable<Record<string, unknown>>) {
+      scanned += 1
+      const sender = String(r.sender)
+      const routesRaw = r.routes_json as string | null | undefined
+      const isBotAnchor =
+        sender === botId ||
+        Boolean(
+          routesRaw &&
+            routesRaw.includes(botId) &&
+            safeJson<RoutePreview[]>(routesRaw)?.some((rt) => rt.botId === botId),
+        )
+      const item = {
+        id: String(r.id),
+        sender,
+        text: String(r.text ?? ''),
+        time: String(r.time_label),
+      }
+      if (latest6Reversed.length < 6) {
+        latest6Reversed.push(item)
+      }
+      if (isBotAnchor) {
+        foundAnchor = true
+        break
+      }
+      if (!budgetFull) {
+        const nextTotal = totalChars + compactedContextItemLen(item.text)
+        if (afterAnchorReversed.length > 0 && nextTotal > MAX_ROUTE_CONTEXT_TOTAL_CHARS) {
+          budgetFull = true
+        } else {
+          totalChars = nextTotal
+          afterAnchorReversed.push(item)
+        }
+      }
+      if (scanned >= MAX_ROUTE_ALL_SCAN_MESSAGES) break
+    }
+
+    if (foundAnchor) {
+      return afterAnchorReversed.length > 0
+        ? afterAnchorReversed.reverse()
+        : latest6Reversed.slice(0, 3).reverse()
+    }
+    return latest6Reversed.reverse()
+  }
+
+  private loadRecentGroupArtifactsForBot(
+    db: Database.Database,
+    conversationId: string,
+    botId: string,
+  ): ArtifactRef[] {
+    const stmt = db.prepare(`
+      SELECT a.message_id, m.sender
+      FROM artifacts a
+      JOIN messages m ON m.id = a.message_id
+      WHERE a.conversation_id = ?
+        AND a.message_id IS NOT NULL
+      ORDER BY a.created_at DESC
+    `)
+    const matchedMsgIds: string[] = []
+    const seen = new Set<string>()
+    for (const row of stmt.iterate(conversationId) as Iterable<{ message_id: string; sender: string }>) {
+      const msgId = String(row.message_id)
+      if (seen.has(msgId)) continue
+      seen.add(msgId)
+      if (String(row.sender) === botId) continue
+      matchedMsgIds.push(msgId)
+      if (matchedMsgIds.length >= 2) break
+    }
+    if (matchedMsgIds.length === 0) return []
+    const orderedMsgIds = matchedMsgIds.reverse()
+    const byMsg = this.loadArtifactsForMessageIds(db, orderedMsgIds)
+    const result: ArtifactRef[] = []
+    for (const msgId of orderedMsgIds) {
+      const list = byMsg.get(msgId)
+      if (list) result.push(...list)
+    }
+    return result
   }
 
   async sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message> {
@@ -1811,43 +2587,60 @@ export class LocalSqliteHostStore implements HostStore {
     if (conv.kind === 'group') {
       const mentionedNames = new Set(Array.from(input.text.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
       if (mentionedNames.size > 0) {
-        const snapshot = await this.loadSnapshot(host)
-        const group = snapshot.conversations.find((c) => c.id === input.conversationId)
-        const groupMsgs = snapshot.messages.filter((m) => m.conversationId === input.conversationId)
-        const scope: ContextScope = input.scope ?? 'recent1'
-        const recentCount = parseRecentContextCount(scope)
-        const selectedIdSet = scope === 'selected' ? new Set(input.selectedMessageIds ?? []) : null
+        const memberIds = (
+          db
+            .prepare('SELECT member_id FROM conversation_members WHERE conversation_id = ? ORDER BY sort_order ASC')
+            .all(input.conversationId) as Array<{ member_id: string }>
+        ).map((m) => m.member_id)
 
-        routes = (group?.members ?? [])
-          .filter((id) => id !== 'me' && snapshot.people[id] && mentionedNames.has(snapshot.people[id].name))
-          .map((botId) => {
-            const bot = snapshot.people[botId]
-            let slice = groupMsgs
-            if (selectedIdSet) {
-              slice = groupMsgs.filter((m) => selectedIdSet.has(m.id))
-            } else if (recentCount !== null) {
-              slice = groupMsgs.slice(-recentCount)
-            } else if (scope === 'sinceLast') {
-              let lastIdx = -1
-              for (let i = groupMsgs.length - 1; i >= 0; i--) {
-                if (groupMsgs[i].sender === botId || groupMsgs[i].routes?.some((r) => r.botId === botId)) {
-                  lastIdx = i
-                  break
-                }
-              }
-              slice = lastIdx >= 0 ? groupMsgs.slice(lastIdx + 1) : groupMsgs.slice(-6)
-              if (!slice.length) slice = groupMsgs.slice(-3)
+        const people = await this.getPeopleByIds(host, memberIds)
+        const mentionedBotIds = memberIds.filter(
+          (id) => id !== 'me' && people[id] && mentionedNames.has(people[id].name),
+        )
+
+        if (mentionedBotIds.length > 0) {
+          const scope: ContextScope = input.scope ?? 'recent1'
+          const recentCount = parseRecentContextCount(scope)
+
+          let sharedSlice: Array<{ id: string; sender: string; text: string; time: string }> | null = null
+          if (scope === 'selected') {
+            sharedSlice = this.loadGroupMessagesByIds(db, input.conversationId, input.selectedMessageIds ?? [])
+          } else if (recentCount !== null) {
+            sharedSlice = this.loadGroupMessagesRecent(db, input.conversationId, recentCount)
+          } else if (scope === 'all') {
+            sharedSlice = this.loadGroupMessagesAllBounded(db, input.conversationId)
+          }
+
+          const slicesByBot = new Map<string, Array<{ id: string; sender: string; text: string; time: string }>>()
+          const missingSenderIds = new Set<string>()
+          for (const botId of mentionedBotIds) {
+            const slice =
+              sharedSlice ?? this.loadGroupMessagesSinceLast(db, input.conversationId, botId)
+            slicesByBot.set(botId, slice)
+            for (const m of slice) {
+              if (!people[m.sender]) missingSenderIds.add(m.sender)
             }
-            const contextItems: ContextSnapshotItem[] = slice.map((m) => ({
-              senderName: snapshot.people[m.sender]?.name ?? '成员',
-              role: snapshot.people[m.sender]?.role,
-              time: m.time,
-              text: m.text,
-            }))
+          }
+
+          if (missingSenderIds.size > 0) {
+            Object.assign(people, await this.getPeopleByIds(host, Array.from(missingSenderIds)))
+          }
+
+          routes = mentionedBotIds.map((botId) => {
+            const bot = people[botId]
+            const slice = slicesByBot.get(botId) ?? []
+            const contextItems: ContextSnapshotItem[] = compactRouteContextItems(
+              slice.map((m) => ({
+                senderName: people[m.sender]?.name ?? '成员',
+                role: people[m.sender]?.role,
+                time: m.time,
+                text: m.text,
+              })),
+            )
             const artMap = new Map<string, ArtifactRef>()
             for (const a of input.pinnedArtifacts ?? []) artMap.set(a.id, a)
-            for (const m of groupMsgs.filter((gm) => gm.sender !== botId && gm.artifacts?.length).slice(-2)) {
-              for (const a of m.artifacts ?? []) artMap.set(a.id, a)
+            for (const a of this.loadRecentGroupArtifactsForBot(db, input.conversationId, botId)) {
+              artMap.set(a.id, a)
             }
             const groupModel = resolveGroupRouteModel(bot)
             return {
@@ -1861,7 +2654,8 @@ export class LocalSqliteHostStore implements HostStore {
               artifacts: Array.from(artMap.values()),
             }
           })
-        if (!routes.length) routes = undefined
+          if (!routes.length) routes = undefined
+        }
       }
     }
 

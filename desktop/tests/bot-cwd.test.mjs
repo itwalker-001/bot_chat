@@ -72,6 +72,7 @@ test('buildBotRuntimeSystemPrompt labels Bot cwd vs project cwd accurately', () 
     soul: '',
   })
   assert.match(botPrompt, /Bot 工作目录：`\/srv\/frontend`/)
+  assert.match(botPrompt, /文件路径与链接规范：.*`\/srv\/frontend`/)
   assert.match(botPrompt, /优先在工作目录 `\/srv\/frontend` 完成/)
 
   const projectPrompt = buildBotRuntimeSystemPrompt({

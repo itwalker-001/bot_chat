@@ -56,6 +56,25 @@ export interface GitBranchInfo {
   branch?: string
 }
 
+export interface GitBranchEntry {
+  name: string
+  current: boolean
+  isRemote: boolean
+}
+
+export interface GitBranchListResult {
+  ok: boolean
+  current?: string
+  branches: GitBranchEntry[]
+  error?: string
+}
+
+export interface GitCheckoutResult {
+  ok: boolean
+  branch?: string
+  error?: string
+}
+
 export type QuotaTone = 'ok' | 'warn' | 'danger'
 
 export function parseAgyUsageJson(stdout: string, nowMs = Date.now()): EngineQuotaSnapshot {

@@ -17,9 +17,18 @@ import { HostsRegistry, type SecretCipher } from './storage/hosts-registry'
 import { registerIpcHandlers } from './ipc/register'
 import { HtmlPreviewService } from './runtime/html-preview'
 import { HTML_PREVIEW_SCHEME } from '../shared/html-preview'
+import { BOT_ASSET_SCHEME } from '../shared/bot-asset'
 
-protocol.registerSchemesAsPrivileged([{ scheme: HTML_PREVIEW_SCHEME,
-  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: HTML_PREVIEW_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+  {
+    scheme: BOT_ASSET_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+])
 
 // On Linux desktop sessions launched from non-login shells/SSH, missing DBUS_SESSION_BUS_ADDRESS
 // causes xdg-desktop-portal file dialogs to hang ~25s before falling back.
@@ -168,6 +177,30 @@ app.whenReady().then(() => {
   const hostHandleManager = new HostHandleManager(hostsRegistry, sshPool)
   const htmlPreview = new HtmlPreviewService(sshPool)
   session.fromPartition('persist:preview').protocol.handle(HTML_PREVIEW_SCHEME, (request) => htmlPreview.handle(request))
+  protocol.handle(BOT_ASSET_SCHEME, async (request) => {
+    const filePath = fileStore.resolveAttachmentAssetPath(request.url)
+    if (!filePath) {
+      return new Response('Forbidden', { status: 403 })
+    }
+    try {
+      const stat = await fs.promises.stat(filePath)
+      if (!stat.isFile() || stat.size > 50 * 1024 * 1024) {
+        return new Response('Not Found', { status: 404 })
+      }
+      const data = await fs.promises.readFile(filePath)
+      const mimeType = fileStore.inferMimeType(filePath, 'application/octet-stream')
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeType,
+          'Content-Length': String(data.byteLength),
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      })
+    } catch {
+      return new Response('Not Found', { status: 404 })
+    }
+  })
   const gitWorktree = new GitWorktreeService(sshPool)
   const ptyManager = new PtyManager({
     sshPool,
@@ -273,15 +306,23 @@ app.whenReady().then(() => {
     }
     return undefined
   })
-  ipcMain.handle(IPC_CHANNELS.WINDOW_COPY_IMAGE, (_ev, dataUrl: string) => {
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
-      return false
-    }
+  ipcMain.handle(IPC_CHANNELS.WINDOW_COPY_IMAGE, (_ev, imageUrl: string) => {
+    if (typeof imageUrl !== 'string') return false
     try {
-      const img = nativeImage.createFromDataURL(dataUrl)
-      if (img.isEmpty()) return false
-      clipboard.writeImage(img)
-      return true
+      if (imageUrl.startsWith('data:image/')) {
+        const img = nativeImage.createFromDataURL(imageUrl)
+        if (img.isEmpty()) return false
+        clipboard.writeImage(img)
+        return true
+      }
+      const assetPath = fileStore.resolveAttachmentAssetPath(imageUrl)
+      if (assetPath && fs.existsSync(assetPath)) {
+        const img = nativeImage.createFromPath(assetPath)
+        if (img.isEmpty()) return false
+        clipboard.writeImage(img)
+        return true
+      }
+      return false
     } catch {
       return false
     }

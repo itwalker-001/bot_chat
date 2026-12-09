@@ -307,11 +307,18 @@ export interface HostDbSnapshot {
   people: Record<string, Person>
   conversations: Conversation[]
   messages: Message[]
+  /** Keys with older history still in SQLite (conversationId for groups, `tab:${tabId}` for direct tabs). */
+  hasMoreMessages?: Record<string, boolean>
   soul: Record<string, string>
   memory: Record<string, string>
   directTabs: DirectTab[]
   paneState: Record<string, BotPaneState>
 }
+
+export const INITIAL_MESSAGE_PAGE_SIZE = 80
+
+export const messageBucketKey = (conversationId: string, tabId?: string): string =>
+  tabId ? `tab:${tabId}` : conversationId
 
 export const DEFAULT_PROJECT_ID = 'guardian'
 export const GENERAL_PROJECT_ID = 'general'

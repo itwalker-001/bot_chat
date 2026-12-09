@@ -10,6 +10,9 @@ export interface BootstrapConfig {
   proxy?: ProxyConfig
 }
 
+const MIGRATE_FILES = ['hosts.json', 'cli-relays.json'] as const
+const MIGRATE_DIRS = ['hosts', 'claude-relay-configs', 'pi-backups', 'attachments', 'runtime', 'logs'] as const
+
 function resolveDefaultDataDir(): string {
   const home = process.platform === 'win32' ? (process.env.USERPROFILE || os.homedir()) : os.homedir()
   return path.join(home, '.bot_chat')
@@ -138,13 +141,17 @@ export class BootstrapStorage {
       this.ensureSubdirs(nextDir)
 
       if (mode === 'move') {
-        const prevHostsJson = path.join(prevDir, 'hosts.json')
-        if (fs.existsSync(prevHostsJson)) {
-          fs.copyFileSync(prevHostsJson, path.join(nextDir, 'hosts.json'))
+        for (const fileName of MIGRATE_FILES) {
+          const src = path.join(prevDir, fileName)
+          if (fs.existsSync(src)) {
+            fs.copyFileSync(src, path.join(nextDir, fileName))
+          }
         }
-        const prevHostsDir = path.join(prevDir, 'hosts')
-        if (fs.existsSync(prevHostsDir)) {
-          fs.cpSync(prevHostsDir, path.join(nextDir, 'hosts'), { recursive: true, force: true })
+        for (const dirName of MIGRATE_DIRS) {
+          const src = path.join(prevDir, dirName)
+          if (fs.existsSync(src)) {
+            fs.cpSync(src, path.join(nextDir, dirName), { recursive: true, force: true })
+          }
         }
       }
 

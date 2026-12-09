@@ -6,6 +6,7 @@ import {
   GENERAL_PROJECT_ID,
   defaultTabId,
   directConvId,
+  messageBucketKey,
   type BotPaneState,
   type Conversation,
   type DirectTab,
@@ -24,6 +25,7 @@ import type { ModelOption, ScopedAgentEvent } from '@shared/events'
 import type { EngineQuotaSnapshot, GitBranchInfo } from '@shared/composer-status'
 import { buildApprovalCardFromEvent } from '@shared/interactions'
 import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
+import { StreamDeltaBatcher } from './stream-batcher'
 import {
   loadSelectedConversations,
   resolveBotIdFromConversation,
@@ -54,6 +56,8 @@ interface WorkspaceState {
   people: Record<string, Person>
   conversations: Conversation[]
   messages: Message[]
+  hasMoreMessages: Record<string, boolean>
+  loadingOlderMessages: Record<string, boolean>
   soul: Record<string, string>
   memory: Record<string, string>
   directTabs: DirectTab[]
@@ -110,6 +114,12 @@ interface WorkspaceState {
   listSessionHistory(projectId: string, botId: string, query?: string): Promise<SessionHistoryItem[]>
   restoreSession(botId: string, tabId: string, paneKey: string): Promise<boolean>
   deleteSession(botId: string, tabId: string): Promise<void>
+  loadOlderMessages(input: {
+    conversationId: string
+    tabId?: string
+    defaultTabId?: string
+    beforeMessageId: string
+  }): Promise<number>
   updatePaneState(paneKey: string, pane: BotPaneState): Promise<void>
   sendQueue: QueuedSend[]
   enqueueMessage(input: SendInput): void
@@ -132,6 +142,29 @@ let ipcCleanups: Array<() => void> = []
 // Events can arrive before the send IPC response has inserted the assistant bubble.
 const earlyAgentEvents = new Map<string, ScopedAgentEvent[]>()
 let handleAgentEvent: (event: ScopedAgentEvent) => void = () => {}
+let streamBatcher: StreamDeltaBatcher | null = null
+
+function findMessageIndexReverse(messages: Message[], messageId: string): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].id === messageId) return i
+  }
+  return -1
+}
+
+function updateMessageById(
+  messages: Message[],
+  messageId: string,
+  updater: (msg: Message) => Message,
+): Message[] {
+  const idx = findMessageIndexReverse(messages, messageId)
+  if (idx < 0) return messages
+  const prev = messages[idx]
+  const next = updater(prev)
+  if (next === prev) return messages
+  const copy = messages.slice()
+  copy[idx] = next
+  return copy
+}
 
 function adapterScope(state: WorkspaceState) {
   const hostId = state.projects.find((p) => p.id === state.activeProjectId)?.hostId ?? 'local'
@@ -155,6 +188,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   people: {},
   conversations: [],
   messages: [],
+  hasMoreMessages: {},
+  loadingOlderMessages: {},
   soul: {},
   memory: {},
   directTabs: [],
@@ -251,6 +286,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   applySnapshot(snapshot) {
+    streamBatcher?.clear()
     const activeProjId = snapshot.activeProjectId || snapshot.projects[0]?.id || DEFAULT_PROJECT_ID
     const activeProj = snapshot.projects.find((p) => p.id === activeProjId) ?? snapshot.projects[0]
     const hostId = get().activeHostId
@@ -289,6 +325,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       people: snapshot.people,
       conversations: snapshot.conversations,
       messages: snapshot.messages,
+      hasMoreMessages: snapshot.hasMoreMessages ?? {},
+      loadingOlderMessages: {},
       soul: snapshot.soul,
       memory: snapshot.memory,
       directTabs: snapshot.directTabs,
@@ -323,6 +361,73 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     // Clean up any prior IPC listeners (prevents duplicate events under React StrictMode)
     for (const off of ipcCleanups) off()
     ipcCleanups = []
+    streamBatcher?.clear()
+    streamBatcher = new StreamDeltaBatcher({
+      onFlush: ({ textDeltas, toolUpdates }) => {
+        if (!textDeltas.length && !toolUpdates.length) return
+        set((s) => {
+          let nextMessages = s.messages
+          let messagesCloned = false
+          let nextStreams = s.activeStreams
+          let streamsCloned = false
+
+          const ensureMessagesClone = () => {
+            if (!messagesCloned) {
+              nextMessages = s.messages.slice()
+              messagesCloned = true
+            }
+          }
+
+          for (const item of textDeltas) {
+            const existingStream = nextStreams[item.sessionKey]
+            if (
+              !existingStream ||
+              existingStream.messageId !== item.messageId ||
+              existingStream.conversationId !== item.conversationId ||
+              existingStream.tabId !== item.tabId ||
+              existingStream.botId !== item.botId
+            ) {
+              if (!streamsCloned) {
+                nextStreams = { ...s.activeStreams }
+                streamsCloned = true
+              }
+              nextStreams[item.sessionKey] = {
+                messageId: item.messageId,
+                conversationId: item.conversationId,
+                tabId: item.tabId,
+                botId: item.botId,
+              }
+            }
+            const idx = findMessageIndexReverse(nextMessages, item.messageId)
+            if (idx >= 0) {
+              ensureMessagesClone()
+              const prev = nextMessages[idx]
+              nextMessages[idx] = { ...prev, text: prev.text + item.delta, streaming: true }
+            }
+          }
+
+          for (const item of toolUpdates) {
+            const idx = findMessageIndexReverse(nextMessages, item.messageId)
+            if (idx >= 0) {
+              const prev = nextMessages[idx]
+              if (prev.tools?.some((t) => t.id === item.toolId)) {
+                ensureMessagesClone()
+                nextMessages[idx] = {
+                  ...prev,
+                  tools: prev.tools.map((t) => (t.id === item.toolId ? { ...t, output: item.output } : t)),
+                }
+              }
+            }
+          }
+
+          if (!messagesCloned && !streamsCloned) return s
+          return {
+            ...(streamsCloned ? { activeStreams: nextStreams } : {}),
+            ...(messagesCloned ? { messages: nextMessages } : {}),
+          }
+        })
+      },
+    })
 
     ipcCleanups.push(
       api.hosts.onStatusChange((ev) => {
@@ -355,10 +460,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     handleAgentEvent = (scoped) => {
         if (scoped.hostId !== get().activeHostId) return
         const { messageId, sessionKey, conversationId, tabId, botId, event } = scoped
-        if (!get().messages.some((m) => m.id === messageId)) {
+        if (findMessageIndexReverse(get().messages, messageId) < 0) {
           earlyAgentEvents.set(messageId, [...(earlyAgentEvents.get(messageId) ?? []), scoped])
           return
         }
+        if (event.type === 'text_delta') {
+          streamBatcher?.enqueueTextDelta({
+            messageId,
+            delta: event.delta,
+            sessionKey,
+            conversationId,
+            tabId,
+            botId,
+          })
+          return
+        }
+        if (event.type === 'tool_update') {
+          streamBatcher?.enqueueToolUpdate({
+            messageId,
+            toolId: event.toolId,
+            output: event.output,
+          })
+          return
+        }
+        // Flush any buffered deltas before applying structural/terminal events to preserve ordering
+        streamBatcher?.flush()
         set((s) => {
           const nextStreams = { ...s.activeStreams }
           let nextMessages = s.messages
@@ -375,16 +501,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             case 'turn_start':
               nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
               break
-            case 'text_delta':
-              nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId ? { ...m, text: m.text + event.delta, streaming: true } : m,
-              )
-              break
             case 'tool_start':
               nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
-              nextMessages = s.messages.map((m) => {
-                if (m.id !== messageId) return m
+              nextMessages = updateMessageById(s.messages, messageId, (m) => {
                 if (m.tools?.some((t) => t.id === event.toolId)) return m
                 return {
                   ...m,
@@ -396,43 +515,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 }
               })
               break
-            case 'tool_update':
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId
-                  ? {
-                      ...m,
-                      tools: (m.tools ?? []).map((t) => (t.id === event.toolId ? { ...t, output: event.output } : t)),
-                    }
-                  : m,
-              )
-              break
             case 'tool_end':
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId
-                  ? {
-                      ...m,
-                      tools: (m.tools ?? []).map((t) =>
-                        t.id === event.toolId
-                          ? { ...t, status: event.ok === false ? 'error' : 'done', output: event.output }
-                          : t,
-                      ),
-                    }
-                  : m,
-              )
+              nextMessages = updateMessageById(s.messages, messageId, (m) => ({
+                ...m,
+                tools: (m.tools ?? []).map((t) =>
+                  t.id === event.toolId
+                    ? { ...t, status: event.ok === false ? 'error' : 'done', output: event.output }
+                    : t,
+                ),
+              }))
               break
             case 'interaction_request':
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId
-                  ? {
-                      ...m,
-                      approval: buildApprovalCardFromEvent(event),
-                    }
-                  : m,
-              )
+              nextMessages = updateMessageById(s.messages, messageId, (m) => ({
+                ...m,
+                approval: buildApprovalCardFromEvent(event),
+              }))
               break
             case 'interaction_cancelled':
-              nextMessages = s.messages.map((m) =>
-                m.id === messageId && m.approval && m.approval.id === event.requestId && m.approval.status === 'pending'
+              nextMessages = updateMessageById(s.messages, messageId, (m) =>
+                m.approval && m.approval.id === event.requestId && m.approval.status === 'pending'
                   ? {
                       ...m,
                       approval: { ...m.approval, status: 'cancelled' },
@@ -441,16 +542,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               )
               break
             case 'error':
-              nextMessages = s.messages.map((m) => {
-                if (m.id !== messageId) return m
+              nextMessages = updateMessageById(s.messages, messageId, (m) => {
                 if (m.text.includes(event.message)) return m
                 return { ...m, text: m.text ? `${m.text}\n\n⚠️ ${event.message}` : `⚠️ ${event.message}` }
               })
               break
             case 'turn_end':
               delete nextStreams[sessionKey]
-              nextMessages = s.messages.map((m) => {
-                if (m.id !== messageId) return m
+              nextMessages = updateMessageById(s.messages, messageId, (m) => {
                 const cleaned = (event.finalText ?? m.text).trim()
                 return {
                   ...m,
@@ -976,22 +1075,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   async upsertTab(tab) {
-    await window.desktopApi.workspace.upsertTab(tab)
-    const projId = tab.projectId ?? get().activeProjectId
-    const defId = defaultTabId(tab.botId, projId)
+    const savedTab = await window.desktopApi.workspace.upsertTab(tab)
+    const projId = savedTab.projectId ?? get().activeProjectId
+    const defId = defaultTabId(savedTab.botId, projId)
     set((s) => {
-      const exists = s.directTabs.some((t) => t.id === tab.id)
+      const exists = s.directTabs.some((t) => t.id === savedTab.id)
       const hasDefault =
-        tab.id === defId ||
-        s.directTabs.some((t) => t.botId === tab.botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId)
-      const bot = s.people[tab.botId]
+        savedTab.id === defId ||
+        s.directTabs.some((t) => t.botId === savedTab.botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId)
+      const bot = s.people[savedTab.botId]
       const base = hasDefault
         ? s.directTabs
         : [
             ...s.directTabs,
             {
               id: defId,
-              botId: tab.botId,
+              botId: savedTab.botId,
               projectId: projId,
               title: '主聊天',
               kind: 'chat' as const,
@@ -1001,7 +1100,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             },
           ]
       return {
-        directTabs: exists ? base.map((t) => (t.id === tab.id ? tab : t)) : [...base, tab],
+        directTabs: exists ? base.map((t) => (t.id === savedTab.id ? savedTab : t)) : [...base, savedTab],
       }
     })
   },
@@ -1035,13 +1134,45 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const hasTab = s.directTabs.some((t) => t.id === res.tab.id)
       const existingIds = new Set(s.messages.map((m) => m.id))
       const newMsgs = res.messages.filter((m) => !existingIds.has(m.id))
+      const bucket = messageBucketKey('', res.tab.id)
       return {
         directTabs: hasTab ? s.directTabs.map((t) => (t.id === res.tab.id ? res.tab : t)) : [...s.directTabs, res.tab],
         messages: newMsgs.length > 0 ? [...s.messages, ...newMsgs] : s.messages,
+        hasMoreMessages: { ...s.hasMoreMessages, [bucket]: Boolean(res.hasMore) },
         paneState: { ...s.paneState, [paneKey]: nextPane },
       }
     })
     return true
+  },
+
+  async loadOlderMessages(input) {
+    const bucket = messageBucketKey(input.conversationId, input.tabId)
+    const state = get()
+    if (state.loadingOlderMessages[bucket]) return 0
+    if (state.hasMoreMessages[bucket] === false) return 0
+    set((s) => ({
+      loadingOlderMessages: { ...s.loadingOlderMessages, [bucket]: true },
+    }))
+    try {
+      const res = await window.desktopApi.workspace.loadOlderMessages(input)
+      let addedCount = 0
+      set((s) => {
+        const existingIds = new Set(s.messages.map((m) => m.id))
+        const older = res.messages.filter((m) => !existingIds.has(m.id))
+        addedCount = older.length
+        return {
+          messages: older.length > 0 ? [...older, ...s.messages] : s.messages,
+          hasMoreMessages: { ...s.hasMoreMessages, [bucket]: res.hasMore },
+          loadingOlderMessages: { ...s.loadingOlderMessages, [bucket]: false },
+        }
+      })
+      return addedCount
+    } catch {
+      set((s) => ({
+        loadingOlderMessages: { ...s.loadingOlderMessages, [bucket]: false },
+      }))
+      return 0
+    }
   },
 
   async deleteSession(botId, tabId) {

@@ -2,6 +2,7 @@ import {
   Fragment,
   cloneElement,
   isValidElement,
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -68,7 +69,7 @@ function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachme
               title={`点击查看大图：${att.name}`}
               onClick={() => setLightboxItem({ src: att.previewDataUrl!, name: att.name })}
             >
-              <img className="msg-attach-img" src={att.previewDataUrl} alt={att.name} />
+              <img className="msg-attach-img" src={att.previewDataUrl} alt={att.name} loading="lazy" decoding="async" />
             </button>
           ) : (
             <span className="msg-attach-file" key={att.id} title={att.path}>
@@ -337,7 +338,7 @@ function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }
 
 const renderMarkdownPre: Components['pre'] = ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   message,
   people,
   onOpenUrl,
@@ -347,12 +348,13 @@ export function MessageBubble({
   message: Message
   people: Record<string, Person>
   onOpenUrl?: (url: string, opts?: { external?: boolean }) => void
-  onOpenFile?: (href: string) => void
+  onOpenFile?: (href: string, projectId?: string) => void
   projectId?: string
 }) {
   const isMine = message.sender === 'me'
   const markdownComponents = useMemo<Components>(() => {
-    const renderLink = documentLinkRenderer(onOpenUrl, onOpenFile)
+    const handleFile = onOpenFile ? (href: string) => onOpenFile(href, projectId) : undefined
+    const renderLink = documentLinkRenderer(onOpenUrl, handleFile)
     const renderImage: Components['img'] = ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt} projectId={projectId} />
     if (!isMine) {
       return {
@@ -430,7 +432,7 @@ export function MessageBubble({
       )}
     </div>
   )
-}
+})
 
 function ToolSemanticIcon({ name }: { name: string }) {
   const n = name.toLowerCase()
@@ -455,7 +457,7 @@ function ToolSemanticIcon({ name }: { name: string }) {
   return <Wrench size={12} />
 }
 
-export function MessageToolTrace({
+export const MessageToolTrace = memo(function MessageToolTrace({
   message,
   expandedToolIds,
   onToggleTool,
@@ -571,9 +573,9 @@ export function MessageToolTrace({
       )}
     </div>
   )
-}
+})
 
-export function MessageExtras({
+export const MessageExtras = memo(function MessageExtras({
   message,
   conversation,
   expandedArtifactIds,
@@ -659,7 +661,7 @@ export function MessageExtras({
       ) : null}
     </>
   )
-}
+})
 
 function approvalOptionClass(option: InteractionOption): string {
   switch (option.intent) {

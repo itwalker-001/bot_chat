@@ -38,6 +38,8 @@ interface ActiveRunTracker {
   tools: ToolCallItem[]
   failed?: boolean
   abortedByUser?: boolean
+  sessionReady?: boolean
+  injectedHandoffScope?: string
   approval?: ApprovalCard
   cleanupHostHandles?: () => Promise<void>
 }
@@ -340,13 +342,12 @@ export class ChatOrchestrator {
     targetHostIds?: string[]
   }): Promise<{ assistantMessage: Message; sessionKey: string }> {
     const { host: storageHost, conversationId, projectId, botId, tabId, userMessageId, userText, attachments, targetHostIds } = input
-    const snapshot = await this.hostStore.loadSnapshot(storageHost)
-    const bot = snapshot.people[botId]
+    const bot = await this.hostStore.getBot(storageHost, botId)
     if (!bot) throw new Error(`Bot not found: ${botId}`)
 
-    const tab = snapshot.directTabs.find((t) => t.id === tabId)
-    const effectiveProjectId = projectId ?? tab?.projectId ?? snapshot.activeProjectId
-    const project = snapshot.projects.find((p) => p.id === effectiveProjectId)
+    const tab = await this.hostStore.getDirectTab(storageHost, tabId)
+    const effectiveProjectId = projectId ?? tab?.projectId ?? (await this.hostStore.getActiveProjectId(storageHost))
+    const project = await this.hostStore.getProject(storageHost, effectiveProjectId)
     const execHost = this.resolveHost(project?.hostId)
     const resolvedCwd = resolveBotWorkingDir({
       tabCwd: tab?.cwd,
@@ -364,6 +365,7 @@ export class ChatOrchestrator {
 
     let directHandoff: { priorMessages: Message[]; botName: string } | undefined
     let groupHandoff: { handoff: GroupHandoff; botName: string } | undefined
+    let injectedHandoffScope: string | undefined
     if (externalSessionId) {
       this.directHandoffInjected.set(tabId, engineHostScope)
     } else if (effectiveModel?.trim() && this.directHandoffInjected.get(tabId) !== engineHostScope) {
@@ -371,10 +373,9 @@ export class ChatOrchestrator {
         groupHandoff = { handoff: tab.handoff, botName: bot.name }
       }
       const defaultTid = defaultTabId(botId, effectiveProjectId)
-      const priorMessages = snapshot.messages.filter(
+      const tabMessages = await this.hostStore.getDirectTabMessages(storageHost, conversationId, tabId, defaultTid)
+      const priorMessages = tabMessages.filter(
         (m) =>
-          m.conversationId === conversationId &&
-          (m.tabId ?? defaultTid) === tabId &&
           m.id !== userMessageId &&
           !m.streaming &&
           (m.text.trim().length > 0 || Boolean(m.attachments?.length)),
@@ -383,6 +384,7 @@ export class ChatOrchestrator {
         directHandoff = { priorMessages, botName: bot.name }
       }
       this.directHandoffInjected.set(tabId, engineHostScope)
+      injectedHandoffScope = engineHostScope
     }
 
     const assistantMessage = await this.hostStore.insertAssistantMessage(storageHost, {
@@ -448,6 +450,7 @@ export class ChatOrchestrator {
       targetHostIds,
       directHandoff,
       groupHandoff,
+      injectedHandoffScope,
       attachments,
       externalSessionId,
       sessionDir,
@@ -473,19 +476,24 @@ export class ChatOrchestrator {
     retry?: boolean
   }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
     const { host: storageHost, groupId, groupName, triggerText, routes, attachments, targetHostIds, sourceMessageId, retry } = input
-    const snapshot = await this.hostStore.loadSnapshot(storageHost)
-    const groupConv = snapshot.conversations.find((c) => c.id === groupId)
-    const project = snapshot.projects.find((p) => p.id === (groupConv?.projectId ?? snapshot.activeProjectId))
+    const groupConv = await this.hostStore.getConversation(storageHost, groupId)
+    const effectiveProjectId = groupConv?.projectId ?? (await this.hostStore.getActiveProjectId(storageHost))
+    const project = await this.hostStore.getProject(storageHost, effectiveProjectId)
     const execHost = this.resolveHost(project?.hostId)
     const isLocalExec = execHost.kind === 'local'
     const projectMemoryFilePath = project?.kind === 'project'
       ? await this.memoryPath(execHost, storageHost.id, 'project', project.id)
       : undefined
+    const neededPeopleIds = [
+      ...(groupConv?.members ?? []),
+      ...routes.map((r) => r.botId),
+    ]
+    const people = await this.hostStore.getPeopleByIds(storageHost, neededPeopleIds)
     const assistantMessages: Message[] = []
     const sessionKeys: Record<string, string> = {}
 
     for (const route of routes) {
-      const bot = snapshot.people[route.botId]
+      const bot = people[route.botId]
       if (!bot) continue
       // Group @ mentions only route to members; memory writes require a private chat target.
       const assistantWriteScope = undefined
@@ -520,32 +528,36 @@ export class ChatOrchestrator {
       const effectiveCwd = resolvedCwd.cwd
 
       const groupMembers = (groupConv?.members ?? [])
-        .filter((id) => id !== 'me' && Boolean(snapshot.people[id]))
-        .map((id) => ({ name: snapshot.people[id].name, role: snapshot.people[id].role }))
+        .filter((id) => id !== 'me' && Boolean(people[id]))
+        .map((id) => ({ name: people[id].name, role: people[id].role }))
 
       // Bounded Context Handoff (Direct -> Group): pull the target Bot's latest direct progress in this project
-      const effectiveProjectId = groupConv?.projectId ?? snapshot.activeProjectId ?? DEFAULT_PROJECT_ID
-      const directCid = directConvId(effectiveProjectId, route.botId)
-      const groupHandoffTabIds = new Set(snapshot.directTabs
-        .filter((tab) => tab.botId === route.botId && tab.handoff?.sourceGroupId === groupId)
-        .map((tab) => tab.id))
-      const allDirectMsgs = snapshot.messages.filter(
-        (m) => m.conversationId === directCid && m.text.trim().length > 0,
-      )
-      const handoffDirectMsgs = allDirectMsgs.filter((m) => m.tabId && groupHandoffTabIds.has(m.tabId))
-      const sourceDirectMsgs = handoffDirectMsgs.length > 0 ? handoffDirectMsgs : allDirectMsgs
-      // A retry replays the saved route snapshot, not newer private-chat progress.
-      const recentDirectProgress: DirectProgressItem[] = (retry ? [] : sourceDirectMsgs.slice(-4)).map((m) => {
-        const tabObj = m.tabId ? snapshot.directTabs.find((t) => t.id === m.tabId) : undefined
-        const senderName = m.sender === 'me' ? '我' : (snapshot.people[m.sender]?.name ?? bot.name)
-        const compactText = m.text.replace(/\s+/g, ' ').trim().slice(0, 320)
-        return {
-          senderName,
-          time: m.time,
-          tabTitle: tabObj?.title,
-          text: compactText,
-        }
-      })
+      let recentDirectProgress: DirectProgressItem[] = []
+      if (!retry) {
+        const directCid = directConvId(effectiveProjectId ?? DEFAULT_PROJECT_ID, route.botId)
+        const botDirectTabs = await this.hostStore.listBotDirectTabs(storageHost, route.botId)
+        const groupHandoffTabIds = botDirectTabs
+          .filter((tab) => tab.handoff?.sourceGroupId === groupId)
+          .map((tab) => tab.id)
+        const recentMsgs = await this.hostStore.getRecentDirectProgressMessages(
+          storageHost,
+          directCid,
+          groupHandoffTabIds,
+          4,
+        )
+        const tabById = new Map(botDirectTabs.map((t) => [t.id, t]))
+        recentDirectProgress = recentMsgs.map((m) => {
+          const tabObj = m.tabId ? tabById.get(m.tabId) : undefined
+          const senderName = m.sender === 'me' ? '我' : (people[m.sender]?.name ?? bot.name)
+          const compactText = m.text.replace(/\s+/g, ' ').trim().slice(0, 320)
+          return {
+            senderName,
+            time: m.time,
+            tabTitle: tabObj?.title,
+            text: compactText,
+          }
+        })
+      }
 
       this.launchTurn({
         storageHost,
@@ -616,6 +628,7 @@ export class ChatOrchestrator {
     targetHostIds?: string[]
     directHandoff?: { priorMessages: Message[]; botName: string }
     groupHandoff?: { handoff: GroupHandoff; botName: string }
+    injectedHandoffScope?: string
     attachments?: MessageAttachment[]
     externalSessionId?: string
     sessionDir: string
@@ -645,6 +658,7 @@ export class ChatOrchestrator {
       targetHostIds,
       directHandoff,
       groupHandoff,
+      injectedHandoffScope,
       attachments,
       externalSessionId,
       sessionDir,
@@ -662,20 +676,24 @@ export class ChatOrchestrator {
       messageId: assistantMessage.id,
       text: '',
       tools: [],
+      injectedHandoffScope,
     }
     this.activeRuns.set(sessionKey, tracker)
 
     const onEvent = (event: AgentEvent) => {
+      let emittedEvent = event
       switch (event.type) {
-        case 'session_ready':
-          if (tabId) {
-            void this.hostStore.updateTabSessionId(
-              storageHost,
-              tabId,
-              encodeExternalSessionId(engineId, execHost.id, event.externalSessionId, routeKey),
-            )
+        case 'session_ready': {
+          const encodedSessionId = encodeExternalSessionId(engineId, execHost.id, event.externalSessionId, routeKey)
+          if (tabId && encodedSessionId) {
+            tracker.sessionReady = true
+            void this.hostStore.updateTabSessionId(storageHost, tabId, encodedSessionId)
+          }
+          if (encodedSessionId) {
+            emittedEvent = { ...event, externalSessionId: encodedSessionId }
           }
           break
+        }
         case 'text_delta':
           tracker.text += event.delta
           break
@@ -825,6 +843,15 @@ export class ChatOrchestrator {
             tracker.cleanupHostHandles = undefined
             void cleanup().catch(() => {})
           }
+          if (
+            tabId &&
+            tracker.failed &&
+            !tracker.sessionReady &&
+            tracker.injectedHandoffScope &&
+            this.directHandoffInjected.get(tabId) === tracker.injectedHandoffScope
+          ) {
+            this.directHandoffInjected.delete(tabId)
+          }
           this.activeRuns.delete(sessionKey)
           break
         }
@@ -839,7 +866,7 @@ export class ChatOrchestrator {
         botId,
         messageId: assistantMessage.id,
         sessionKey,
-        event,
+        event: emittedEvent,
       })
     }
 

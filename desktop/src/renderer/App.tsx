@@ -56,6 +56,7 @@ import {
   engineNames,
   formatContextScopeLabel,
   groupHandoffTabId,
+  messageBucketKey,
   type Accessory,
   type ArtifactRef,
   type AuthMethod,
@@ -67,6 +68,7 @@ import {
   type GroupDraft,
   type GroupHandoff,
   type HostConfig,
+  type InteractionResolution,
   type Message,
   type MessageAttachment,
   type Person,
@@ -163,6 +165,8 @@ export default function App() {
     people,
     conversations,
     messages,
+    hasMoreMessages,
+    loadingOlderMessages,
     soul,
     memory,
     directTabs,
@@ -253,8 +257,10 @@ export default function App() {
   const [proxySaving, setProxySaving] = useState(false)
   const [dataDirDraft, setDataDirDraft] = useState('')
   const [migrateMode, setMigrateMode] = useState<'move' | 'switch'>('move')
+  const [storageSaving, setStorageSaving] = useState(false)
   const [storageNotice, setStorageNotice] = useState('')
   const [storageError, setStorageError] = useState('')
+  const hasPendingStorageChange = Boolean(dataDirDraft.trim()) && dataDirDraft.trim() !== dataDir
 
   const [connectOpen, setConnectOpen] = useState(false)
   const [editingHostId, setEditingHostId] = useState<string | null>(null)
@@ -342,6 +348,26 @@ export default function App() {
       return { open: true, activeTabId: id, tabs: [...prev.tabs, { id, url: '', title, fileInput: input, loading: true }] }
     })
   }, [])
+
+  const handleOpenBubbleFile = useCallback((href: string, projectId?: string) => {
+    if (projectId) openFileInPreview({ projectId, href })
+  }, [openFileInPreview])
+
+  const handleToggleTool = useCallback((tid: string) => {
+    setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))
+  }, [])
+
+  const handleToggleArtifact = useCallback((aid: string) => {
+    setExpandedArtifactIds((p) => ({ ...p, [aid]: !p[aid] }))
+  }, [])
+
+  const handleResolveApproval = useCallback((mid: string, dec: 'approved' | 'rejected' | InteractionResolution) => {
+    void useWorkspaceStore.getState().resolveApproval(mid, dec)
+  }, [])
+
+  const handleNoopPinArtifact = useCallback(() => {}, [])
+  const handleNoopUnpinArtifact = useCallback(() => {}, [])
+  const emptyArtifacts = useMemo<ArtifactRef[]>(() => [], [])
 
   const toggleBrowserPane = () => {
     if (!browserState.open) setShowMembers(false)
@@ -631,6 +657,36 @@ export default function App() {
     engine: bot.engine ?? 'pi', model: bot.model ?? '', thinkingLevel: bot.thinkingLevel ?? '',
   })
 
+  const pinArtifactForHandoff = useCallback((groupId: string, artifact: ArtifactRef) => {
+    setPinnedArtifacts((prev) => {
+      const cur = prev[groupId] ?? []
+      if (cur.some((a) => a.id === artifact.id)) return prev
+      return { ...prev, [groupId]: [...cur, artifact] }
+    })
+    groupInputRef.current?.focus()
+  }, [])
+
+  const unpinArtifact = useCallback((groupId: string, artifactId: string) => {
+    setPinnedArtifacts((prev) => ({
+      ...prev,
+      [groupId]: (prev[groupId] ?? []).filter((a) => a.id !== artifactId),
+    }))
+  }, [])
+
+  const handlePinCurrentGroupArtifact = useCallback(
+    (art: ArtifactRef) => {
+      if (conversation?.id) pinArtifactForHandoff(conversation.id, art)
+    },
+    [conversation?.id, pinArtifactForHandoff],
+  )
+
+  const handleUnpinCurrentGroupArtifact = useCallback(
+    (aid: string) => {
+      if (conversation?.id) unpinArtifact(conversation.id, aid)
+    },
+    [conversation?.id, unpinArtifact],
+  )
+
   const handlePickBrowserElement = useCallback((element: PickedWebElement) => {
     if (!conversation) return
     const tab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
@@ -646,7 +702,26 @@ export default function App() {
     })
   }, [conversation, focusedPane, isSplit, primaryTab, secondaryTab])
 
+  const handleLoadOlderForContainer = useCallback(
+    async (
+      container: HTMLDivElement | null,
+      input: { conversationId: string; tabId?: string; defaultTabId?: string; beforeMessageId: string },
+    ) => {
+      const prevHeight = container?.scrollHeight ?? 0
+      const prevTop = container?.scrollTop ?? 0
+      const added = await useWorkspaceStore.getState().loadOlderMessages(input)
+      if (added > 0 && container) {
+        requestAnimationFrame(() => {
+          const delta = container.scrollHeight - prevHeight
+          if (delta > 0) container.scrollTop = prevTop + delta
+        })
+      }
+    },
+    [],
+  )
+
   // Instant jump to bottom when opening a conversation, switching tabs, or sending/receiving a new message
+  const lastVisibleMessageId = visible.at(-1)?.id ?? ''
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       if (conversation?.kind === 'direct') {
@@ -662,7 +737,7 @@ export default function App() {
       }
     })
     return () => cancelAnimationFrame(raf)
-  }, [conversation?.id, primaryTab?.id, secondaryTab?.id, visible.length])
+  }, [conversation?.id, primaryTab?.id, secondaryTab?.id, lastVisibleMessageId])
 
   // Follow streaming output smoothly when user is already near the bottom
   const lastVisibleMsg = visible.at(-1)
@@ -894,20 +969,32 @@ export default function App() {
     }
   }
 
-  async function handleApplyDataDir() {
+  async function handleApplyDataDir(opts?: { closeOnSuccess?: boolean }): Promise<boolean> {
     const next = dataDirDraft.trim() || defaultDataDir
+    if (storageSaving) return false
+    setStorageSaving(true)
     setStorageError('')
     setStorageNotice('')
-    const res = await store.changeDataDir(next, migrateMode)
-    if (res.ok) {
-      setDataDirDraft(res.dataDir)
-      setStorageNotice(
-        migrateMode === 'move'
-          ? `已完成 SQLite WAL 检查点并迁移数据至 ${res.dataDir}`
-          : `已切换数据目录至 ${res.dataDir}`,
-      )
-    } else {
-      setStorageError(res.error ?? '切换数据目录失败')
+    try {
+      const res = await store.changeDataDir(next, migrateMode)
+      if (res.ok) {
+        setDataDirDraft(res.dataDir)
+        setStorageNotice(
+          migrateMode === 'move'
+            ? `已完成 SQLite WAL 检查点并迁移数据至 ${res.dataDir}`
+            : `已切换数据目录至 ${res.dataDir}`,
+        )
+        if (opts?.closeOnSuccess) {
+          setProfileOpen(false)
+        }
+        return true
+      } else {
+        setStorageError(res.error ?? '切换数据目录失败')
+        setProfileTab('storage')
+        return false
+      }
+    } finally {
+      setStorageSaving(false)
     }
   }
 
@@ -1081,22 +1168,6 @@ export default function App() {
     }
     await store.updatePaneState(pKey, { activeTabId: tabId, splitTabId: null })
     handleSelectConversation(directConvId(effectiveProjectId, route.botId))
-  }
-
-  function pinArtifactForHandoff(groupId: string, artifact: ArtifactRef) {
-    setPinnedArtifacts((prev) => {
-      const cur = prev[groupId] ?? []
-      if (cur.some((a) => a.id === artifact.id)) return prev
-      return { ...prev, [groupId]: [...cur, artifact] }
-    })
-    groupInputRef.current?.focus()
-  }
-
-  function unpinArtifact(groupId: string, artifactId: string) {
-    setPinnedArtifacts((prev) => ({
-      ...prev,
-      [groupId]: (prev[groupId] ?? []).filter((a) => a.id !== artifactId),
-    }))
   }
 
   function readFileAsBase64(file: File): Promise<string> {
@@ -1573,8 +1644,9 @@ export default function App() {
     const bot = people[botId]
     if (!bot) return null
     const convId = directConvId(effectiveProjectId, botId)
+    const defaultTid = defaultTabId(botId, effectiveProjectId)
     const tabMessages = messages.filter(
-      (m) => m.conversationId === convId && (m.tabId ?? defaultTabId(botId, effectiveProjectId)) === tab.id,
+      (m) => m.conversationId === convId && (m.tabId ?? defaultTid) === tab.id,
     )
     const tabQueuedTexts = sendQueue
       .filter(
@@ -1688,11 +1760,50 @@ export default function App() {
               ref={(el) => {
                 directScrollRefs.current[tab.id] = el
               }}
+              onScroll={(e) => {
+                const el = e.currentTarget
+                if (el.scrollTop > 80) return
+                const bucket = messageBucketKey(conversation.id, tab.id)
+                const firstMsg = tabMessages[0]
+                if (!firstMsg || !hasMoreMessages[bucket] || loadingOlderMessages[bucket]) return
+                void handleLoadOlderForContainer(el, {
+                  conversationId: conversation.id,
+                  tabId: tab.id,
+                  defaultTabId: defaultTid,
+                  beforeMessageId: firstMsg.id,
+                })
+              }}
             >
               <div className="timeline">
                 <div className="date-divider">
                   <span>{tab.title}</span>
                 </div>
+                {(() => {
+                  const bucket = messageBucketKey(conversation.id, tab.id)
+                  const firstMsg = tabMessages[0]
+                  if (!firstMsg || !hasMoreMessages[bucket]) return null
+                  const isLoading = Boolean(loadingOlderMessages[bucket])
+                  return (
+                    <div className="load-older-bar">
+                      <button
+                        type="button"
+                        className="load-older-btn"
+                        disabled={isLoading}
+                        onClick={() =>
+                          void handleLoadOlderForContainer(directScrollRefs.current[tab.id] ?? null, {
+                            conversationId: conversation.id,
+                            tabId: tab.id,
+                            defaultTabId: defaultTid,
+                            beforeMessageId: firstMsg.id,
+                          })
+                        }
+                      >
+                        <History size={12} />
+                        {isLoading ? '加载更早消息中…' : '加载更早消息'}
+                      </button>
+                    </div>
+                  )
+                })()}
                 {tab.handoff && (
                   <div className="handoff-card">
                     <div className="handoff-head">
@@ -1817,24 +1928,29 @@ export default function App() {
                               </DropdownMenu.Root>
                             ))}
                         </div>
-                        <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} projectId={tab.projectId ?? effectiveProjectId}
-                          onOpenFile={(href) => openFileInPreview({ projectId: tab.projectId ?? effectiveProjectId, href })} />
+                        <MessageBubble
+                          message={m}
+                          people={people}
+                          onOpenUrl={openUrlInPreview}
+                          projectId={tab.projectId ?? effectiveProjectId}
+                          onOpenFile={handleOpenBubbleFile}
+                        />
                         <MessageToolTrace
                           message={m}
                           expandedToolIds={expandedToolIds}
-                          onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
+                          onToggleTool={handleToggleTool}
                         />
                         <MessageExtras
                           message={m}
                           conversation={conversation}
                           expandedToolIds={expandedToolIds}
                           expandedArtifactIds={expandedArtifactIds}
-                          pinnedArtifacts={[]}
-                          onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
-                          onToggleArtifact={(aid) => setExpandedArtifactIds((p) => ({ ...p, [aid]: !p[aid] }))}
-                          onPinArtifact={() => {}}
-                          onUnpinArtifact={() => {}}
-                          onResolveApproval={(mid, dec) => void store.resolveApproval(mid, dec)}
+                          pinnedArtifacts={emptyArtifacts}
+                          onToggleTool={handleToggleTool}
+                          onToggleArtifact={handleToggleArtifact}
+                          onPinArtifact={handleNoopPinArtifact}
+                          onUnpinArtifact={handleNoopUnpinArtifact}
+                          onResolveApproval={handleResolveApproval}
                         />
                       </div>
                     </div>
@@ -1864,6 +1980,21 @@ export default function App() {
                 engine={tabEngine}
                 model={tabModel}
                 compact={isSplit}
+                onBranchChanged={async (nextBranch) => {
+                  if (tab.branch || tab.cwd) {
+                    await store.upsertTab({ ...tab, branch: nextBranch })
+                  }
+                }}
+                onSelectWorktree={async (worktreePath, branch) => {
+                  await store.upsertTab({ ...tab, cwd: worktreePath, branch })
+                }}
+                onOpenWorktreeInNewTab={async (worktreePath, branch) => {
+                  await openNewTab(directBotId, 'chat', undefined, {
+                    title: branch,
+                    cwd: worktreePath,
+                    branch,
+                  })
+                }}
               />
               <div
                 className={`composer ${dragOverKey === tab.id ? 'is-drag-over' : ''}`}
@@ -2029,14 +2160,18 @@ export default function App() {
                             availableEngines={availableEngines}
                             dynamicModels={modelsByEngine[tabEngine]}
                             onEngine={(engine) => {
-                              void store.upsertTab({ ...tab, engine, model: '', thinkingLevel: '' })
+                              const latestTab = useWorkspaceStore.getState().directTabs.find((t) => t.id === tab.id) ?? tab
+                              void store.upsertTab({ ...latestTab, engine, model: '', thinkingLevel: '' })
                               void store.updateBot(botId, { engine, model: '', thinkingLevel: '' })
                               void store.refreshModels(engine)
                             }}
                             onModel={(model) => {
                               setSendWarning('')
-                              void store.upsertTab({ ...tab, engine: tabEngine, model, thinkingLevel: tabThinkingLevel })
-                              void store.updateBot(botId, { engine: tabEngine, model, thinkingLevel: tabThinkingLevel })
+                              const latestTab = useWorkspaceStore.getState().directTabs.find((t) => t.id === tab.id) ?? tab
+                              const latestEngine = latestTab.engine ?? tabEngine
+                              const latestThinkingLevel = latestTab.thinkingLevel ?? tabThinkingLevel
+                              void store.upsertTab({ ...latestTab, engine: latestEngine, model, thinkingLevel: latestThinkingLevel })
+                              void store.updateBot(botId, { engine: latestEngine, model, thinkingLevel: latestThinkingLevel })
                             }}
                             onThinkingLevel={(thinkingLevel) => {
                               const latestTab = useWorkspaceStore.getState().directTabs.find((t) => t.id === tab.id) ?? tab
@@ -2672,7 +2807,21 @@ export default function App() {
 
                     return (
                       <>
-                        <div className="messages" ref={groupScrollRef}>
+                        <div
+                          className="messages"
+                          ref={groupScrollRef}
+                          onScroll={(e) => {
+                            const el = e.currentTarget
+                            if (el.scrollTop > 80) return
+                            const bucket = messageBucketKey(conversation.id)
+                            const firstMsg = visible[0]
+                            if (!firstMsg || !hasMoreMessages[bucket] || loadingOlderMessages[bucket]) return
+                            void handleLoadOlderForContainer(el, {
+                              conversationId: conversation.id,
+                              beforeMessageId: firstMsg.id,
+                            })
+                          }}
+                        >
                           <div className="timeline">
                             <div className="date-divider">
                               <span>今天</span>
@@ -2689,7 +2838,45 @@ export default function App() {
                               </div>
                             </div>
                             {(() => {
+                              const bucket = messageBucketKey(conversation.id)
+                              const firstMsg = visible[0]
+                              if (!firstMsg || !hasMoreMessages[bucket]) return null
+                              const isLoading = Boolean(loadingOlderMessages[bucket])
+                              return (
+                                <div className="load-older-bar">
+                                  <button
+                                    type="button"
+                                    className="load-older-btn"
+                                    disabled={isLoading}
+                                    onClick={() =>
+                                      void handleLoadOlderForContainer(groupScrollRef.current, {
+                                        conversationId: conversation.id,
+                                        beforeMessageId: firstMsg.id,
+                                      })
+                                    }
+                                  >
+                                    <History size={12} />
+                                    {isLoading ? '加载更早消息中…' : '加载更早消息'}
+                                  </button>
+                                </div>
+                              )
+                            })()}
+                            {(() => {
                               const { byReplyId, unmatchedBySourceId } = matchGroupRouteCards(visible)
+                              const visibleById = new Map<string, Message>()
+                              const latestReplyBySourceBot = new Map<string, string>()
+                              for (const item of visible) {
+                                visibleById.set(item.id, item)
+                                if (item.sourceMessageId && item.sender !== 'me') {
+                                  latestReplyBySourceBot.set(`${item.sourceMessageId}:${item.sender}`, item.id)
+                                }
+                              }
+                              const busyGroupBotIds = new Set<string>()
+                              for (const stream of Object.values(activeStreams)) {
+                                if (stream.conversationId === conversation.id) {
+                                  busyGroupBotIds.add(stream.botId)
+                                }
+                              }
                               return visible.map((m) => {
                                 const matchedRoute = m.sender !== 'me' ? byReplyId.get(m.id) : undefined
                                 const unmatchedRoutes = m.sender === 'me' ? unmatchedBySourceId.get(m.id) : undefined
@@ -2725,15 +2912,19 @@ export default function App() {
                                     <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
                                     <span>{m.time}</span>
                                   </div>
-                                  <MessageBubble message={m} people={people} onOpenUrl={openUrlInPreview} projectId={conversation.projectId ?? effectiveProjectId}
-                                    onOpenFile={(href) => openFileInPreview({ projectId: conversation.projectId ?? effectiveProjectId, href })} />
+                                  <MessageBubble
+                                    message={m}
+                                    people={people}
+                                    onOpenUrl={openUrlInPreview}
+                                    projectId={conversation.projectId ?? effectiveProjectId}
+                                    onOpenFile={handleOpenBubbleFile}
+                                  />
                                   {m.sender !== 'me' && !m.streaming && m.failed && m.sourceMessageId && (() => {
-                                    const source = visible.find((item) => item.id === m.sourceMessageId)
+                                    const source = visibleById.get(m.sourceMessageId)
                                     if (!source?.routes?.some((route) => route.botId === m.sender)) return null
-                                    const latestReply = [...visible].reverse().find((item) => item.sourceMessageId === source.id && item.sender === m.sender)
-                                    if (latestReply?.id !== m.id) return null
                                     const key = `${source.id}:${m.sender}`
-                                    const busy = Object.values(activeStreams).some((stream) => stream.conversationId === conversation.id && stream.botId === m.sender)
+                                    if (latestReplyBySourceBot.get(key) !== m.id) return null
+                                    const busy = busyGroupBotIds.has(m.sender)
                                     return <button type="button" className="group-retry-btn" disabled={busy || retryingGroupBots[key]}
                                       onClick={() => void retryGroupBot(source.id, m.sender)}>
                                       <RotateCw size={12} /> {busy || retryingGroupBots[key] ? '处理中' : '重试此 Bot'}
@@ -2742,7 +2933,7 @@ export default function App() {
                                   <MessageToolTrace
                                     message={m}
                                     expandedToolIds={expandedToolIds}
-                                    onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
+                                    onToggleTool={handleToggleTool}
                                   />
                                   <MessageExtras
                                     message={m}
@@ -2750,11 +2941,11 @@ export default function App() {
                                     expandedToolIds={expandedToolIds}
                                     expandedArtifactIds={expandedArtifactIds}
                                     pinnedArtifacts={currentPinned}
-                                    onToggleTool={(tid) => setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))}
-                                    onToggleArtifact={(aid) => setExpandedArtifactIds((p) => ({ ...p, [aid]: !p[aid] }))}
-                                    onPinArtifact={(art) => pinArtifactForHandoff(conversation.id, art)}
-                                    onUnpinArtifact={(aid) => unpinArtifact(conversation.id, aid)}
-                                    onResolveApproval={(mid, dec) => void store.resolveApproval(mid, dec)}
+                                    onToggleTool={handleToggleTool}
+                                    onToggleArtifact={handleToggleArtifact}
+                                    onPinArtifact={handlePinCurrentGroupArtifact}
+                                    onUnpinArtifact={handleUnpinCurrentGroupArtifact}
+                                    onResolveApproval={handleResolveApproval}
                                   />
                                   {matchedRoute && (() => {
                                     const { source, route } = matchedRoute
@@ -3083,7 +3274,7 @@ export default function App() {
                                   )}
                                 </span>
                                 <div className="context-scope-pills" role="group" aria-label="上下文带入范围">
-                                  {(['recent1', 'sinceLast', 'selected', 'all'] as const).map((scope) => (
+                                  {(['recent1', 'recent6', 'sinceLast', 'selected', 'all'] as const).map((scope) => (
                                     <button
                                       key={scope}
                                       type="button"
@@ -4214,7 +4405,13 @@ export default function App() {
         </Dialog.Root>
 
         {/* App Settings Dialog */}
-        <Dialog.Root open={profileOpen} onOpenChange={setProfileOpen}>
+        <Dialog.Root
+          open={profileOpen}
+          onOpenChange={(open) => {
+            if (!open && storageSaving) return
+            setProfileOpen(open)
+          }}
+        >
           <Dialog.Portal>
             <Dialog.Overlay className="dialog-overlay" />
             <Dialog.Content className="dialog host-dialog">
@@ -4228,7 +4425,7 @@ export default function App() {
                     管理个人资料、本地数据存储与网络代理。
                   </Dialog.Description>
                 </div>
-                <Dialog.Close className="icon-btn" aria-label="关闭">
+                <Dialog.Close className="icon-btn" aria-label="关闭" disabled={storageSaving}>
                   <X size={18} />
                 </Dialog.Close>
               </div>
@@ -4248,6 +4445,9 @@ export default function App() {
                   onClick={() => setProfileTab('storage')}
                 >
                   本地存储
+                  {hasPendingStorageChange && (
+                    <span className="tab-dirty-dot" title="目录变更待应用" aria-hidden="true" />
+                  )}
                 </button>
                 <button
                   role="tab"
@@ -4410,13 +4610,25 @@ export default function App() {
                       className="field-input mono-input"
                       placeholder={defaultDataDir}
                       value={dataDirDraft}
+                      disabled={storageSaving}
                       onChange={(e) => {
                         setDataDirDraft(e.target.value)
                         setStorageNotice('')
                         setStorageError('')
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && hasPendingStorageChange && !storageSaving) {
+                          e.preventDefault()
+                          void handleApplyDataDir({ closeOnSuccess: true })
+                        }
+                      }}
                     />
-                    <button type="button" className="button-secondary" onClick={() => void handlePickDataDir()}>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      disabled={storageSaving}
+                      onClick={() => void handlePickDataDir()}
+                    >
                       <FolderOpen size={14} /> 选择目录
                     </button>
                   </div>
@@ -4426,6 +4638,7 @@ export default function App() {
                         type="radio"
                         name="migrate-mode"
                         checked={migrateMode === 'move'}
+                        disabled={storageSaving}
                         onChange={() => setMigrateMode('move')}
                       />
                       <span>
@@ -4438,6 +4651,7 @@ export default function App() {
                         type="radio"
                         name="migrate-mode"
                         checked={migrateMode === 'switch'}
+                        disabled={storageSaving}
                         onChange={() => setMigrateMode('switch')}
                       />
                       <span>
@@ -4450,6 +4664,7 @@ export default function App() {
                     <button
                       type="button"
                       className="text-button"
+                      disabled={storageSaving || dataDirDraft.trim() === defaultDataDir}
                       onClick={() => {
                         setDataDirDraft(defaultDataDir)
                         setStorageNotice('')
@@ -4458,25 +4673,64 @@ export default function App() {
                     >
                       填入默认目录
                     </button>
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      disabled={!dataDirDraft.trim() || dataDirDraft.trim() === dataDir}
-                      onClick={() => void handleApplyDataDir()}
-                    >
-                      应用目录变更
-                    </button>
+                    {hasPendingStorageChange && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={storageSaving}
+                        onClick={() => {
+                          setDataDirDraft(dataDir)
+                          setStorageNotice('')
+                          setStorageError('')
+                        }}
+                      >
+                        恢复当前目录
+                      </button>
+                    )}
                   </div>
+                  {hasPendingStorageChange && (
+                    <div className="storage-pending-notice">
+                      目录已修改，点击下方「应用并完成」将
+                      {migrateMode === 'move' ? '迁移已有数据并切换' : '切换'}至新目录。
+                    </div>
+                  )}
                   {storageNotice && <div className="storage-notice">{storageNotice}</div>}
                   {storageError && <p className="logo-error">{storageError}</p>}
                 </div>
               )}
               <div className="dialog-actions">
-                <Dialog.Close asChild>
-                  <button className="button-primary">
-                    完成 <Check size={16} />
-                  </button>
-                </Dialog.Close>
+                {hasPendingStorageChange ? (
+                  <>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      disabled={storageSaving}
+                      onClick={() => setProfileOpen(false)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="button-primary"
+                      disabled={storageSaving}
+                      onClick={() => void handleApplyDataDir({ closeOnSuccess: true })}
+                    >
+                      {storageSaving ? (
+                        '应用中…'
+                      ) : (
+                        <>
+                          应用并完成 <Check size={16} />
+                        </>
+                      )}
+                    </button>
+                  </>
+                ) : (
+                  <Dialog.Close asChild>
+                    <button className="button-primary">
+                      完成 <Check size={16} />
+                    </button>
+                  </Dialog.Close>
+                )}
               </div>
             </Dialog.Content>
           </Dialog.Portal>

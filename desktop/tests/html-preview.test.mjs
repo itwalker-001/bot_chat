@@ -157,7 +157,7 @@ test('file preview IPC sends HTML to WebView while Markdown and explicit source 
     const { registerIpcHandlers } = load('../src/main/ipc/register.ts', (id) => id === 'electron'
       ? { ipcMain: { handle: (name, handler) => handlers.set(name, handler), on() {} } } : require(id))
     registerIpcHandlers({ bootstrap: {}, hostsRegistry: { getLocalHost: () => local, getHost: () => local },
-      hostStore: { async loadSnapshot() { return { projects: [{ id: 'p', rootPath: root }] } } },
+      hostStore: { async getProject(_host, pid) { return pid === 'p' ? { id: 'p', rootPath: root } : undefined } },
       htmlPreview: new HtmlPreviewService({}),
     })
     const read = (href) => handlers.get('files:readPreview')(null, { projectId: 'p', href })

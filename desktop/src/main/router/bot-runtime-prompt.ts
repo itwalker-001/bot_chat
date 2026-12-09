@@ -53,9 +53,14 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     `- 身份：名称「${ctx.bot.name}」，职责「${ctx.bot.role || '通用协作助手'}」，定位「${botKindLabel}」。`,
     `- 运行环境：${ctx.host.kind === 'remote' ? `远程主机 ${ctx.host.name} (${ctx.host.address ?? ''})` : '本地主机'}。`,
     ...(ctx.projectName ? [`- 当前所属项目空间：「${ctx.projectName}」。`] : [`- 当前所属空间：Bot 库（未绑定具体项目）。`]),
-    ctx.hasProjectRoot
-      ? `- ${ctx.cwdSource === 'bot' ? 'Bot 工作目录' : '项目工作目录'}：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`
-      : `- 工作目录边界：当前空间未绑定具体项目代码仓库，仅作通用交流、模板调优或文档整理；**严禁随意遍历、读取或修改用户主目录 \`~\` 下的无关文件**。`,
+    ...(ctx.hasProjectRoot
+      ? [
+          `- ${ctx.cwdSource === 'bot' ? 'Bot 工作目录' : '项目工作目录'}：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`,
+          `- 文件路径与链接规范：在回复中引用或链接项目文件时，必须使用基于当前真实工作目录 \`${ctx.cwd}\` 的绝对路径或相对路径，严禁自行改写或编造其他操作系统的路径前缀（例如在远程 Linux 主机上输出 \`/c/Users/...\` 或 \`C:\\...\`）。`,
+        ]
+      : [
+          `- 工作目录边界：当前空间未绑定具体项目代码仓库，仅作通用交流、模板调优或文档整理；**严禁随意遍历、读取或修改用户主目录 \`~\` 下的无关文件**。`,
+        ]),
     `- 当前场景：${ctx.scene === 'group' ? `多 Bot 协作群聊「${ctx.groupName ?? '群聊'}」` : '一对一私聊工作区'}。`,
   ]
 

@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import { buildAttachmentAssetUrl, parseAttachmentAssetFileName } from '../../shared/bot-asset'
 import type { MessageAttachment } from '../../shared/types'
 
 export type BotDocKind = 'soul' | 'memory'
@@ -366,7 +367,7 @@ export default function (pi) {
     return dir
   }
 
-  private inferMimeType(filePath: string, fallback = 'application/octet-stream'): string {
+  inferMimeType(filePath: string, fallback = 'application/octet-stream'): string {
     const ext = path.extname(filePath).toLowerCase()
     const map: Record<string, string> = {
       '.png': 'image/png',
@@ -439,15 +440,73 @@ export default function (pi) {
     return this.hydrateAttachmentPreview(att)
   }
 
+  resolveAttachmentAssetPath(rawUrl: string): string | null {
+    const fileName = parseAttachmentAssetFileName(rawUrl)
+    if (!fileName) return null
+    const attachmentsDir = path.resolve(this.dataDir, 'attachments')
+    const resolved = path.resolve(attachmentsDir, fileName)
+    const rel = path.relative(attachmentsDir, resolved)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
+    return resolved
+  }
+
+  removeAttachmentFiles(paths: string[]): number {
+    if (!paths.length) return 0
+    const attachmentsDir = path.resolve(this.dataDir, 'attachments')
+    let removed = 0
+    const seen = new Set<string>()
+    for (const rawPath of paths) {
+      if (!rawPath) continue
+      const resolved = path.resolve(rawPath)
+      if (seen.has(resolved)) continue
+      seen.add(resolved)
+      const rel = path.relative(attachmentsDir, resolved)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) {
+        continue
+      }
+      try {
+        if (fs.existsSync(resolved)) {
+          fs.unlinkSync(resolved)
+          removed += 1
+        }
+      } catch {
+        // Non-fatal: ignore locked or already-removed attachment files
+      }
+    }
+    return removed
+  }
+
   hydrateAttachmentPreview(att: MessageAttachment): MessageAttachment {
-    if (att.kind !== 'image' || att.previewDataUrl) return att
+    if (!att.path) return att
     try {
-      if (att.path && fs.existsSync(att.path)) {
-        const stat = fs.statSync(att.path)
-        // Inline up to 8 MB images for crisp renderer previews under sandbox: true
-        if (stat.size <= 8 * 1024 * 1024) {
-          const b64 = fs.readFileSync(att.path).toString('base64')
-          return { ...att, previewDataUrl: `data:${att.mimeType || 'image/png'};base64,${b64}` }
+      const attachmentsDir = path.resolve(this.dataDir, 'attachments')
+      const resolved = path.resolve(att.path)
+      const rel = path.relative(attachmentsDir, resolved)
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.includes(path.sep)) {
+        if (att.kind === 'image' && !att.previewDataUrl) {
+          return { ...att, previewDataUrl: buildAttachmentAssetUrl(rel) }
+        }
+        return att
+      }
+      // Fallback for attachments migrated from a previous dataDir where SQLite still holds the old absolute path.
+      const fileName = path.basename(att.path)
+      if (fileName) {
+        const migratedPath = path.resolve(attachmentsDir, fileName)
+        const migratedRel = path.relative(attachmentsDir, migratedPath)
+        if (
+          migratedRel &&
+          !migratedRel.startsWith('..') &&
+          !path.isAbsolute(migratedRel) &&
+          !migratedRel.includes(path.sep) &&
+          fs.existsSync(migratedPath)
+        ) {
+          return {
+            ...att,
+            path: migratedPath,
+            ...(att.kind === 'image' && !att.previewDataUrl
+              ? { previewDataUrl: buildAttachmentAssetUrl(migratedRel) }
+              : {}),
+          }
         }
       }
     } catch {

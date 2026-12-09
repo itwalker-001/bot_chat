@@ -4,7 +4,12 @@ import type {
   CliAdapterRelayDraft,
   CliRelayEngine,
 } from './cli-relay'
-import type { EngineQuotaSnapshot, GitBranchInfo } from './composer-status'
+import type {
+  EngineQuotaSnapshot,
+  GitBranchInfo,
+  GitBranchListResult,
+  GitCheckoutResult,
+} from './composer-status'
 import type {
   ArtifactRef,
   AuthMethod,
@@ -165,6 +170,20 @@ export interface SessionHistoryItem {
 export interface RestoredSessionResult {
   tab: DirectTab
   messages: Message[]
+  hasMore?: boolean
+}
+
+export interface LoadOlderMessagesInput {
+  conversationId: string
+  tabId?: string
+  defaultTabId?: string
+  beforeMessageId: string
+  limit?: number
+}
+
+export interface LoadOlderMessagesResult {
+  messages: Message[]
+  hasMore: boolean
 }
 
 export interface BotDocChangedEvent {
@@ -303,6 +322,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_LIST_SESSION_HISTORY: 'workspace:listSessionHistory',
   WORKSPACE_RESTORE_SESSION: 'workspace:restoreSession',
   WORKSPACE_DELETE_SESSION: 'workspace:deleteSession',
+  WORKSPACE_LOAD_OLDER_MESSAGES: 'workspace:loadOlderMessages',
   WORKSPACE_UPDATE_PANE: 'workspace:updatePane',
   WORKSPACE_SEND_MESSAGE: 'workspace:sendMessage',
   WORKSPACE_RETRY_GROUP_BOT: 'workspace:retryGroupBot',
@@ -331,6 +351,8 @@ export const IPC_CHANNELS = {
 
   GIT_INSPECT: 'git:inspect',
   GIT_CURRENT_BRANCH: 'git:currentBranch',
+  GIT_LIST_BRANCHES: 'git:listBranches',
+  GIT_CHECKOUT_BRANCH: 'git:checkoutBranch',
   GIT_CREATE_WORKTREE: 'git:createWorktree',
   GIT_REMOVE_WORKTREE: 'git:removeWorktree',
 
@@ -417,6 +439,7 @@ export interface DesktopApi {
     listSessionHistory(input: { projectId: string; botId: string; query?: string }): Promise<SessionHistoryItem[]>
     restoreSession(botId: string, tabId: string): Promise<RestoredSessionResult | null>
     deleteSession(botId: string, tabId: string): Promise<void>
+    loadOlderMessages(input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult>
     updatePaneState(botId: string, pane: BotPaneState): Promise<void>
     sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
     retryGroupBot(input: { userMessageId: string; botId: string }): Promise<{ assistantMessage: Message; sessionKey: string }>
@@ -467,17 +490,27 @@ export interface DesktopApi {
     saveAttachment(input: SaveAttachmentInput): Promise<MessageAttachment>
   }
   git: {
-    inspect(cwd: string): Promise<GitRepoInfo>
+    inspect(cwd: string, hostId?: string): Promise<GitRepoInfo>
     currentBranch(cwd: string, hostId?: string): Promise<GitBranchInfo>
+    listBranches(cwd: string, hostId?: string): Promise<GitBranchListResult>
+    checkoutBranch(input: {
+      cwd: string
+      branch: string
+      hostId?: string
+      isRemote?: boolean
+      create?: boolean
+    }): Promise<GitCheckoutResult>
     createWorktree(input: {
       repoCwd: string
       branchName: string
       baseRef?: string
+      hostId?: string
     }): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }>
     removeWorktree(input: {
       repoCwd: string
       worktreePath: string
       force?: boolean
+      hostId?: string
     }): Promise<{ ok: boolean; error?: string }>
   }
   chat: {

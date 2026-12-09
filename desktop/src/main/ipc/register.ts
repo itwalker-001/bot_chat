@@ -154,8 +154,8 @@ export function registerIpcHandlers(services: MainServices): void {
 
   ipcMain.handle(
     IPC_CHANNELS.STORAGE_CHANGE_DIR,
-    (_ev, input: { nextDir: string; mode: 'move' | 'switch' }) => {
-      return bootstrap.applyDataDirChange(
+    async (_ev, input: { nextDir: string; mode: 'move' | 'switch' }) => {
+      const res = bootstrap.applyDataDirChange(
         input.nextDir,
         input.mode,
         () => {
@@ -170,6 +170,10 @@ export function registerIpcHandlers(services: MainServices): void {
           cliRelayStore.reload(next)
         },
       )
+      if (res.ok) {
+        await adapterRegistry.disposeAll()
+      }
+      return res
     },
   )
 
@@ -185,16 +189,14 @@ export function registerIpcHandlers(services: MainServices): void {
 
   const resolveProjectExecHost = async (projectId?: string): Promise<HostConfig> => {
     const localHost = hostsRegistry.getLocalHost()
-    const snapshot = await hostStore.loadSnapshot(localHost)
-    const project = snapshot.projects.find((p) => p.id === (projectId ?? snapshot.activeProjectId))
+    const project = await hostStore.getProject(localHost, projectId)
     return (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
   }
 
   ipcMain.handle(IPC_CHANNELS.FILES_READ_PREVIEW, async (_ev, input: FilePreviewInput) => {
     if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
     const localHost = hostsRegistry.getLocalHost()
-    const snapshot = await hostStore.loadSnapshot(localHost)
-    const project = snapshot.projects.find((p) => p.id === input.projectId)
+    const project = await hostStore.getProject(localHost, input.projectId)
     if (!project) return { ok: false, error: '项目不存在' }
     const host = project.hostId ? hostsRegistry.getHost(project.hostId) : localHost
     if (!host) return { ok: false, error: '项目绑定的主机不存在' }
@@ -333,11 +335,7 @@ export function registerIpcHandlers(services: MainServices): void {
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_BOT, async (_ev, input: CreateBotInput) => {
     const host = hostsRegistry.getActiveHost()
     const result = await hostStore.createBot(host, input)
-    const snapshot = await hostStore.loadSnapshot(host)
-    fileStore.watchHostBots(
-      host.id,
-      Object.keys(snapshot.people).filter((id) => id !== 'me'),
-    )
+    fileStore.watchHostBots(host.id, await hostStore.listBotIds(host))
     return result
   })
 
@@ -347,10 +345,9 @@ export function registerIpcHandlers(services: MainServices): void {
       const host = hostsRegistry.getActiveHost()
       const updated = await hostStore.updateBot(host, botId, patch)
       if (patch.toolPolicy !== undefined || patch.cwd !== undefined) {
-        const snapshot = await hostStore.loadSnapshot(host)
         const hostIds = new Set<string>([host.id])
         if (updated.ownerProjectId) {
-          const ownerProject = snapshot.projects.find((p) => p.id === updated.ownerProjectId)
+          const ownerProject = await hostStore.getProject(host, updated.ownerProjectId)
           if (ownerProject?.hostId) hostIds.add(ownerProject.hostId)
         }
         await Promise.all(Array.from(hostIds).map((hid) => adapterRegistry.disposeBot(hid, botId)))
@@ -408,6 +405,13 @@ export function registerIpcHandlers(services: MainServices): void {
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_LOAD_OLDER_MESSAGES,
+    async (_ev, input: Parameters<HostStore['loadOlderMessages']>[1]) => {
+      return hostStore.loadOlderMessages(hostsRegistry.getActiveHost(), input)
+    },
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.WORKSPACE_UPDATE_PANE,
     async (_ev, botId: string, pane: BotPaneState) => {
       return hostStore.updatePaneState(hostsRegistry.getActiveHost(), botId, pane)
@@ -448,8 +452,8 @@ export function registerIpcHandlers(services: MainServices): void {
       }
     }
     if (userMessage.routes?.length) {
-      const snapshot = await hostStore.loadSnapshot(host)
-      const groupName = snapshot.conversations.find((c) => c.id === input.conversationId)?.name ?? '群聊'
+      const groupConv = await hostStore.getConversation(host, input.conversationId)
+      const groupName = groupConv?.name ?? '群聊'
       const { assistantMessages, sessionKeys } = await orchestrator.runGroupRoutes({
         host,
         groupId: input.conversationId,
@@ -468,18 +472,19 @@ export function registerIpcHandlers(services: MainServices): void {
   const pendingGroupRetries = new Set<string>()
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_RETRY_GROUP_BOT, async (_ev, input: { userMessageId: string; botId: string }) => {
     const host = hostsRegistry.getActiveHost()
-    const snapshot = await hostStore.loadSnapshot(host)
-    const original = snapshot.messages.find((m) => m.id === input.userMessageId && m.sender === 'me')
-    const group = snapshot.conversations.find((c) => c.id === original?.conversationId && c.kind === 'group')
+    const originalMsg = await hostStore.getMessageById(host, input.userMessageId)
+    const original = originalMsg?.sender === 'me' ? originalMsg : undefined
+    const groupConv = original ? await hostStore.getConversation(host, original.conversationId) : undefined
+    const group = groupConv?.kind === 'group' ? groupConv : undefined
     const route = original?.routes?.find((r) => r.botId === input.botId)
-    if (!original || !group || !route || !snapshot.people[input.botId] || !group.members.includes(input.botId)) {
+    const targetBot = await hostStore.getBot(host, input.botId)
+    if (!original || !group || !route || !targetBot || !group.members.includes(input.botId)) {
       throw new Error('原群消息或目标 Bot 已失效，无法重试')
     }
     if (!route.model || route.model === '默认模型' || !adapterRegistry.get(route.engine)) {
       throw new Error('原路由的模型配置不可用，请重新选择模型后发送新消息')
     }
-    const replies = snapshot.messages.filter((m) => m.sourceMessageId === original.id && m.sender === input.botId)
-    const latestReply = replies.at(-1)
+    const latestReply = await hostStore.getLatestGroupReply(host, original.id, input.botId)
     if (!latestReply?.failed) {
       throw new Error('此 Bot 的最新回复未失败，无需重试')
     }
@@ -526,9 +531,9 @@ export function registerIpcHandlers(services: MainServices): void {
       found.set(storageHost.id, storageHost)
     }
     try {
-      const snapshot = await hostStore.loadSnapshot(storageHost)
-      const activeProject = snapshot.projects.find((p) => p.id === snapshot.activeProjectId)
-      const candidateProjects = snapshot.projects.filter(
+      const { activeProjectId, projects } = await hostStore.listProjectMetas(storageHost)
+      const activeProject = projects.find((p) => p.id === activeProjectId)
+      const candidateProjects = projects.filter(
         (p) => p.botIds.includes(botId) || (activeProject && p.id === activeProject.id),
       )
       for (const proj of candidateProjects) {
@@ -610,15 +615,12 @@ export function registerIpcHandlers(services: MainServices): void {
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, async (_ev, input: CreateProjectInput) => {
     const host = hostsRegistry.getActiveHost()
     const result = await hostStore.createProject(host, input)
-    const snapshot = await hostStore.loadSnapshot(host)
+    const { projects } = await hostStore.listProjectMetas(host)
     fileStore.watchHostProjects(
       host.id,
-      snapshot.projects.map((p) => p.id),
+      projects.map((p) => p.id),
     )
-    fileStore.watchHostBots(
-      host.id,
-      Object.keys(snapshot.people).filter((id) => id !== 'me'),
-    )
+    fileStore.watchHostBots(host.id, await hostStore.listBotIds(host))
     return result
   })
 
@@ -649,11 +651,7 @@ export function registerIpcHandlers(services: MainServices): void {
     async (_ev, projectId: string, templateBotId: string) => {
       const host = hostsRegistry.getActiveHost()
       const result = await hostStore.cloneTemplateBot(host, projectId, templateBotId)
-      const snapshot = await hostStore.loadSnapshot(host)
-      fileStore.watchHostBots(
-        host.id,
-        Object.keys(snapshot.people).filter((id) => id !== 'me'),
-      )
+      fileStore.watchHostBots(host.id, await hostStore.listBotIds(host))
       return result
     },
   )
@@ -703,8 +701,8 @@ export function registerIpcHandlers(services: MainServices): void {
   })
 
   // Git Worktree automation (executes on active project's bound host)
-  ipcMain.handle(IPC_CHANNELS.GIT_INSPECT, async (_ev, cwd: string) => {
-    const execHost = await resolveProjectExecHost()
+  ipcMain.handle(IPC_CHANNELS.GIT_INSPECT, async (_ev, cwd: string, hostId?: string) => {
+    const execHost = hostId !== undefined ? relayHost(hostId) : await resolveProjectExecHost()
     if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
       await sshPool.connect(execHost.id)
     }
@@ -719,10 +717,29 @@ export function registerIpcHandlers(services: MainServices): void {
     return gitWorktree.getCurrentBranch(execHost, cwd)
   })
 
+  ipcMain.handle(IPC_CHANNELS.GIT_LIST_BRANCHES, async (_ev, cwd: string, hostId?: string) => {
+    const execHost = hostId !== undefined ? relayHost(hostId) : await resolveProjectExecHost()
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return { ok: false, branches: [], error: '远程主机未连接' }
+    }
+    return gitWorktree.listBranches(execHost, cwd)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.GIT_CHECKOUT_BRANCH,
+    async (_ev, input: { cwd: string; branch: string; hostId?: string; isRemote?: boolean; create?: boolean }) => {
+      const execHost = input.hostId !== undefined ? relayHost(input.hostId) : await resolveProjectExecHost()
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        return { ok: false, error: '远程主机未连接' }
+      }
+      return gitWorktree.checkoutBranch(execHost, input)
+    },
+  )
+
   ipcMain.handle(
     IPC_CHANNELS.GIT_CREATE_WORKTREE,
-    async (_ev, input: { repoCwd: string; branchName: string; baseRef?: string }) => {
-      const execHost = await resolveProjectExecHost()
+    async (_ev, input: { repoCwd: string; branchName: string; baseRef?: string; hostId?: string }) => {
+      const execHost = input.hostId !== undefined ? relayHost(input.hostId) : await resolveProjectExecHost()
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         await sshPool.connect(execHost.id)
       }
@@ -732,8 +749,8 @@ export function registerIpcHandlers(services: MainServices): void {
 
   ipcMain.handle(
     IPC_CHANNELS.GIT_REMOVE_WORKTREE,
-    async (_ev, input: { repoCwd: string; worktreePath: string; force?: boolean }) => {
-      const execHost = await resolveProjectExecHost()
+    async (_ev, input: { repoCwd: string; worktreePath: string; force?: boolean; hostId?: string }) => {
+      const execHost = input.hostId !== undefined ? relayHost(input.hostId) : await resolveProjectExecHost()
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         await sshPool.connect(execHost.id)
       }
@@ -780,10 +797,9 @@ export function registerIpcHandlers(services: MainServices): void {
     IPC_CHANNELS.TERMINAL_ATTACH,
     async (_ev, input: { botId: string; tabId: string; cwd?: string; cols: number; rows: number }) => {
       const localHost = hostsRegistry.getLocalHost()
-      const snapshot = await hostStore.loadSnapshot(localHost)
-      const tab = snapshot.directTabs.find((t) => t.id === input.tabId)
-      const bot = snapshot.people[input.botId]
-      const project = snapshot.projects.find((p) => p.id === (tab?.projectId ?? snapshot.activeProjectId))
+      const tab = await hostStore.getDirectTab(localHost, input.tabId)
+      const bot = await hostStore.getBot(localHost, input.botId)
+      const project = await hostStore.getProject(localHost, tab?.projectId)
       const execHost = (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         await sshPool.connect(execHost.id)
@@ -831,9 +847,8 @@ export function registerIpcHandlers(services: MainServices): void {
           const localHost = hostsRegistry.getLocalHost()
           let execHost = input.hostId ? hostsRegistry.getHost(input.hostId) : undefined
           if (!execHost) {
-            const snapshot = await hostStore.loadSnapshot(localHost)
-            const tab = snapshot.directTabs.find((t) => t.id === input.tabId)
-            const project = snapshot.projects.find((p) => p.id === (tab?.projectId ?? snapshot.activeProjectId))
+            const tab = await hostStore.getDirectTab(localHost, input.tabId)
+            const project = await hostStore.getProject(localHost, tab?.projectId)
             execHost = (project?.hostId ? hostsRegistry.getHost(project.hostId) : undefined) ?? localHost
           }
           let targetPath = saved.path

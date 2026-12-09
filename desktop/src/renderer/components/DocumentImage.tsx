@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Image as ImageIcon, Loader2 } from 'lucide-react'
 import type { FilePreviewInput } from '@shared/ipc'
 import { isFileLink } from '@shared/file-links'
+import { buildDocumentImageCacheKey, documentImageCache } from '../store/document-image-cache'
 import { ImageLightbox } from './ImageLightbox'
 
 export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
@@ -18,9 +19,11 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
   const [expanded, setExpanded] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const local = isFileLink(src)
+  const cacheKey = local && projectId ? buildDocumentImageCacheKey(projectId, src, basePath) : ''
+  const cachedUrl = !dataUrl && cacheKey ? documentImageCache.get(cacheKey) : undefined
   const key = useMemo(() => Symbol(), [src, projectId, basePath, dataUrl, retry])
   const current = result?.key === key ? result : null
-  const url = dataUrl || (local ? current?.url : /^https?:\/\//i.test(src) ? src : undefined)
+  const url = dataUrl || (local ? (current?.url ?? cachedUrl) : /^https?:\/\//i.test(src) ? src : undefined)
 
   useEffect(() => {
     setExpanded(false)
@@ -29,31 +32,55 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
       setResult({ key, error: '无法确定图片所属项目' })
       return
     }
+    if (cachedUrl) return
     let cancelled = false
     const input: FilePreviewInput = { projectId, href: src, basePath }
     void window.desktopApi.files.readPreview(input).then((next) => {
       if (cancelled) return
-      setResult(next.ok && next.imageDataUrl ? { key, url: next.imageDataUrl }
-        : { key, error: next.ok ? '该文件不是支持预览的图片' : next.error })
+      if (next.ok && next.imageDataUrl) {
+        if (cacheKey) documentImageCache.set(cacheKey, next.imageDataUrl)
+        setResult({ key, url: next.imageDataUrl })
+      } else {
+        setResult({ key, error: next.ok ? '该文件不是支持预览的图片' : next.error })
+      }
     }).catch((error: unknown) => {
       if (!cancelled) setResult({ key, error: error instanceof Error ? error.message : String(error) })
     })
     return () => { cancelled = true }
-  }, [key, src, projectId, basePath, dataUrl, local])
+  }, [key, src, projectId, basePath, dataUrl, local, cacheKey, cachedUrl])
 
   const error = current?.error || (!url && !local ? '不支持此图片地址' : '')
   const name = alt || '图片预览'
   return <>
     {error ? (
       <span className="document-image-status" role="alert"><ImageIcon size={16} />{name}：{error}
-        <button type="button" className="text-button" onClick={() => setRetry((value) => value + 1)}>重试</button>
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => {
+            if (cacheKey) documentImageCache.delete(cacheKey)
+            setRetry((value) => value + 1)
+          }}
+        >
+          重试
+        </button>
       </span>
     ) : !url ? (
       <span className="document-image-status" role="status"><Loader2 size={16} className="spin-icon" />正在读取图片…</span>
     ) : (
       <button ref={triggerRef} type="button" className="document-image-trigger" title={`点击查看大图：${name}`}
         onClick={(event) => { event.preventDefault(); event.stopPropagation(); setExpanded(true) }}>
-        <img src={url} alt={name} className="document-image" onError={() => setResult({ key, error: '图片加载失败或格式无效' })} />
+        <img
+          src={url}
+          alt={name}
+          className="document-image"
+          loading="lazy"
+          decoding="async"
+          onError={() => {
+            if (cacheKey) documentImageCache.delete(cacheKey)
+            setResult({ key, error: '图片加载失败或格式无效' })
+          }}
+        />
       </button>
     )}
     {expanded && url && createPortal(<ImageLightbox src={url} name={name} onClose={() => setExpanded(false)} />,

@@ -2,7 +2,12 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import type { GitBranchInfo } from '../../shared/composer-status'
+import type {
+  GitBranchEntry,
+  GitBranchInfo,
+  GitBranchListResult,
+  GitCheckoutResult,
+} from '../../shared/composer-status'
 import type { HostConfig } from '../../shared/types'
 import { expandTilde, resolveLoginShellPath } from './path-resolver'
 import type { SshPool } from './ssh-pool'
@@ -128,6 +133,97 @@ export class GitWorktreeService {
       return { isGitRepo: true, branch: sha ? `HEAD@${sha}` : '(detached)' }
     }
     return { isGitRepo: true, branch: raw }
+  }
+
+  async listBranches(host: HostConfig, cwd: string): Promise<GitBranchListResult> {
+    if (!cwd?.trim()) {
+      return { ok: false, branches: [], error: '工作目录不能为空' }
+    }
+    const res = await this.runGit(host, cwd, [
+      'for-each-ref',
+      '--sort=-committerdate',
+      '--format=%(HEAD)\t%(refname:short)\t%(refname)',
+      'refs/heads',
+      'refs/remotes',
+    ])
+    if (res.code !== 0) {
+      return {
+        ok: false,
+        branches: [],
+        error: res.stderr.trim() || '读取 Git 分支列表失败',
+      }
+    }
+
+    const locals: GitBranchEntry[] = []
+    const localNames = new Set<string>()
+    const remotes: GitBranchEntry[] = []
+    let current: string | undefined
+
+    for (const rawLine of res.stdout.split(/\r?\n/)) {
+      if (!rawLine.trim()) continue
+      const [headMark, shortName, fullRef] = rawLine.split('\t')
+      if (!shortName || !fullRef) continue
+      if (fullRef.startsWith('refs/heads/')) {
+        const isCurrent = headMark === '*'
+        if (isCurrent) current = shortName
+        localNames.add(shortName)
+        locals.push({ name: shortName, current: isCurrent, isRemote: false })
+      } else if (fullRef.startsWith('refs/remotes/')) {
+        if (shortName.endsWith('/HEAD') || !shortName.includes('/')) continue
+        remotes.push({ name: shortName, current: false, isRemote: true })
+      }
+    }
+
+    // Filter out remote branches that already have a matching local branch name
+    const remoteOnly = remotes.filter((r) => {
+      const slashIdx = r.name.indexOf('/')
+      const stripped = slashIdx >= 0 ? r.name.slice(slashIdx + 1) : r.name
+      return !localNames.has(stripped)
+    })
+
+    // Ensure current branch is at the top of locals
+    locals.sort((a, b) => (a.current === b.current ? 0 : a.current ? -1 : 1))
+
+    return {
+      ok: true,
+      current,
+      branches: [...locals, ...remoteOnly],
+    }
+  }
+
+  async checkoutBranch(
+    host: HostConfig,
+    input: { cwd: string; branch: string; isRemote?: boolean; create?: boolean },
+  ): Promise<GitCheckoutResult> {
+    const branch = input.branch?.trim() ?? ''
+    if (!input.cwd?.trim()) {
+      return { ok: false, error: '工作目录不能为空' }
+    }
+    if (!branch) {
+      return { ok: false, error: '分支名称不能为空' }
+    }
+    if (branch.startsWith('-')) {
+      return { ok: false, error: '无效的分支名称' }
+    }
+
+    const args = input.create
+      ? ['checkout', '-b', branch]
+      : input.isRemote
+        ? ['checkout', '--track', branch]
+        : ['checkout', branch]
+
+    const res = await this.runGit(host, input.cwd, args)
+    if (res.code !== 0) {
+      return {
+        ok: false,
+        error: res.stderr.trim() || res.stdout.trim() || '切换分支失败',
+      }
+    }
+    const info = await this.getCurrentBranch(host, input.cwd)
+    return {
+      ok: true,
+      branch: info.branch ?? branch,
+    }
   }
 
   async inspect(host: HostConfig, cwd: string): Promise<GitRepoInfo> {

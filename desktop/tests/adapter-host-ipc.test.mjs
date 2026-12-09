@@ -21,7 +21,7 @@ test('adapter discovery IPC honors the captured host even when the saved active 
   mod.exports.registerIpcHandlers({
     bootstrap: {},
     hostsRegistry: { getLocalHost: () => hosts[0], getHost: (id) => hosts.find((host) => host.id === id) },
-    hostStore: { async loadSnapshot() { return { activeProjectId: 'p', projects: [{ id: 'p', hostId: 'host-a' }] } } },
+    hostStore: { async getProject() { return { id: 'p', hostId: 'host-a' } } },
     adapterRegistry: { get: () => ({
       async checkHealth(host) { calls.push(['health', host.id]); return { available: true } },
       async listModels(host) { calls.push(['models', host.id]); return [{ id: host.id }] },
@@ -41,7 +41,7 @@ test('git branch and quota IPC honor the explicit hostId over the saved active p
   mod.exports.registerIpcHandlers({
     bootstrap: {},
     hostsRegistry: { getLocalHost: () => hosts[0], getHost: (id) => hosts.find((host) => host.id === id) },
-    hostStore: { async loadSnapshot() { return { activeProjectId: 'p', projects: [{ id: 'p', hostId: 'host-a' }] } } },
+    hostStore: { async getProject() { return { id: 'p', hostId: 'host-a' } } },
     sshPool: { isConnected: () => true },
     gitWorktree: {
       async getCurrentBranch(host, cwd) {

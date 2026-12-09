@@ -8,14 +8,17 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
 const require = createRequire(import.meta.url)
-const ts = require('typescript')
-const sourcePath = fileURLToPath(new URL('../src/main/storage/file-store.ts', import.meta.url))
-const mod = new Module(sourcePath)
-mod.filename = sourcePath
-mod.paths = Module._nodeModulePaths(path.dirname(sourcePath))
-mod._compile(ts.transpileModule(fs.readFileSync(sourcePath, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
-}).outputText, sourcePath)
+const { buildSync } = require('esbuild')
+const { outputFiles } = buildSync({
+  entryPoints: [fileURLToPath(new URL('../src/main/storage/file-store.ts', import.meta.url))],
+  bundle: true,
+  packages: 'external',
+  platform: 'node',
+  format: 'cjs',
+  write: false,
+})
+const mod = { exports: {} }
+new Function('module', 'exports', 'require', outputFiles[0].text)(mod, mod.exports, require)
 const { BotFileStore } = mod.exports
 
 test('Pi guard permits Wiki reads and blocks direct writes to managed pages', async () => {
