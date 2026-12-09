@@ -23,11 +23,22 @@ import type { AdapterRegistry } from '../adapters/registry'
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import { buildBotRuntimeSystemPrompt } from './bot-runtime-prompt'
-import { canWriteAssistantMemory, memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
+import { decodeExternalSessionId, encodeExternalSessionId } from './external-session'
+import { memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
+import { applyBotMemoryProtocolTags } from './memory-protocol'
+import {
+  appendAttachmentHint,
+  buildDirectAdapterHandoffPrompt,
+  formatGroupHandoffPrompt,
+  selectDirectHandoffWindow,
+  type DirectProgressItem,
+} from './prompt-assembly'
 import { resolveTargetHosts } from './host-mention'
 import { formatHostHandlesPromptHint, type ProvisionedTurnHandles } from '../runtime/host-handle-manager'
 import { resolveGroupRouteModel } from './group-route-model'
 import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
+
+export { decodeExternalSessionId, encodeExternalSessionId }
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -42,218 +53,6 @@ interface ActiveRunTracker {
   injectedHandoffScope?: string
   approval?: ApprovalCard
   cleanupHostHandles?: () => Promise<void>
-}
-
-interface DirectProgressItem {
-  senderName: string
-  time: string
-  tabTitle?: string
-  text: string
-}
-
-export function encodeExternalSessionId(
-  engineId: string,
-  hostId: string,
-  rawId: string,
-  routeKey?: string,
-): string {
-  const trimmed = rawId.trim()
-  if (!trimmed) return ''
-  const scopedEngine = routeKey?.trim() ? `${engineId}:${routeKey.trim()}` : engineId
-  return `${scopedEngine}@${hostId}::${trimmed}`
-}
-
-export function decodeExternalSessionId(
-  stored: string | undefined,
-  engineId: string,
-  host: HostConfig,
-  routeKey?: string,
-): string | undefined {
-  const trimmed = stored?.trim()
-  if (!trimmed) return undefined
-  const scopedMatch = trimmed.match(/^([a-z0-9_-]+)(?::([a-z0-9_.-]+))?@([^:]+)::([\s\S]+)$/i)
-  if (scopedMatch) {
-    const [, savedEngine, savedRouteKey, savedHostId, rawId] = scopedMatch
-    if (savedEngine !== engineId || savedHostId !== host.id) {
-      return undefined
-    }
-    const expectedRoute = routeKey?.trim() || 'official'
-    const actualRoute = savedRouteKey?.trim() || 'official'
-    if (routeKey?.trim() && actualRoute !== expectedRoute) {
-      return undefined
-    }
-    return rawId.trim() || undefined
-  }
-  // Legacy untagged session IDs from older versions: only reuse for default/official route
-  if (routeKey?.trim() && routeKey.trim() !== 'official') {
-    return undefined
-  }
-  const looksLikePath = /[\\/]/.test(trimmed) || trimmed.endsWith('.jsonl')
-  if (engineId === 'pi') {
-    if (!trimmed.endsWith('.jsonl')) return undefined
-    if (host.kind === 'remote' && !trimmed.startsWith('/')) return undefined
-    return trimmed
-  }
-  if (looksLikePath) return undefined
-  return trimmed
-}
-
-const DIRECT_HANDOFF_MAX_MESSAGES = 16
-const DIRECT_HANDOFF_MAX_MSG_CHARS = 1200
-const DIRECT_HANDOFF_MAX_TOTAL_CHARS = 10_000
-const DIRECT_HANDOFF_MAX_ATTACHMENTS = 6
-
-interface NormalizedHandoffMessage {
-  senderLabel: string
-  time: string
-  text: string
-  attachments: MessageAttachment[]
-}
-
-function selectDirectHandoffWindow(
-  priorMessages: Message[],
-  botName: string,
-): {
-  selected: NormalizedHandoffMessage[]
-  omittedCount: number
-  recentAttachments: MessageAttachment[]
-} {
-  const normalized: NormalizedHandoffMessage[] = priorMessages
-    .map((m) => ({
-      senderLabel: m.sender === 'me' ? '用户' : botName,
-      time: m.time,
-      text: m.text.trim(),
-      attachments: (m.attachments ?? []).filter((a) => Boolean(a.path || a.remotePath)),
-    }))
-    .filter((m) => m.text.length > 0 || m.attachments.length > 0)
-
-  if (!normalized.length) {
-    return { selected: [], omittedCount: 0, recentAttachments: [] }
-  }
-
-  const recentWindow = normalized.slice(-DIRECT_HANDOFF_MAX_MESSAGES)
-  const selected: NormalizedHandoffMessage[] = []
-  let totalChars = 0
-
-  for (let i = recentWindow.length - 1; i >= 0; i--) {
-    const item = recentWindow[i]
-    const clippedLen = Math.min(item.text.length, DIRECT_HANDOFF_MAX_MSG_CHARS)
-    const approxLen = clippedLen + item.attachments.length * 80 + 32
-    if (selected.length > 0 && totalChars + approxLen > DIRECT_HANDOFF_MAX_TOTAL_CHARS) {
-      break
-    }
-    selected.push(item)
-    totalChars += approxLen
-  }
-
-  selected.reverse()
-  const omittedCount = normalized.length - selected.length
-
-  // Pick the most recent attachments from the selected window (capped, chronological order)
-  const recentAttachmentsReversed: MessageAttachment[] = []
-  const seenAttKeys = new Set<string>()
-  for (let i = selected.length - 1; i >= 0 && recentAttachmentsReversed.length < DIRECT_HANDOFF_MAX_ATTACHMENTS; i--) {
-    const atts = selected[i].attachments
-    for (let j = atts.length - 1; j >= 0 && recentAttachmentsReversed.length < DIRECT_HANDOFF_MAX_ATTACHMENTS; j--) {
-      const att = atts[j]
-      const key = att.id || att.path || att.remotePath || `${i}:${j}`
-      if (seenAttKeys.has(key)) continue
-      seenAttKeys.add(key)
-      recentAttachmentsReversed.push(att)
-    }
-  }
-  recentAttachmentsReversed.reverse()
-
-  return { selected, omittedCount, recentAttachments: recentAttachmentsReversed }
-}
-
-function buildDirectAdapterHandoffPrompt(
-  selected: NormalizedHandoffMessage[],
-  omittedCount: number,
-  userText: string,
-  syncedByKey: Map<string, MessageAttachment>,
-  isRemoteExec: boolean,
-): string {
-  if (!selected.length) return userText
-
-  const selectedLines = selected.map((item) => {
-    const clippedText =
-      item.text.length > DIRECT_HANDOFF_MAX_MSG_CHARS
-        ? `${item.text.slice(0, DIRECT_HANDOFF_MAX_MSG_CHARS)}…（已截断）`
-        : item.text
-    const attParts = item.attachments.map((raw) => {
-      const key = raw.id || raw.path || raw.remotePath || ''
-      const att = (key ? syncedByKey.get(key) : undefined) ?? raw
-      const targetPath = isRemoteExec ? (att.remotePath || att.path) : att.path
-      return `[${att.kind === 'image' ? '图片' : '文件'}] ${att.name} -> ${targetPath}`
-    })
-    const attSuffix = attParts.length > 0 ? `（附带文件，可直接读取：${attParts.join('；')}）` : ''
-    const body = clippedText ? (attSuffix ? `${clippedText} ${attSuffix}` : clippedText) : attSuffix
-    return `- [${item.senderLabel} · ${item.time}] ${body}`
-  })
-
-  const headerLines = [
-    '[跨适配器上下文交接 · 仅首轮提供]',
-    '该聊天标签页刚刚切换到了当前适配器，以下是切换前本聊天的最近历史记录（含历史附带的图片/文件路径，按需可直接读取）。请自然承接上下文继续回答用户当前消息，无需复述或解释此次交接：',
-  ]
-  if (omittedCount > 0) {
-    headerLines.push(`（更早的 ${omittedCount} 条消息已省略）`)
-  }
-  return `${headerLines.join('\n')}\n${selectedLines.join('\n')}\n\n[用户当前消息]\n${userText}`
-}
-
-function formatGroupHandoffPrompt(
-  groupName: string,
-  route: RoutePreview,
-  triggerText: string,
-  recentDirectProgress?: DirectProgressItem[],
-): string {
-  const lines: string[] = [
-    `[群聊协作交接信封 · ${groupName}]`,
-    '你在群聊中被 @ 提及，请结合以下前情、上游产物以及你刚刚在私聊中的最新进展完成任务，并给出简洁清晰的群内结论：',
-  ]
-  if (recentDirectProgress?.length) {
-    lines.push('\n## 你刚刚在私聊中的最新进展（仅你可见，供接续参考）')
-    for (const item of recentDirectProgress) {
-      const tabLabel = item.tabTitle ? ` · ${item.tabTitle}` : ''
-      lines.push(`- [${item.senderName}${tabLabel} · ${item.time}] ${item.text}`)
-    }
-  }
-  if (route.artifacts?.length) {
-    lines.push('\n## 上游产物引用（请按需直接读取文件或查看 Git diff）')
-    for (const art of route.artifacts) {
-      lines.push(`- [${art.kind} · ${art.access}] ${art.title} -> ${art.ref}（${art.summary}）`)
-    }
-  }
-  if (route.contextItems?.length) {
-    lines.push('\n## 群聊前情记录')
-    for (const item of route.contextItems) {
-      lines.push(`- [${item.senderName}${item.role ? ` · ${item.role}` : ''} · ${item.time}] ${item.text}`)
-    }
-  }
-  lines.push(`\n## 当前触发指令\n${triggerText}`)
-  return lines.join('\n')
-}
-
-function appendAttachmentHint(
-  text: string,
-  attachments: MessageAttachment[] | undefined,
-  engineId: string,
-  isRemoteExec: boolean,
-): string {
-  if (!attachments?.length) return text
-  const needsAllPaths = engineId === 'agy' || engineId === 'gemini' || isRemoteExec
-  const listed = needsAllPaths ? attachments : attachments.filter((a) => a.kind !== 'image')
-  if (!listed.length) return text
-  const lines = [
-    text.trim() ? `${text.trim()}\n` : '',
-    '[用户附加文件（可直接读取）]',
-    ...listed.map((a) => {
-      const targetPath = isRemoteExec ? (a.remotePath || a.path) : a.path
-      return `- [${a.kind === 'image' ? '图片' : '文件'}] ${a.name} -> ${targetPath}`
-    }),
-  ]
-  return lines.filter(Boolean).join('\n')
 }
 
 export class ChatOrchestrator {
@@ -764,59 +563,15 @@ export class ChatOrchestrator {
           const isAborted = Boolean(tracker.abortedByUser || event.aborted)
           if (isAborted) event.aborted = true
           if (isAborted || !tracker.text.trim()) tracker.failed = true
-          let finalText = tracker.text
-          const canWriteMemory = (scope: MemoryWriteScope): boolean => canWriteAssistantMemory(botId, scope, assistantWriteScope)
-          const wikiTag = /<bot_chat_wiki_page\s+scope="(bot|project)"\s+file="([a-z0-9-]+\.md|MEMORY\.md)">([\s\S]*?)<\/bot_chat_wiki_page>/gi
-          finalText = finalText.replace(wikiTag, (tag, scope: string, file: string, body: string) => {
-            if (!canWriteMemory(scope as MemoryWriteScope) || (scope === 'project' && !projectId)) {
-              return '\n\n> ⚠️ 记忆页面未保存：本轮不允许写入该记忆范围。\n'
-            }
-            try {
-              this.fileStore.writeMemoryPage(storageHost.id, scope as 'bot' | 'project', scope === 'bot' ? botId : projectId!, file, body.trim())
-              if (file === 'MEMORY.md') {
-                if (scope === 'bot') this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'memory', content: body.trim() })
-                else this.onProjectMemorySynced?.({ hostId: storageHost.id, projectId: projectId!, content: body.trim() })
-              }
-              return '\n\n> ✅ 已更新记忆页面 ' + file + '\n'
-            } catch {
-              return '\n\n> ⚠️ 记忆页面保存失败：' + file + '\n'
-            }
+          const finalText = applyBotMemoryProtocolTags(tracker.text, {
+            storageHostId: storageHost.id,
+            projectId,
+            botId,
+            assistantWriteScope,
+            fileStore: this.fileStore,
+            onBotDocSynced: this.onBotDocSynced,
+            onProjectMemorySynced: this.onProjectMemorySynced,
           })
-          const botSoulMatch = finalText.match(/<bot_chat_soul>([\s\S]*?)<\/bot_chat_soul>/i)
-          if (botSoulMatch) {
-            const soulContent = botSoulMatch[1].trim()
-            if (soulContent) {
-              this.fileStore.writeDoc(storageHost.id, botId, 'soul', soulContent)
-              this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'soul', content: soulContent })
-            }
-            finalText = finalText.replace(botSoulMatch[0], '\n\n> ✅ 已自动同步更新角色设定（SOUL.md）\n').trim()
-          }
-          const projMemMatch = finalText.match(/<bot_chat_project_memory>([\s\S]*?)<\/bot_chat_project_memory>/i)
-          if (projMemMatch) {
-            if (!canWriteMemory('project') || !projectId) {
-              finalText = finalText.replace(projMemMatch[0], '\n\n> ⚠️ 项目记忆未保存：本轮不允许写入项目记忆。\n').trim()
-            } else {
-              const memContent = projMemMatch[1].trim()
-              if (memContent) {
-                this.fileStore.writeLegacyMemory(storageHost.id, 'project', projectId, memContent)
-                this.onProjectMemorySynced?.({ hostId: storageHost.id, projectId, content: this.fileStore.readProjectMemory(storageHost.id, projectId) })
-              }
-              finalText = finalText.replace(projMemMatch[0], '\n\n> ✅ 已自动同步更新「项目共享记忆」\n').trim()
-            }
-          }
-          const botMemMatch = finalText.match(/<bot_chat_memory>([\s\S]*?)<\/bot_chat_memory>/i)
-          if (botMemMatch) {
-            if (!canWriteMemory('bot')) {
-              finalText = finalText.replace(botMemMatch[0], '\n\n> ⚠️ 个人记忆未保存：本轮不允许写入个人记忆。\n').trim()
-            } else {
-              const memContent = botMemMatch[1].trim()
-              if (memContent) {
-                this.fileStore.writeLegacyMemory(storageHost.id, 'bot', botId, memContent)
-                this.onBotDocSynced?.({ hostId: storageHost.id, botId, kind: 'memory', content: this.fileStore.readDoc(storageHost.id, botId, 'memory') })
-              }
-              finalText = finalText.replace(botMemMatch[0], '\n\n> ✅ 已自动同步更新个人长期记忆\n').trim()
-            }
-          }
           this.pendingApprovals.delete(assistantMessage.id)
           if (tracker.approval && tracker.approval.status === 'pending') {
             tracker.approval = { ...tracker.approval, status: 'cancelled' }

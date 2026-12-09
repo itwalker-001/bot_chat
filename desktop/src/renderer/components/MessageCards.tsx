@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import { parseAssistantMemoryProtocolSegments } from '@shared/memory-protocol'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import remarkGfm from 'remark-gfm'
 import { ImageLightbox } from './ImageLightbox'
@@ -276,35 +277,28 @@ function MemoryProtocolCard({
   )
 }
 
-const memoryProtocolPattern = /<bot_chat_wiki_page\s+scope="(bot|project)"\s+file="([a-z0-9-]+\.md|MEMORY\.md)">[\s\S]*?<\/bot_chat_wiki_page>/gi
-const memoryProtocolStartPattern = /<bot_chat_wiki_page\b[\s\S]*$/i
-
-function renderAssistantText(text: string, markdownComponents: Components): ReactNode {
-  const nodes: ReactNode[] = []
-  let cursor = 0
-  let match: RegExpExecArray | null
-  memoryProtocolPattern.lastIndex = 0
-  while ((match = memoryProtocolPattern.exec(text))) {
-    const before = text.slice(cursor, match.index)
-    if (before) {
-      nodes.push(<ReactMarkdown key={`text-${cursor}`} remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>{before}</ReactMarkdown>)
-    }
-    nodes.push(<MemoryProtocolCard key={`memory-${match.index}`} scope={match[1]} file={match[2]} complete />)
-    cursor = match.index + match[0].length
-  }
-  const remainder = text.slice(cursor)
-  const partial = remainder.match(memoryProtocolStartPattern)
-  if (partial) {
-    const before = remainder.slice(0, partial.index)
-    if (before) {
-      nodes.push(<ReactMarkdown key={`text-${cursor}-partial`} remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>{before}</ReactMarkdown>)
-    }
-    const protocolText = partial[0]
-    nodes.push(<MemoryProtocolCard key={`memory-partial-${cursor}`} scope={protocolText.match(/scope="(bot|project)"/i)?.[1]} file={protocolText.match(/file="([a-z0-9-]+\.md|MEMORY\.md)"/i)?.[1]} complete={false} />)
-  } else if (remainder) {
-    nodes.push(<ReactMarkdown key={`text-${cursor}-end`} remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>{remainder}</ReactMarkdown>)
-  }
-  return nodes
+function renderAssistantText(text: string, markdownComponents: Components, streaming?: boolean): ReactNode {
+  const segments = parseAssistantMemoryProtocolSegments(text, { streaming })
+  return segments.map((seg, idx) =>
+    seg.kind === 'memory_card' ? (
+      <MemoryProtocolCard
+        key={`memory-${seg.complete ? 'done' : 'partial'}-${seg.offset}-${idx}`}
+        scope={seg.scope}
+        file={seg.file}
+        complete={seg.complete}
+      />
+    ) : (
+      <ReactMarkdown
+        key={`text-${idx}`}
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        urlTransform={transformDocumentUrl}
+        components={markdownComponents}
+      >
+        {seg.content}
+      </ReactMarkdown>
+    ),
+  )
 }
 
 function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }) {
@@ -421,7 +415,7 @@ export const MessageBubble = memo(function MessageBubble({
       <div
         className={`bubble bubble-md ${isThinkingOnly ? 'is-thinking-only' : ''} ${isStreamingWithText ? 'is-streaming-active' : ''}`}
       >
-        {hasText ? renderAssistantText(message.text, markdownComponents) : null}
+        {hasText ? renderAssistantText(message.text, markdownComponents, message.streaming) : null}
         {isThinkingOnly && <StreamThinkingIndicator hasRunningTool={hasRunningTool} />}
         {isStreamingWithText && <div className="stream-progress-bar" aria-label="生成中" />}
       </div>
