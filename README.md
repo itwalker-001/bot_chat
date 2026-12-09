@@ -4,7 +4,7 @@
 
 下方截图取自隔离的示例工作区。SSH 地址使用不可连接的示例域名，截图不包含可用凭据。
 
-想跟着截图操作，可打开仓库中的 [知识库示例项目](../examples/knowledge-base/README.md)，将其目录选为项目代码根目录。示例包含需求和安全检查素材，无需安装依赖。
+想跟着截图操作，可打开仓库中的 [知识库示例项目](examples/knowledge-base/README.md)，将其目录选为项目代码根目录。示例包含需求和安全检查素材，无需安装依赖。
 
 ## 1. 开始之前
 
@@ -37,7 +37,7 @@ Bot 库中的 Bot 是模板。创建项目时可以复制模板，复制后的 B
 
 SSH 主机上需要安装 Bot 将使用的 CLI，并在该主机上完成 CLI 登录。连接主机只建立运行环境连接，不会替你安装 CLI 或配置模型账号。凭据由桌面端安全存储，不要把密码或私钥口令发到聊天里。
 
-![添加 SSH 主机并展开高级选项](images/tutorial-ssh-host.png)
+![添加 SSH 主机并展开高级选项](docs/images/tutorial-ssh-host.png)
 
 *添加主机时可选密码或私钥认证；ProxyJump、显示名称和 KeepAlive 位于高级选项中。*
 
@@ -59,7 +59,7 @@ Pi 的官方模型来自目标主机 Pi CLI 的账号/模型配置。要增加 A
 
 Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明文保存。只对可信主机配置密钥，并在确认页仔细核对目标主机和变更内容。修改后已运行的 Pi 会话可能需要重新打开才能加载新配置。
 
-![Pi 适配器配置页](images/tutorial-pi-settings.png)
+![Pi 适配器配置页](docs/images/tutorial-pi-settings.png)
 
 *左侧选择目标主机，顶部选择适配器。远程主机未连接时，Pi 页面会提示先连接再读取和应用。*
 
@@ -73,7 +73,7 @@ Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明
 
 中转站密钥由 Bot Chat 加密保存；留空已保存密钥字段可保留原值。配置页中的“添加米醋预设”只预填服务地址和模型配置，仍需填写 API Key，并确认服务商提供的模型 ID 和 API 协议可用。
 
-![CLI 适配器的官方账号与中转站配置](images/tutorial-adapter-settings.png)
+![CLI 适配器的官方账号与中转站配置](docs/images/tutorial-adapter-settings.png)
 
 *Claude Code、Codex、Gemini CLI 和 Antigravity 使用官方账号与自定义中转站配置卡片。截图中的远程主机未连接，页面仅展示配置结构。*
 
@@ -92,7 +92,7 @@ Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明
 3. 选择代码根目录；远程主机可用 **浏览** 选择目录。本步骤可暂时跳过。
 4. 选择要从 Bot 库复制的模板 Bot，然后点击 **创建项目**。
 
-![新建项目空间并选择 Bot 库模板](images/tutorial-create-project.png)
+![新建项目空间并选择 Bot 库模板](docs/images/tutorial-create-project.png)
 
 *可在创建项目时绑定目录来源主机、填写项目根目录，并勾选需要复制的模板 Bot。*
 
@@ -102,7 +102,7 @@ Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明
 
 在左侧聊天栏顶部点击 **+**，选择 **创建 Bot**。填写名称、职责和可选工作目录，然后选择适配器及模型，最后创建。
 
-![创建项目 Bot 的表单](images/tutorial-create-bot.png)
+![创建项目 Bot 的表单](docs/images/tutorial-create-bot.png)
 
 *运行配置中的适配器和模型来自当前项目运行主机的检测结果。*
 
@@ -138,7 +138,7 @@ Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明
 
 群聊没有统一模型配置。每个被提及的 Bot 使用自己的适配器、模型和工作目录。需要让其他 Bot 接续上游产物时，可在群聊详情中引用相关产物后再提及目标 Bot。
 
-![已创建的知识库示例项目群聊](images/tutorial-example-project.png)
+![已创建的知识库示例项目群聊](docs/images/tutorial-example-project.png)
 
 *示例项目包含项目群聊、群助手、设计和安全审计 Bot。截图中的临时路径仅用于演示；跟做时请选择上方的知识库示例目录。*
 
@@ -190,4 +190,4 @@ Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明
 
 ---
 
-更多架构与开发说明见 [DEVELOPMENT.md](./DEVELOPMENT.md) 和 [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md)。原型的交互说明见 [prototype/README.md](../prototype/README.md)，其中部分功能只是演示，不代表桌面版行为。
+更多架构与开发说明见 [DEVELOPMENT.md](docs/DEVELOPMENT.md) 和 [TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。原型的交互说明见 [prototype/README.md](prototype/README.md)，其中部分功能只是演示，不代表桌面版行为。
