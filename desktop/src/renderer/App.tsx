@@ -192,7 +192,22 @@ export default function App() {
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
   const [composerLightbox, setComposerLightbox] = useState<{ src: string; name: string } | null>(null)
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
-  const [showMembers, setShowMembers] = useState(true)
+  const [showMembers, setShowMembers] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('bot-chat-details-open')
+      return saved === null ? true : saved === 'true'
+    } catch {
+      return true
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('bot-chat-details-open', String(showMembers))
+    } catch {
+      // ignore
+    }
+  }, [showMembers])
   const [showGitChanges, setShowGitChanges] = useState(false)
   const [gitStatusSummary, setGitStatusSummary] = useState<GitStatusSummary | null>(null)
   const [gitStatusLoading, setGitStatusLoading] = useState(false)
@@ -1045,7 +1060,6 @@ export default function App() {
   function handleSelectConversation(id: string) {
     store.selectConversation(id)
     setSessionHistoryOpen(false)
-    setShowMembers(true)
     setBotDetailTab('info')
     setFocusedPane('primary')
     setEditingTabId(null)
