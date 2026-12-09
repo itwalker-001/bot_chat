@@ -1403,13 +1403,13 @@ body.is-dragging-project * {
 }
 .project-host-option-text strong {
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .project-host-option-text small {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
   font-family: var(--font-mono);
   overflow: hidden;
@@ -5508,10 +5508,10 @@ body.is-dragging-project * {
 .dialog {
   position: fixed;
   z-index: 41;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
+  margin: auto;
   width: min(460px, calc(100vw - 32px));
+  height: fit-content;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
   border-radius: 14px;
