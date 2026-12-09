@@ -193,7 +193,7 @@ function GitBranchSwitcher({
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!switchingBranch) setOpen(next) }}>
-      <Tooltip content={`Git 分支：${branchName}（点击切换）`}>
+      <Tooltip content={`Git 分支：${branchName}`} description="点击切换">
         <Popover.Trigger asChild>
           <button
             type="button"
@@ -486,10 +486,11 @@ function GitWorktreePopover({
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
       <Tooltip
-        content={
+        content={isInManagedWorktree ? 'Git Worktree 隔离目录' : 'Git Worktree 隔离'}
+        description={
           isInManagedWorktree
-            ? '当前标签页正使用独立 Git Worktree 隔离目录（点击管理或切回主仓库）'
-            : '可选：按需为当前标签页启用 Git Worktree 隔离目录'
+            ? '点击管理或切回主仓库'
+            : '按需为当前标签页启用独立目录'
         }
       >
         <Popover.Trigger asChild>

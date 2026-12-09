@@ -45,7 +45,7 @@ const ENGINE_META: Record<
     officialDesc: '使用宿主机 ~/.claude 官方 OAuth 登录态，Bot Chat 会自动屏蔽全局中转环境变量，保证官方模式纯净可用。',
     isolationHint:
       '中转站会话使用独立 CLAUDE_CONFIG_DIR 与 --settings 隔离运行，无需执行 claude auth logout，官方账号始终完整保留。遵循中转站规范，不会自动发送探活检测请求。',
-    urlPlaceholder: 'https://www.micuapi.ai（不带 /v1）',
+    urlPlaceholder: 'https://www.micuapi.ai，不带 /v1',
     modelsPlaceholder: '每行一个模型 ID；留空则自动提供默认模型与 sonnet / opus / haiku 别名',
     micuPreset: {
       name: '米醋 Claude',
@@ -59,7 +59,7 @@ const ENGINE_META: Record<
     officialDesc: '使用宿主机 Google 账号 OAuth 登录态，启动时通过 GEMINI_CLI_AUTH_OVERRIDE=oauth-personal 隔离 ~/.gemini/.env。',
     isolationHint:
       '中转站会话按进程注入 GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key、GOOGLE_GEMINI_BASE_URL 与 GEMINI_API_KEY，不改写 ~/.gemini/.env 与 settings.json，官方与中转可同时运行。',
-    urlPlaceholder: 'https://www.micuapi.ai（不带 /v1）',
+    urlPlaceholder: 'https://www.micuapi.ai，不带 /v1',
     modelsPlaceholder: '每行一个模型 ID，例如：\ngemini-3.8-flash\ngemini-2.5-pro',
     micuPreset: {
       name: '米醋 Gemini',
@@ -71,7 +71,7 @@ const ENGINE_META: Record<
     name: 'Codex',
     officialDesc: '使用宿主机 Codex 官方登录态；官方模式在会话启动时选用内置 OpenAI 提供方，不改写宿主机配置。',
     isolationHint: '中转站通过 codex app-server 的进程级配置覆盖设置独立的 OpenAI Responses 提供方及 API Key，不改写 ~/.codex/config.toml；官方账号保持可用。中转站需支持 Responses API。',
-    urlPlaceholder: 'https://example.com/v1（支持 /responses 的 Base URL）',
+    urlPlaceholder: 'https://example.com/v1，支持 /responses',
     modelsPlaceholder: '每行一个模型 ID，例如：\ngpt-5.2-codex\ngpt-5.1-codex',
     micuPreset: {
       name: '米醋 Codex',
@@ -84,9 +84,9 @@ const ENGINE_META: Record<
     officialDesc: '使用宿主机 Antigravity 官方登录态，启动时通过 --settings {"modelProvider":""} 显式走官方通道。',
     isolationHint:
       '中转站会话按进程注入 --settings {"modelProvider":"gemini"} 与 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY，无需 sudo，不写 /etc/antigravity/admin_settings.json，官方账号完整保留。',
-    urlPlaceholder: 'https://www.micuapi.ai（不带 /v1）',
+    urlPlaceholder: 'https://www.micuapi.ai，不带 /v1',
     modelsPlaceholder:
-      '每行一个模型 ID（支持带 -low/-medium/-high/-xhigh 档位后缀），例如：\ngemini-4-neon-low\ngemini-4-neon-medium\ngemini-4-neon-high\ngemini-4-neon-xhigh',
+      '每行一个模型 ID，支持 -low/-medium/-high/-xhigh 档位后缀，例如：\ngemini-4-neon-low\ngemini-4-neon-medium\ngemini-4-neon-high\ngemini-4-neon-xhigh',
     micuPreset: {
       name: '米醋 Antigravity',
       baseUrl: 'https://www.micuapi.ai',

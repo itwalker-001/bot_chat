@@ -636,7 +636,7 @@ export function PiRelaySettings({
                                     <div className="pi-relay-mini-field">
                                       <span>能力</span>
                                       <div className="pi-relay-cap-group" role="group" aria-label="模型能力">
-                                        <Tooltip content={`推理 / 思考（${m.reasoning ? '已开启' : '未开启'}）`}><button
+                                        <Tooltip content="推理 / 思考" description={m.reasoning ? '已开启' : '未开启'}><button
                                           type="button"
                                           role="checkbox"
                                           aria-checked={m.reasoning}
@@ -646,7 +646,7 @@ export function PiRelaySettings({
                                         >
                                           <Brain size={14} />
                                         </button></Tooltip>
-                                        <Tooltip content={`图片输入（${m.imageInput ? '已开启' : '未开启'}）`}><button
+                                        <Tooltip content="图片输入" description={m.imageInput ? '已开启' : '未开启'}><button
                                           type="button"
                                           role="checkbox"
                                           aria-checked={!!m.imageInput}
@@ -716,7 +716,7 @@ export function PiRelaySettings({
                           <strong>{p.name || p.providerId}</strong>
                           <span className="pi-relay-key-label-tag">{p.api}</span>
                           {p.hasSecret && <span className="pi-relay-secret-saved-tag">已配置密钥</span>}
-                          <Tooltip content={`删除 Provider ${p.providerId}（确认应用后生效）`}><button
+                          <Tooltip content={`删除 Provider ${p.providerId}`} description="确认应用后生效"><button
                             type="button"
                             className="remote-host-icon-btn is-danger pi-relay-other-remove"
                             aria-label={`删除 Provider ${p.providerId}`}

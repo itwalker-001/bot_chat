@@ -428,7 +428,7 @@ export function ModelFields({
             const active = installed && engine === id
             const name = engineNames[id] ?? id
             return (
-              <Tooltip key={id} content={installed ? name : `${name}（当前主机未安装，不可用）`}><button
+              <Tooltip key={id} content={name} description={installed ? undefined : '当前主机未安装，不可用'}><button
                 type="button"
                 role="tab"
                 disabled={!installed}

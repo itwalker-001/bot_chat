@@ -91,6 +91,7 @@
   --shadow-lg: 0 24px 60px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.05);
   --tooltip-bg: #27272a;
   --tooltip-fg: #fafafa;
+  --tooltip-muted: rgba(250, 250, 250, 0.72);
   --tooltip-border: rgba(255, 255, 255, 0.12);
 
   color: var(--text-primary);
@@ -174,6 +175,7 @@
   --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --tooltip-bg: #3a3a43;
   --tooltip-fg: #fafafa;
+  --tooltip-muted: rgba(250, 250, 250, 0.72);
   --tooltip-border: rgba(255, 255, 255, 0.12);
 }
 
@@ -196,6 +198,25 @@ body { margin: 0; background: var(--bg-app); color: var(--text-primary); }
   overflow-wrap: anywhere;
   user-select: none;
   animation: app-tooltip-in 100ms ease-out;
+}
+
+.app-tooltip.has-description {
+  max-width: min(220px, calc(100vw - 16px));
+}
+
+.app-tooltip-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tooltip-fg);
+  line-height: 1.4;
+}
+
+.app-tooltip-desc {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--tooltip-muted);
+  margin-top: 2px;
+  line-height: 1.4;
 }
 
 .app-tooltip-arrow {
@@ -4282,6 +4303,9 @@ body.is-dragging-project * {
   bottom: calc(100% + 6px);
   left: 12px;
   min-width: 230px;
+  max-width: min(520px, calc(100% - 24px));
+  max-height: min(440px, 55vh);
+  overflow-y: auto;
   padding: 5px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -4296,6 +4320,7 @@ body.is-dragging-project * {
   align-items: center;
   gap: 9px;
   width: 100%;
+  min-width: 0;
   background: transparent;
   border: 0;
   border-radius: 6px;
@@ -4304,9 +4329,20 @@ body.is-dragging-project * {
   font-size: 12px;
   color: var(--text-primary);
 }
+.mention-menu button > svg { flex-shrink: 0; }
+.mention-menu button > span:not(.mention-role) { flex-shrink: 0; white-space: nowrap; }
 .mention-menu button:hover,
 .mention-menu button.mention-active { background: var(--accent-soft); color: var(--accent-text); }
-.mention-role { font-size: 10px; color: var(--text-muted); margin-left: auto; }
+.mention-role {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
 
 /* Right Details Panel */
 .details {
@@ -4500,6 +4536,13 @@ body.is-dragging-project * {
 }
 
 .field-label span { float: right; color: var(--text-faint); font-weight: 450; }
+.field-optional,
+.field-label .field-optional {
+  float: none;
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
 
 .field-input,
 .field-textarea {

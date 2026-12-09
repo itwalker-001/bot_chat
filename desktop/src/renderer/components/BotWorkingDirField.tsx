@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FolderOpen, X } from 'lucide-react'
 import type { HostConfig } from '@shared/types'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
@@ -6,7 +6,8 @@ import { Tooltip } from './Tooltip'
 
 type Props = {
   id: string
-  label?: string
+  label?: ReactNode
+  optional?: boolean
   value: string
   projectRootPath?: string
   host?: HostConfig
@@ -21,7 +22,8 @@ type Props = {
 
 export function BotWorkingDirField({
   id,
-  label = '工作目录（可选）',
+  label = '工作目录',
+  optional = true,
   value,
   projectRootPath,
   host,
@@ -51,8 +53,8 @@ export function BotWorkingDirField({
   const placeholder = trimmedProjectRoot
     ? `留空默认使用项目目录：${trimmedProjectRoot}`
     : isRemote
-      ? '留空默认使用项目目录（如：/srv/app）'
-      : '留空默认使用项目目录（如：~/projects/app）'
+      ? '留空默认使用项目目录，例如 /srv/app'
+      : '留空默认使用项目目录，例如 ~/projects/app'
 
   function commitValue(nextRaw: string) {
     if (!onCommit) return
@@ -85,6 +87,7 @@ export function BotWorkingDirField({
     <div className={className ? `bot-cwd-field ${className}` : 'bot-cwd-field'}>
       <label className="field-label" htmlFor={id}>
         {label}
+        {optional && <span className="field-optional">可选</span>}
       </label>
       <div className="storage-dir-row">
         <input

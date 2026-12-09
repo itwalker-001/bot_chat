@@ -34,6 +34,11 @@ import {
   type DirectProgressItem,
 } from './prompt-assembly'
 import { resolveTargetHosts } from './host-mention'
+import {
+  formatSkillMentionPromptHint,
+  resolveMentionedSkills,
+  type InstalledBotSkill,
+} from './skill-mention'
 import { formatHostHandlesPromptHint, type ProvisionedTurnHandles } from '../runtime/host-handle-manager'
 import { resolveGroupRouteModel } from './group-route-model'
 import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
@@ -254,6 +259,8 @@ export class ChatOrchestrator {
       externalSessionId,
       sessionDir,
       skillsDir,
+      promptSkillsDir,
+      installedSkills,
       toolPolicy: bot.toolPolicy,
       guardExtensionPath,
       sessionKey,
@@ -397,6 +404,8 @@ export class ChatOrchestrator {
         attachments,
         sessionDir,
         skillsDir,
+        promptSkillsDir,
+        installedSkills,
         toolPolicy: bot.toolPolicy,
         guardExtensionPath,
         sessionKey,
@@ -432,6 +441,8 @@ export class ChatOrchestrator {
     externalSessionId?: string
     sessionDir: string
     skillsDir?: string
+    promptSkillsDir?: string
+    installedSkills?: InstalledBotSkill[]
     toolPolicy?: import('../../shared/types').ToolPermissionPolicy
     guardExtensionPath?: string
     sessionKey: string
@@ -462,6 +473,8 @@ export class ChatOrchestrator {
       externalSessionId,
       sessionDir,
       skillsDir,
+      promptSkillsDir,
+      installedSkills,
       toolPolicy,
       guardExtensionPath,
       sessionKey,
@@ -731,6 +744,20 @@ export class ChatOrchestrator {
         if (hostHint) {
           finalPromptText = finalPromptText.trim() ? `${finalPromptText.trim()}\n\n${hostHint}` : hostHint
         }
+      }
+
+      const resolvedSkills = resolveMentionedSkills({
+        userText: rawUserText ?? promptText,
+        installedSkills: installedSkills ?? [],
+        localSkillsDir: skillsDir ?? '',
+        promptSkillsDir: promptSkillsDir ?? skillsDir ?? '',
+      })
+      const skillHint = formatSkillMentionPromptHint(
+        resolvedSkills,
+        promptSkillsDir ?? skillsDir ?? '',
+      )
+      if (skillHint) {
+        finalPromptText = finalPromptText.trim() ? `${finalPromptText.trim()}\n\n${skillHint}` : skillHint
       }
 
       await adapter.sendMessage(

@@ -144,7 +144,7 @@ export function WorkspacePopover({
           </div>
 
           <label className="field-label" htmlFor={`cwd-${tab.id}`}>
-            项目目录（可选）
+            项目目录<span className="field-optional">可选</span>
           </label>
           <div className="storage-dir-row">
             <input
@@ -180,7 +180,7 @@ export function WorkspacePopover({
           </div>
 
           <label className="field-label choose-label" htmlFor={`branch-${tab.id}`}>
-            Git 分支标识（可选）
+            Git 分支标识<span className="field-optional">可选</span>
             <input
               id={`branch-${tab.id}`}
               className="field-input mono-input"

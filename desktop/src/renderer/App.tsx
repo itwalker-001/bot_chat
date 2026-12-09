@@ -257,6 +257,8 @@ export default function App() {
     skillsDir: '',
     skills: [],
   })
+  const [botSkillsById, setBotSkillsById] = useState<Record<string, BotSkillInfo[]>>({})
+  const botSkillsInFlightRef = useRef<Set<string>>(new Set())
   const [skillsLoading, setSkillsLoading] = useState(false)
 
   const openUrlInPreview = useCallback((rawUrl: string, opts?: { external?: boolean }) => {
@@ -442,12 +444,34 @@ export default function App() {
     try {
       const res = await window.desktopApi.workspace.listBotSkills(botId)
       setBotSkills(res)
+      setBotSkillsById((prev) => ({ ...prev, [botId]: res.skills }))
     } catch {
       setBotSkills({ skillsDir: '', skills: [] })
     } finally {
       setSkillsLoading(false)
     }
   }
+
+  const ensureBotSkillsLoaded = useCallback((botId: string) => {
+    if (!botId || botSkillsById[botId] !== undefined || botSkillsInFlightRef.current.has(botId)) return
+    botSkillsInFlightRef.current.add(botId)
+    void window.desktopApi.workspace
+      .listBotSkills(botId)
+      .then((res) => {
+        setBotSkillsById((prev) => ({ ...prev, [botId]: res.skills }))
+      })
+      .catch(() => {
+        setBotSkillsById((prev) => (prev[botId] !== undefined ? prev : { ...prev, [botId]: [] }))
+      })
+      .finally(() => {
+        botSkillsInFlightRef.current.delete(botId)
+      })
+  }, [botSkillsById])
+
+  useEffect(() => {
+    setBotSkillsById({})
+    botSkillsInFlightRef.current.clear()
+  }, [activeHostId])
 
   useEffect(() => {
     if ((showMembers || skillsModalOpen) && activeBotId && people[activeBotId]) {
@@ -1338,6 +1362,42 @@ export default function App() {
     )
   }
 
+  function matchSkillMentionQuery(skill: { name: string; description?: string }, rawQuery: string): boolean {
+    const trimmed = rawQuery.trim().toLowerCase()
+    if (!trimmed) return true
+    if ('skill'.startsWith(trimmed) || '技能'.startsWith(trimmed)) return true
+    const stripped = trimmed.replace(/^(?:skill|技能)[:：]?/u, '').trim()
+    if (!stripped) return true
+    return (
+      skill.name.toLowerCase().includes(stripped) ||
+      (skill.description?.toLowerCase().includes(stripped) ?? false)
+    )
+  }
+
+  function insertSkillMention(key: string, skillName: string, isGroup: boolean) {
+    const current = drafts[key] ?? ''
+    const next = current.replace(/@[^@\s]*$/u, `@skill:${skillName} `)
+    setDrafts((ds) => ({ ...ds, [key]: next }))
+    resetInputHistory(key)
+    if (isGroup) {
+      setMentionOpen(false)
+      setMentionIndex(0)
+      requestAnimationFrame(() => {
+        const input = groupInputRef.current
+        input?.focus()
+        input?.setSelectionRange(next.length, next.length)
+      })
+    } else {
+      setDirectMentionTabId(null)
+      setDirectMentionIndex(0)
+      requestAnimationFrame(() => {
+        const input = directInputRefs.current[key]
+        input?.focus()
+        input?.setSelectionRange(next.length, next.length)
+      })
+    }
+  }
+
   function attachTargetHost(key: string, hostId: string, isGroup: boolean) {
     setSelectedTargetHosts((prev) => {
       const current = prev[key] ?? []
@@ -1702,6 +1762,9 @@ export default function App() {
         ? [{ name: '项目记忆', detail: activeProject.name }] : []),
     ].filter((option) => directMentionTabId === tab.id && memoryMentionQuery !== undefined && option.name.includes(memoryMentionQuery))
     const tabSelectedHostIds = selectedTargetHosts[tab.id] ?? []
+    const directSkillOptions = directMentionTabId === tab.id && memoryMentionQuery !== undefined
+      ? (botSkillsById[botId] ?? []).filter((skill) => matchSkillMentionQuery(skill, memoryMentionQuery))
+      : []
     const directHostOptions = directMentionTabId === tab.id && memoryMentionQuery !== undefined
       ? hosts.filter(
           (h) =>
@@ -1712,9 +1775,11 @@ export default function App() {
         )
       : []
     const directMentionItems: Array<
+      | { kind: 'skill'; skill: BotSkillInfo }
       | { kind: 'memory'; name: string; detail: string }
       | { kind: 'host'; host: (typeof hosts)[number] }
     > = [
+      ...directSkillOptions.map((skill) => ({ kind: 'skill' as const, skill })),
       ...memoryOptions.map((option) => ({ kind: 'memory' as const, name: option.name, detail: option.detail })),
       ...directHostOptions.map((host) => ({ kind: 'host' as const, host })),
     ]
@@ -1731,7 +1796,9 @@ export default function App() {
       })
     }
     const selectDirectMention = (item: (typeof directMentionItems)[number]) => {
-      if (item.kind === 'memory') {
+      if (item.kind === 'skill') {
+        insertSkillMention(tab.id, item.skill.name, false)
+      } else if (item.kind === 'memory') {
         insertMemoryMention(item.name)
       } else {
         attachTargetHost(tab.id, item.host.id, false)
@@ -2063,8 +2130,10 @@ export default function App() {
                     const value = e.target.value
                     resetInputHistory(tab.id)
                     setDrafts((ds) => ({ ...ds, [tab.id]: value }))
-                    setDirectMentionTabId(/(?:^|[\s，,])@[^\s@]*$/u.test(value) ? tab.id : null)
+                    const isMentioning = /(?:^|[\s，,])@[^\s@]*$/u.test(value)
+                    setDirectMentionTabId(isMentioning ? tab.id : null)
                     setDirectMentionIndex(0)
+                    if (isMentioning) ensureBotSkillsLoaded(botId)
                   }}
                   onBlur={() => {
                     setDirectMentionTabId(null)
@@ -2105,15 +2174,40 @@ export default function App() {
                       void handleSend(tab.id)
                     }
                   }}
-                  placeholder={`在「${tab.title}」发送消息给${bot.name}...（输入 @ 可关联主机或记忆）`}
+                  placeholder={`在「${tab.title}」发送消息给 ${bot.name}，输入 @ 关联技能、主机或记忆...`}
                 />
                 {directMentionItems.length > 0 && (
                   <div className="mention-menu" role="listbox" aria-label="快捷提及">
+                    {directSkillOptions.length > 0 && (
+                      <>
+                        <div className="mention-title">专属技能</div>
+                        {directSkillOptions.map((skill, sIndex) => {
+                          const active = sIndex === Math.min(directMentionIndex, directMentionItems.length - 1)
+                          return (
+                            <button
+                              key={`skill:${skill.name}`}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              className={active ? 'mention-active' : ''}
+                              onMouseEnter={() => setDirectMentionIndex(sIndex)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => insertSkillMention(tab.id, skill.name, false)}
+                            >
+                              <Sparkles size={15} />
+                              <span>@skill:{skill.name}</span>
+                              <span className="mention-role">{skill.description || '专属技能'}</span>
+                            </button>
+                          )
+                        })}
+                      </>
+                    )}
                     {memoryOptions.length > 0 && (
                       <>
                         <div className="mention-title">记忆目标</div>
                         {memoryOptions.map((option, index) => {
-                          const active = index === Math.min(directMentionIndex, directMentionItems.length - 1)
+                          const flatIndex = directSkillOptions.length + index
+                          const active = flatIndex === Math.min(directMentionIndex, directMentionItems.length - 1)
                           return (
                             <button
                               key={`mem:${option.name}`}
@@ -2121,7 +2215,7 @@ export default function App() {
                               role="option"
                               aria-selected={active}
                               className={active ? 'mention-active' : ''}
-                              onMouseEnter={() => setDirectMentionIndex(index)}
+                              onMouseEnter={() => setDirectMentionIndex(flatIndex)}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => insertMemoryMention(option.name)}
                             >
@@ -2137,7 +2231,7 @@ export default function App() {
                       <>
                         <div className="mention-title">临时授权主机</div>
                         {directHostOptions.map((host, hIndex) => {
-                          const flatIndex = memoryOptions.length + hIndex
+                          const flatIndex = directSkillOptions.length + memoryOptions.length + hIndex
                           const active = flatIndex === Math.min(directMentionIndex, directMentionItems.length - 1)
                           return (
                             <button
@@ -2279,7 +2373,7 @@ export default function App() {
             .map((p) => {
               const isStreaming = streamingProjectIds.has(p.id)
               return (
-                <Tooltip key={p.id} content={`${p.name}（新建项目时可复制的基础 Bot 模板）`} side="right"><button
+                <Tooltip key={p.id} content={p.name} description="新建项目时可复制的基础 Bot 模板" side="right"><button
                   type="button"
                   className={`rail-project-btn has-logo is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
                   aria-label={p.name}
@@ -2537,7 +2631,7 @@ export default function App() {
                             <span className="pane-badge">{isPrimary ? '左' : '右'}</span>
                           )}
                           {currentBotTabs.length > 1 && (
-                            <Tooltip content="关闭标签页（聊天保留在历史中）"><button
+                            <Tooltip content="关闭标签页" description="聊天保留在历史中"><button
                               type="button"
                               className="direct-tab-close"
                               aria-label={`关闭标签页 ${tab.title}`}
@@ -2680,6 +2774,30 @@ export default function App() {
                     const mentionCandidates = conversation.members.filter(
                       (id) => id !== 'me' && people[id]?.name.includes(mentionQuery),
                     )
+                    const groupSkillCandidates: Array<{ skill: BotSkillInfo; ownerLabel: string }> = []
+                    if (draftMentionedBots.length > 0) {
+                      const seenSkillKeys = new Map<string, number>()
+                      for (const botId of draftMentionedBots) {
+                        const botName = people[botId]?.name ?? botId
+                        for (const skill of botSkillsById[botId] ?? []) {
+                          if (!matchSkillMentionQuery(skill, mentionQuery)) continue
+                          const key = skill.name.toLowerCase()
+                          const existingIdx = seenSkillKeys.get(key)
+                          if (existingIdx !== undefined) {
+                            const existing = groupSkillCandidates[existingIdx]
+                            if (draftMentionedBots.length > 1 && !existing.ownerLabel.includes(botName)) {
+                              existing.ownerLabel = `${existing.ownerLabel} / ${botName}`
+                            }
+                          } else {
+                            seenSkillKeys.set(key, groupSkillCandidates.length)
+                            groupSkillCandidates.push({
+                              skill,
+                              ownerLabel: draftMentionedBots.length > 1 ? botName : '',
+                            })
+                          }
+                        }
+                      }
+                    }
                     const groupSelectedHostIds = selectedTargetHosts[conversation.id] ?? []
                     const groupHostCandidates = hosts.filter(
                       (h) =>
@@ -2690,14 +2808,18 @@ export default function App() {
                     )
                     const groupMentionItems: Array<
                       | { kind: 'member'; id: string }
+                      | { kind: 'skill'; skill: BotSkillInfo; ownerLabel: string }
                       | { kind: 'host'; host: (typeof hosts)[number] }
                     > = [
                       ...mentionCandidates.map((id) => ({ kind: 'member' as const, id })),
+                      ...groupSkillCandidates.map((entry) => ({ kind: 'skill' as const, ...entry })),
                       ...groupHostCandidates.map((host) => ({ kind: 'host' as const, host })),
                     ]
                     const selectGroupMention = (item: (typeof groupMentionItems)[number]) => {
                       if (item.kind === 'member') {
                         appendMention(item.id)
+                      } else if (item.kind === 'skill') {
+                        insertSkillMention(conversation.id, item.skill.name, true)
                       } else {
                         attachTargetHost(conversation.id, item.host.id, true)
                       }
@@ -3074,8 +3196,17 @@ export default function App() {
                                 const val = e.target.value
                                 resetInputHistory(conversation.id)
                                 setDrafts((ds) => ({ ...ds, [conversation.id]: val }))
-                                setMentionOpen(/@[^@\s]*$/.test(val))
+                                const nextMentionOpen = /@[^@\s]*$/.test(val)
+                                setMentionOpen(nextMentionOpen)
                                 setMentionIndex(0)
+                                if (nextMentionOpen) {
+                                  const names = new Set(Array.from(val.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
+                                  for (const id of conversation.members) {
+                                    if (id !== 'me' && people[id] && names.has(people[id].name)) {
+                                      ensureBotSkillsLoaded(id)
+                                    }
+                                  }
+                                }
                               }}
                               onKeyDown={(e) => {
                                 if (mentionOpen && groupMentionItems.length > 0) {
@@ -3110,7 +3241,7 @@ export default function App() {
                                   setMentionOpen(false)
                                 }
                               }}
-                              placeholder="发送消息到群聊，输入 @ 提及 bot 或主机..."
+                              placeholder="发送消息到群聊，输入 @ 提及 bot、技能或主机..."
                             />
                             {mentionOpen && groupMentionItems.length > 0 && (
                               <div className="mention-menu">
@@ -3133,11 +3264,36 @@ export default function App() {
                                     ))}
                                   </>
                                 )}
+                                {groupSkillCandidates.length > 0 && (
+                                  <>
+                                    <div className="mention-title">专属技能</div>
+                                    {groupSkillCandidates.map(({ skill, ownerLabel }, sIdx) => {
+                                      const flatIdx = mentionCandidates.length + sIdx
+                                      const detail = ownerLabel
+                                        ? (skill.description ? `${ownerLabel} · ${skill.description}` : ownerLabel)
+                                        : (skill.description || '专属技能')
+                                      return (
+                                        <button
+                                          key={`skill:${skill.name}`}
+                                          type="button"
+                                          className={flatIdx === Math.min(mentionIndex, groupMentionItems.length - 1) ? 'mention-active' : ''}
+                                          onMouseEnter={() => setMentionIndex(flatIdx)}
+                                          onMouseDown={(e) => e.preventDefault()}
+                                          onClick={() => insertSkillMention(conversation.id, skill.name, true)}
+                                        >
+                                          <Sparkles size={15} />
+                                          <span>@skill:{skill.name}</span>
+                                          <span className="mention-role">{detail}</span>
+                                        </button>
+                                      )
+                                    })}
+                                  </>
+                                )}
                                 {groupHostCandidates.length > 0 && (
                                   <>
                                     <div className="mention-title">临时授权主机</div>
                                     {groupHostCandidates.map((host, hIdx) => {
-                                      const flatIdx = mentionCandidates.length + hIdx
+                                      const flatIdx = mentionCandidates.length + groupSkillCandidates.length + hIdx
                                       return (
                                         <button
                                           key={`host:${host.id}`}
@@ -3425,6 +3581,7 @@ export default function App() {
                 onConfirm: async () => {
                   const next = await window.desktopApi.workspace.removeBotSkill(activeBotId, skill.path)
                   setBotSkills(next)
+                  setBotSkillsById((prev) => ({ ...prev, [activeBotId]: next.skills }))
                 },
               })
             }}

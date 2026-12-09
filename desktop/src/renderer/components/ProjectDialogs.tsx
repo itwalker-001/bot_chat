@@ -399,7 +399,8 @@ export function CreateProjectDialog({
           />
 
           <label className="field-label choose-label" htmlFor="new-proj-path">
-            {selectedHost?.kind === 'remote' ? '远程项目目录（可选）' : '项目代码根目录（可选）'}
+            {selectedHost?.kind === 'remote' ? '远程项目目录' : '项目代码根目录'}
+            <span className="field-optional">可选</span>
           </label>
           <div className="storage-dir-row">
             <input

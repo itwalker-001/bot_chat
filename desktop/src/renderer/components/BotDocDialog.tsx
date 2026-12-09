@@ -116,7 +116,7 @@ export function BotDocDialog({
                 className="field-textarea doc-dialog-editor mono-input"
                 aria-label={`${fileName} 源码`}
                 value={value}
-                placeholder={`在此编写 ${fileName}（支持 Markdown）...`}
+                placeholder={`在此编写 ${fileName}，支持 Markdown...`}
                 onChange={(e) => onChangeDoc(activeKind, e.target.value)}
               />
             )}

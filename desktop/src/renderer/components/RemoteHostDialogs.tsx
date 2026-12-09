@@ -430,7 +430,7 @@ export function RemoteHostDialogs({
                 <div className="advanced-fields">
                   <div>
                     <label className="field-label" htmlFor="conn-alias">
-                      显示名称（可选）
+                      显示名称<span className="field-optional">可选</span>
                     </label>
                     <input
                       id="conn-alias"
@@ -443,7 +443,7 @@ export function RemoteHostDialogs({
                   <div className="connect-row-even">
                     <div>
                       <label className="field-label" htmlFor="conn-jump">
-                        跳板机 ProxyJump（可选）
+                        跳板机 ProxyJump<span className="field-optional">可选</span>
                       </label>
                       <input
                         id="conn-jump"
