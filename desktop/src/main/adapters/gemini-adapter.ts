@@ -539,7 +539,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
         },
         clientInfo: {
           name: 'bot-chat',
-          version: '0.4.0',
+          version: '0.6.16',
         },
       },
       15_000,

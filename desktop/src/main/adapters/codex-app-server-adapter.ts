@@ -195,7 +195,7 @@ export class CodexAppServerAdapter extends CodexAdapter {
     session.transport.onExit(() => this.closeState(session.sessionKey, state, session))
     try {
       await this.request(session, 'initialize', {
-        clientInfo: { name: 'bot_chat', title: 'BotChat', version: '0.4.0' },
+        clientInfo: { name: 'bot_chat', title: 'BotChat', version: '0.6.16' },
         capabilities: { experimentalApi: true },
       }, 15_000)
       session.transport.writeLine(JSON.stringify({ method: 'initialized' }))
