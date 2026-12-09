@@ -3,8 +3,8 @@ import * as Popover from '@radix-ui/react-popover'
 import {
   Check,
   ChevronDown,
-  FolderGit2,
   GitBranch,
+  GitFork,
   Loader2,
   Plus,
   RefreshCw,
@@ -495,7 +495,7 @@ function GitWorktreePopover({
           }
           disabled={!hostReady}
         >
-          <FolderGit2 size={11} />
+          <GitFork size={11} />
           <span>{isInManagedWorktree ? (compact ? 'WT' : 'Worktree · 隔离') : (compact ? 'WT' : 'Worktree')}</span>
           <ChevronDown size={10} className="branch-chevron" />
         </button>

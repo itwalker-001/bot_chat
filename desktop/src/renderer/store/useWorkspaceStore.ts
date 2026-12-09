@@ -27,6 +27,21 @@ import { buildApprovalCardFromEvent } from '@shared/interactions'
 import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
 import { StreamDeltaBatcher } from './stream-batcher'
 import {
+  appendMessagesToBuckets,
+  applyStreamBatchToBuckets,
+  buildMessageBucketState,
+  hasMessageInBuckets,
+  mergeRestoredMessagesToBucket,
+  prependOlderMessagesToBucket,
+  removeArtifactFromBuckets,
+  removeBotFromBuckets,
+  removeGroupBucket,
+  removeTabBucket,
+  updateMessageInBuckets,
+  type ConvMessageSummary,
+  type MessageBucketState,
+} from './message-buckets'
+import {
   loadSelectedConversations,
   resolveBotIdFromConversation,
   resolveProjectSelection,
@@ -55,7 +70,9 @@ interface WorkspaceState {
   activeProjectId: string
   people: Record<string, Person>
   conversations: Conversation[]
-  messages: Message[]
+  messagesByBucket: Record<string, Message[]>
+  messageBucketById: Record<string, string>
+  lastMessageSummaryByConv: Record<string, ConvMessageSummary>
   hasMoreMessages: Record<string, boolean>
   loadingOlderMessages: Record<string, boolean>
   soul: Record<string, string>
@@ -144,26 +161,12 @@ const earlyAgentEvents = new Map<string, ScopedAgentEvent[]>()
 let handleAgentEvent: (event: ScopedAgentEvent) => void = () => {}
 let streamBatcher: StreamDeltaBatcher | null = null
 
-function findMessageIndexReverse(messages: Message[], messageId: string): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].id === messageId) return i
+function pickBucketState(s: MessageBucketState): MessageBucketState {
+  return {
+    messagesByBucket: s.messagesByBucket,
+    messageBucketById: s.messageBucketById,
+    lastMessageSummaryByConv: s.lastMessageSummaryByConv,
   }
-  return -1
-}
-
-function updateMessageById(
-  messages: Message[],
-  messageId: string,
-  updater: (msg: Message) => Message,
-): Message[] {
-  const idx = findMessageIndexReverse(messages, messageId)
-  if (idx < 0) return messages
-  const prev = messages[idx]
-  const next = updater(prev)
-  if (next === prev) return messages
-  const copy = messages.slice()
-  copy[idx] = next
-  return copy
 }
 
 function adapterScope(state: WorkspaceState) {
@@ -187,7 +190,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeProjectId: DEFAULT_PROJECT_ID,
   people: {},
   conversations: [],
-  messages: [],
+  messagesByBucket: {},
+  messageBucketById: {},
+  lastMessageSummaryByConv: {},
   hasMoreMessages: {},
   loadingOlderMessages: {},
   soul: {},
@@ -318,13 +323,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       : rememberedByProject
     saveSelectedConversations(hostId, nextByProject)
     earlyAgentEvents.clear()
+    const bucketed = buildMessageBucketState(snapshot.messages, snapshot.conversations)
     set({
       ...clearAdapterDiscovery(get()),
       projects: snapshot.projects,
       activeProjectId: activeProjId,
       people: snapshot.people,
       conversations: snapshot.conversations,
-      messages: snapshot.messages,
+      ...bucketed,
       hasMoreMessages: snapshot.hasMoreMessages ?? {},
       loadingOlderMessages: {},
       soul: snapshot.soul,
@@ -366,17 +372,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       onFlush: ({ textDeltas, toolUpdates }) => {
         if (!textDeltas.length && !toolUpdates.length) return
         set((s) => {
-          let nextMessages = s.messages
-          let messagesCloned = false
           let nextStreams = s.activeStreams
           let streamsCloned = false
-
-          const ensureMessagesClone = () => {
-            if (!messagesCloned) {
-              nextMessages = s.messages.slice()
-              messagesCloned = true
-            }
-          }
 
           for (const item of textDeltas) {
             const existingStream = nextStreams[item.sessionKey]
@@ -398,32 +395,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 botId: item.botId,
               }
             }
-            const idx = findMessageIndexReverse(nextMessages, item.messageId)
-            if (idx >= 0) {
-              ensureMessagesClone()
-              const prev = nextMessages[idx]
-              nextMessages[idx] = { ...prev, text: prev.text + item.delta, streaming: true }
-            }
           }
 
-          for (const item of toolUpdates) {
-            const idx = findMessageIndexReverse(nextMessages, item.messageId)
-            if (idx >= 0) {
-              const prev = nextMessages[idx]
-              if (prev.tools?.some((t) => t.id === item.toolId)) {
-                ensureMessagesClone()
-                nextMessages[idx] = {
-                  ...prev,
-                  tools: prev.tools.map((t) => (t.id === item.toolId ? { ...t, output: item.output } : t)),
-                }
-              }
-            }
-          }
+          const { next: nextBuckets, changed: messagesChanged } = applyStreamBatchToBuckets(
+            pickBucketState(s),
+            textDeltas,
+            toolUpdates,
+          )
 
-          if (!messagesCloned && !streamsCloned) return s
+          if (!messagesChanged && !streamsCloned) return s
           return {
             ...(streamsCloned ? { activeStreams: nextStreams } : {}),
-            ...(messagesCloned ? { messages: nextMessages } : {}),
+            ...(messagesChanged ? nextBuckets : {}),
           }
         })
       },
@@ -460,7 +443,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     handleAgentEvent = (scoped) => {
         if (scoped.hostId !== get().activeHostId) return
         const { messageId, sessionKey, conversationId, tabId, botId, event } = scoped
-        if (findMessageIndexReverse(get().messages, messageId) < 0) {
+        if (!hasMessageInBuckets(get(), messageId)) {
           earlyAgentEvents.set(messageId, [...(earlyAgentEvents.get(messageId) ?? []), scoped])
           return
         }
@@ -487,7 +470,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         streamBatcher?.flush()
         set((s) => {
           const nextStreams = { ...s.activeStreams }
-          let nextMessages = s.messages
+          let nextBuckets = pickBucketState(s)
           let nextTabs = s.directTabs
 
           switch (event.type) {
@@ -503,7 +486,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               break
             case 'tool_start':
               nextStreams[sessionKey] = { messageId, conversationId, tabId, botId }
-              nextMessages = updateMessageById(s.messages, messageId, (m) => {
+              nextBuckets = updateMessageInBuckets(nextBuckets, messageId, (m) => {
                 if (m.tools?.some((t) => t.id === event.toolId)) return m
                 return {
                   ...m,
@@ -516,7 +499,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               })
               break
             case 'tool_end':
-              nextMessages = updateMessageById(s.messages, messageId, (m) => ({
+              nextBuckets = updateMessageInBuckets(nextBuckets, messageId, (m) => ({
                 ...m,
                 tools: (m.tools ?? []).map((t) =>
                   t.id === event.toolId
@@ -526,13 +509,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               }))
               break
             case 'interaction_request':
-              nextMessages = updateMessageById(s.messages, messageId, (m) => ({
+              nextBuckets = updateMessageInBuckets(nextBuckets, messageId, (m) => ({
                 ...m,
                 approval: buildApprovalCardFromEvent(event),
               }))
               break
             case 'interaction_cancelled':
-              nextMessages = updateMessageById(s.messages, messageId, (m) =>
+              nextBuckets = updateMessageInBuckets(nextBuckets, messageId, (m) =>
                 m.approval && m.approval.id === event.requestId && m.approval.status === 'pending'
                   ? {
                       ...m,
@@ -542,35 +525,40 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               )
               break
             case 'error':
-              nextMessages = updateMessageById(s.messages, messageId, (m) => {
+              nextBuckets = updateMessageInBuckets(nextBuckets, messageId, (m) => {
                 if (m.text.includes(event.message)) return m
                 return { ...m, text: m.text ? `${m.text}\n\n⚠️ ${event.message}` : `⚠️ ${event.message}` }
               })
               break
             case 'turn_end':
               delete nextStreams[sessionKey]
-              nextMessages = updateMessageById(s.messages, messageId, (m) => {
-                const cleaned = (event.finalText ?? m.text).trim()
-                return {
-                  ...m,
-                  streaming: false,
-                  failed: event.failed ?? event.aborted ?? false,
-                  approval:
-                    m.approval && m.approval.status === 'pending'
-                      ? { ...m.approval, status: 'cancelled' }
-                      : m.approval,
-                  text:
-                    cleaned ||
-                    (event.aborted
-                      ? '已取消本次回复'
-                      : '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）'),
-                }
-              })
+              nextBuckets = updateMessageInBuckets(
+                nextBuckets,
+                messageId,
+                (m) => {
+                  const cleaned = (event.finalText ?? m.text).trim()
+                  return {
+                    ...m,
+                    streaming: false,
+                    failed: event.failed ?? event.aborted ?? false,
+                    approval:
+                      m.approval && m.approval.status === 'pending'
+                        ? { ...m.approval, status: 'cancelled' }
+                        : m.approval,
+                    text:
+                      cleaned ||
+                      (event.aborted
+                        ? '已取消本次回复'
+                        : '⚠️ 模型未返回文本输出（请检查该 Bot 的模型配置、API 凭据或网络代理设置）'),
+                  }
+                },
+                { refreshSummary: true },
+              )
               break
             default:
               break
           }
-          return { activeStreams: nextStreams, messages: nextMessages, directTabs: nextTabs }
+          return { activeStreams: nextStreams, ...nextBuckets, directTabs: nextTabs }
         })
         if (event.type === 'turn_end') {
           set((s) => ({ statusRefreshTick: s.statusRefreshTick + 1 }))
@@ -664,7 +652,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       project: target,
       people: s.people,
       conversations: s.conversations,
-      messages: s.messages,
+      messagesByBucket: s.messagesByBucket,
       directTabs: s.directTabs,
       paneState: s.paneState,
       activeStreams: s.activeStreams,
@@ -779,7 +767,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             project: nextProject,
             people: nextPeople,
             conversations: nextConvs,
-            messages: s.messages,
+            messagesByBucket: s.messagesByBucket,
             directTabs: nextDirectTabs,
             paneState: s.paneState,
             activeStreams: s.activeStreams,
@@ -962,7 +950,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             project: activeProj,
             people: nextPeople,
             conversations: nextConvs,
-            messages: s.messages,
+            messagesByBucket: s.messagesByBucket,
             directTabs: nextDirectTabs,
             paneState: nextPanes,
             activeStreams: s.activeStreams,
@@ -981,7 +969,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         people: nextPeople,
         conversations: nextConvs,
-        messages: s.messages.filter((m) => m.sender !== botId && !isDeletedBotConv(m.conversationId)),
+        ...removeBotFromBuckets(pickBucketState(s), botId, isDeletedBotConv),
         directTabs: nextDirectTabs,
         paneState: nextPanes,
         activeBotId: nextActiveBotId,
@@ -1036,7 +1024,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             project: activeProj,
             people: nextPeople,
             conversations: nextConvs,
-            messages: s.messages,
+            messagesByBucket: s.messagesByBucket,
             directTabs: s.directTabs,
             paneState: s.paneState,
             activeStreams: s.activeStreams,
@@ -1055,7 +1043,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         people: nextPeople,
         conversations: nextConvs,
-        messages: s.messages.filter((m) => m.conversationId !== groupId),
+        ...removeGroupBucket(pickBucketState(s), groupId),
         selectedConversationId: nextSelected,
         selectedConversationByProject: nextByProject,
         activeBotId: nextActiveBotId,
@@ -1065,13 +1053,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async deleteArtifact(artifactId) {
     await window.desktopApi.workspace.deleteArtifact(artifactId)
-    set((s) => ({
-      messages: s.messages.map((m) =>
-        m.artifacts?.some((a) => a.id === artifactId)
-          ? { ...m, artifacts: m.artifacts.filter((a) => a.id !== artifactId) }
-          : m,
-      ),
-    }))
+    set((s) => removeArtifactFromBuckets(pickBucketState(s), artifactId))
   },
 
   async upsertTab(tab) {
@@ -1112,7 +1094,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     ])
     set((s) => ({
       directTabs: s.directTabs.filter((t) => t.id !== tabId),
-      messages: s.messages.filter((m) => m.tabId !== tabId),
+      ...removeTabBucket(pickBucketState(s), tabId),
       paneState: { ...s.paneState, [paneKey]: nextPane },
     }))
   },
@@ -1132,12 +1114,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await window.desktopApi.workspace.updatePaneState(paneKey, nextPane)
     set((s) => {
       const hasTab = s.directTabs.some((t) => t.id === res.tab.id)
-      const existingIds = new Set(s.messages.map((m) => m.id))
-      const newMsgs = res.messages.filter((m) => !existingIds.has(m.id))
       const bucket = messageBucketKey('', res.tab.id)
       return {
         directTabs: hasTab ? s.directTabs.map((t) => (t.id === res.tab.id ? res.tab : t)) : [...s.directTabs, res.tab],
-        messages: newMsgs.length > 0 ? [...s.messages, ...newMsgs] : s.messages,
+        ...mergeRestoredMessagesToBucket(pickBucketState(s), bucket, res.messages),
         hasMoreMessages: { ...s.hasMoreMessages, [bucket]: Boolean(res.hasMore) },
         paneState: { ...s.paneState, [paneKey]: nextPane },
       }
@@ -1157,11 +1137,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const res = await window.desktopApi.workspace.loadOlderMessages(input)
       let addedCount = 0
       set((s) => {
-        const existingIds = new Set(s.messages.map((m) => m.id))
-        const older = res.messages.filter((m) => !existingIds.has(m.id))
-        addedCount = older.length
+        const { next, addedCount: added } = prependOlderMessagesToBucket(pickBucketState(s), bucket, res.messages)
+        addedCount = added
         return {
-          messages: older.length > 0 ? [...older, ...s.messages] : s.messages,
+          ...next,
           hasMoreMessages: { ...s.hasMoreMessages, [bucket]: res.hasMore },
           loadingOlderMessages: { ...s.loadingOlderMessages, [bucket]: false },
         }
@@ -1179,7 +1158,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await window.desktopApi.workspace.deleteSession(botId, tabId)
     set((s) => ({
       directTabs: s.directTabs.filter((t) => t.id !== tabId),
-      messages: s.messages.filter((m) => m.tabId !== tabId),
+      ...removeTabBucket(pickBucketState(s), tabId),
     }))
   },
 
@@ -1254,7 +1233,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
       const streamingAssistants = res.assistantMessages.map((m) => ({ ...m, streaming: true }))
       return {
-        messages: [...s.messages, res.userMessage, ...streamingAssistants],
+        ...appendMessagesToBuckets(pickBucketState(s), [res.userMessage, ...streamingAssistants], s.conversations),
         activeStreams: nextStreams,
       }
     })
@@ -1271,7 +1250,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const { assistantMessage, sessionKey } = await window.desktopApi.workspace.retryGroupBot({ userMessageId, botId })
     if (get().activeHostId !== hostId) return
     set((s) => ({
-      messages: [...s.messages, { ...assistantMessage, streaming: true }],
+      ...appendMessagesToBuckets(pickBucketState(s), [{ ...assistantMessage, streaming: true }], s.conversations),
       activeStreams: { ...s.activeStreams, [sessionKey]: {
         messageId: assistantMessage.id, conversationId: assistantMessage.conversationId, botId,
       } },
@@ -1301,9 +1280,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         : { messageId, resolution: decisionOrResolution }
     const updated = await window.desktopApi.workspace.resolveApproval(payload)
     if (!updated) return
-    set((s) => ({
-      messages: s.messages.map((m) => (m.id === messageId ? { ...m, approval: updated.approval } : m)),
-    }))
+    set((s) =>
+      updateMessageInBuckets(pickBucketState(s), messageId, (m) => ({ ...m, approval: updated.approval })),
+    )
   },
 
   async writeBotDoc(botId, kind, content) {

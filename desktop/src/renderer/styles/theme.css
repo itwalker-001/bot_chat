@@ -2937,9 +2937,9 @@ body.is-dragging-project * {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 18px;
+  min-height: 22px;
   font-size: 11px;
-  line-height: 1.2;
+  line-height: 1;
   color: var(--text-muted);
   user-select: none;
   font-variant-numeric: tabular-nums;
@@ -2948,7 +2948,7 @@ body.is-dragging-project * {
 .composer-status-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   flex: 0 1 auto;
 }
@@ -2957,17 +2957,18 @@ body.is-dragging-project * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 22px;
   min-width: 0;
   flex: 0 1 auto;
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
+  font-size: 11px;
   background: transparent;
   border: 0;
-  padding: 2px 5px;
-  margin-left: -5px;
+  padding: 0 6px;
+  margin-left: -6px;
   border-radius: 5px;
-  line-height: 1.2;
+  line-height: 1;
 }
 .composer-status-branch.is-clickable {
   cursor: pointer;
@@ -2983,6 +2984,7 @@ body.is-dragging-project * {
   cursor: default;
 }
 .composer-status-branch > svg {
+  display: block;
   flex: none;
   color: var(--text-muted);
 }
@@ -2994,6 +2996,9 @@ body.is-dragging-project * {
   transform: rotate(180deg);
 }
 .composer-status-branch > span {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3003,14 +3008,15 @@ body.is-dragging-project * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 22px;
   flex: none;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   background: transparent;
   border: 0;
-  padding: 2px 5px;
+  padding: 0 6px;
   border-radius: 5px;
-  line-height: 1.2;
+  line-height: 1;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -3033,7 +3039,13 @@ body.is-dragging-project * {
   cursor: default;
 }
 .composer-status-worktree > svg {
+  display: block;
   flex: none;
+}
+.composer-status-worktree > span {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
 }
 .composer-status-worktree .branch-chevron {
   opacity: 0.65;
@@ -3203,27 +3215,30 @@ body.is-dragging-project * {
 }
 
 .git-wt-popover {
-  width: 320px;
+  width: 312px;
+  padding: 10px;
+  gap: 8px;
 }
 .git-wt-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 4px 2px 6px;
+  padding: 0 2px 2px;
 }
 .git-wt-head-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-primary);
 }
 .git-wt-pill {
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
-  font-size: 9.5px;
-  font-weight: 560;
+  font-size: 10px;
+  font-weight: 500;
   background: var(--bg-hover);
   color: var(--text-muted);
 }
@@ -3232,18 +3247,17 @@ body.is-dragging-project * {
   color: var(--accent-text);
 }
 .git-wt-hint {
-  padding: 6px 8px;
-  border-radius: 7px;
-  background: var(--bg-sidebar);
+  padding: 0 2px;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.45;
 }
 .git-wt-row {
   display: flex;
   align-items: center;
   gap: 2px;
-  border-radius: 7px;
+  border-radius: 8px;
+  transition: background 120ms ease;
 }
 .git-wt-row:hover {
   background: var(--bg-hover);
@@ -3257,14 +3271,19 @@ body.is-dragging-project * {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   text-align: left;
   cursor: pointer;
+}
+.git-wt-row-main:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .git-wt-row.is-current .git-wt-row-main {
   color: var(--accent-text);
@@ -3282,10 +3301,11 @@ body.is-dragging-project * {
   height: 24px;
   margin-right: 4px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 .git-wt-remove-btn:hover:not(:disabled) {
   background: var(--danger-soft, rgba(239, 68, 68, 0.12));
@@ -3294,28 +3314,38 @@ body.is-dragging-project * {
 .git-wt-create-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
+  gap: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--border-subtle, var(--border));
 }
 .git-wt-create-input {
+  box-sizing: border-box;
   width: 100%;
-  height: 30px;
-  padding: 0 8px;
-  border-radius: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--bg-input, var(--bg-sidebar));
+  background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
 }
-.git-wt-create-input:focus {
+.git-wt-create-input:hover:not(:disabled):not(:focus) {
+  border-color: var(--border-strong, var(--text-muted));
+}
+.git-wt-create-input:focus,
+.git-wt-create-input:focus-visible {
+  outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
 }
 .git-wt-create-input::placeholder {
-  font-family: inherit;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 11.5px;
   color: var(--text-muted);
+  opacity: 0.85;
 }
 .git-wt-create-actions {
   display: flex;
@@ -3329,15 +3359,21 @@ body.is-dragging-project * {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  font-size: 11px;
-  font-weight: 560;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 550;
   cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, filter 140ms ease, opacity 140ms ease;
+}
+.git-wt-btn-primary:focus-visible,
+.git-wt-btn-secondary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .git-wt-btn-primary {
-  border: 0;
+  border: 1px solid transparent;
   background: var(--accent);
   color: #fff;
 }
@@ -3351,11 +3387,17 @@ body.is-dragging-project * {
 }
 .git-wt-btn-secondary:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: var(--border-strong, var(--border));
 }
-.git-wt-btn-primary:disabled,
+.git-wt-btn-primary:disabled {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
 .git-wt-btn-secondary:disabled {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.55;
+  color: var(--text-muted);
+  cursor: not-allowed;
 }
 
 .composer-status-quota {

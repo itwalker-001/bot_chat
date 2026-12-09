@@ -19,6 +19,7 @@ export interface ProjectSelectionContext {
   people: Record<string, Person>
   conversations: Conversation[]
   messages?: Message[]
+  messagesByBucket?: Record<string, Message[]>
   directTabs?: DirectTab[]
   paneState?: Record<string, BotPaneState>
   activeStreams?: ActiveStreamMap
@@ -88,6 +89,7 @@ export function resolveProjectSelection(ctx: ProjectSelectionContext): ProjectSe
     people,
     conversations,
     messages = [],
+    messagesByBucket,
     directTabs = [],
     paneState = {},
     activeStreams = {},
@@ -115,16 +117,17 @@ export function resolveProjectSelection(ctx: ProjectSelectionContext): ProjectSe
     }
   }
 
+  const allMessages = messagesByBucket ? Object.values(messagesByBucket).flat() : messages
   const projectBotIds = getProjectBotIds(project, people, conversations)
   const runningBotId = projectBotIds.find((id) => {
     const conversationId = directConvId(projectId, id)
     return Object.values(activeStreams).some((stream) => stream.conversationId === conversationId) ||
-      messages.some((message) => message.conversationId === conversationId && message.streaming)
+      allMessages.some((message) => message.conversationId === conversationId && message.streaming)
   })
   const runningTabId = runningBotId && (
     Object.values(activeStreams).find((stream) =>
       stream.conversationId === directConvId(projectId, runningBotId) && stream.tabId)?.tabId ??
-    messages.find((message) =>
+    allMessages.find((message) =>
       message.conversationId === directConvId(projectId, runningBotId) && message.streaming && message.tabId)?.tabId
   )
   const paneKey = runningBotId ? directPaneKey(projectId, runningBotId) : undefined

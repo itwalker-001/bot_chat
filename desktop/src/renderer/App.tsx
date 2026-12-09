@@ -78,6 +78,7 @@ import { resolveBotWorkingDir } from '@shared/bot-cwd'
 import { matchGroupRouteCards } from '@shared/group-route-match'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { collectChatInputHistory, stepInputHistory, type InputHistoryCursor } from './store/input-history'
+import { EMPTY_MESSAGES } from './store/message-buckets'
 import {
   accessories,
   ActivitySpinner,
@@ -109,46 +110,16 @@ import { TerminalView } from './components/TerminalView'
 import { PiRelaySettings } from './components/PiRelaySettings'
 import { BotProfileTextField } from './components/BotProfileTextField'
 import { ComposerStatusBar } from './components/ComposerStatusBar'
+import { AppSettingsDialog } from './components/AppSettingsDialog'
+import { BotSkillsDialog, ConfirmDialog, type ConfirmDialogState } from './components/BotSkillsDialog'
+import { ConversationSidebar } from './components/ConversationSidebar'
+import { DetailsSidebar } from './components/DetailsSidebar'
+import { RemoteHostDialogs } from './components/RemoteHostDialogs'
+import { WorkspaceEntityDialogs } from './components/WorkspaceEntityDialogs'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
 const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
   `${dataDir.replace(/[\\/]+$/, '')}/hosts/${hostId}/bot-chat.sqlite`
-
-function ConversationItem({
-  c,
-  active,
-  streaming,
-  last,
-  lastTime,
-  onClick,
-}: {
-  c: Conversation
-  active: boolean
-  streaming?: boolean
-  last?: Message
-  lastTime?: string
-  onClick: () => void
-}) {
-  return (
-    <button className={`conversation-item ${active ? 'selected' : ''} ${streaming ? 'is-streaming' : ''}`} onClick={onClick}>
-      <span className="item-avatar">
-        {c.kind === 'group' ? <GroupAvatar group={c} /> : <Avatar id={c.members[1]} />}
-      </span>
-      <span className="item-content">
-        <span className="item-top">
-          <strong className="item-name-row">
-            <span className="item-name-text">{c.name}</span>
-          </strong>
-          <small>{lastTime ?? last?.time ?? ''}</small>
-        </span>
-        <span className="item-bottom">
-          <span>{last ? (last.sender === 'me' ? '我: ' : '') + last.text : c.subtitle}</span>
-          {streaming ? <ActivityWave size={12} className="item-stream-wave" /> : Boolean(c.unread) && <b>{c.unread}</b>}
-        </span>
-      </span>
-    </button>
-  )
-}
 
 export default function App() {
   const store = useWorkspaceStore()
@@ -164,7 +135,8 @@ export default function App() {
     activeProjectId,
     people,
     conversations,
-    messages,
+    messagesByBucket,
+    lastMessageSummaryByConv,
     hasMoreMessages,
     loadingOlderMessages,
     soul,
@@ -249,43 +221,11 @@ export default function App() {
   const [profileOpen, setProfileOpen] = useState(false)
   const [hostsOpen, setHostsOpen] = useState(false)
   const [relayOpen, setRelayOpen] = useState(false)
-  const [profileTab, setProfileTab] = useState<'identity' | 'storage' | 'proxy'>('identity')
-  const [proxyEnabled, setProxyEnabled] = useState(false)
-  const [proxyUrlDraft, setProxyUrlDraft] = useState('')
-  const [proxyNoProxyDraft, setProxyNoProxyDraft] = useState('localhost,127.0.0.1,::1')
-  const [proxyNotice, setProxyNotice] = useState('')
-  const [proxySaving, setProxySaving] = useState(false)
-  const [dataDirDraft, setDataDirDraft] = useState('')
-  const [migrateMode, setMigrateMode] = useState<'move' | 'switch'>('move')
-  const [storageSaving, setStorageSaving] = useState(false)
-  const [storageNotice, setStorageNotice] = useState('')
-  const [storageError, setStorageError] = useState('')
-  const hasPendingStorageChange = Boolean(dataDirDraft.trim()) && dataDirDraft.trim() !== dataDir
-
   const [connectOpen, setConnectOpen] = useState(false)
-  const [editingHostId, setEditingHostId] = useState<string | null>(null)
-  const [connHost, setConnHost] = useState('')
-  const [connPort, setConnPort] = useState('22')
-  const [connUser, setConnUser] = useState('root')
-  const [connAuth, setConnAuth] = useState<AuthMethod>('password')
-  const [connPassword, setConnPassword] = useState('')
-  const [showConnPassword, setShowConnPassword] = useState(false)
-  const [connKeyPath, setConnKeyPath] = useState('~/.ssh/id_ed25519')
-  const [pickingKeyFile, setPickingKeyFile] = useState(false)
-  const [connPassphrase, setConnPassphrase] = useState('')
-  const [showConnPassphrase, setShowConnPassphrase] = useState(false)
-  const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
-  const [connAlias, setConnAlias] = useState('')
-  const [connProxyJump, setConnProxyJump] = useState('')
-  const [connKeepAlive, setConnKeepAlive] = useState('30')
+  const [editingHost, setEditingHost] = useState<HostConfig | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
-  const [confirmDialog, setConfirmDialog] = useState<{
-    title: string
-    description: string
-    confirmLabel: string
-    onConfirm: () => Promise<void>
-  } | null>(null)
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null)
   const [docModalOpen, setDocModalOpen] = useState(false)
   const [filePreview, setFilePreview] = useState<FilePreviewInput | null>(null)
   const [docModalKind, setDocModalKind] = useState<'soul' | 'memory'>('soul')
@@ -587,26 +527,8 @@ export default function App() {
     for (const s of Object.values(activeStreams)) {
       record(s.conversationId, s.tabId)
     }
-    for (const m of messages) {
-      if (m.streaming) {
-        record(m.conversationId, m.tabId)
-      }
-    }
     return { streamingConvIds: convIds, streamingTabIds: tabIds, streamingProjectIds: projIds }
-  }, [activeStreams, messages, conversations, directTabs])
-
-  const lastMessageSummaryByConv = useMemo(() => {
-    const map = new Map<string, { preview?: Message; time?: string }>()
-    for (const m of messages) {
-      const prev = map.get(m.conversationId)
-      const hasText = m.text.trim().length > 0
-      map.set(m.conversationId, {
-        preview: hasText ? m : prev?.preview,
-        time: m.time || prev?.time,
-      })
-    }
-    return map
-  }, [messages])
+  }, [activeStreams, conversations, directTabs])
 
   const conversation = useMemo(() => {
     const found = projectConversations.find((c) => c.id === selectedConversationId)
@@ -628,10 +550,10 @@ export default function App() {
     }
     return projectConversations[0]
   }, [projectConversations, selectedConversationId, people, effectiveProjectId])
-  const visible = useMemo(
-    () => messages.filter((m) => m.conversationId === conversation?.id),
-    [messages, conversation?.id],
-  )
+  const visible = useMemo(() => {
+    if (!conversation) return EMPTY_MESSAGES
+    return messagesByBucket[messageBucketKey(conversation.id)] ?? EMPTY_MESSAGES
+  }, [messagesByBucket, conversation])
   const filtered = projectConversations.filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
   const directBotId = conversation?.kind === 'direct' ? conversation.members[1] : ''
   const activePaneKey = directBotId ? directPaneKey(effectiveProjectId, directBotId) : ''
@@ -720,10 +642,22 @@ export default function App() {
     [],
   )
 
+  const primaryTabMsgs =
+    conversation?.kind === 'direct' && primaryTab?.id
+      ? (messagesByBucket[messageBucketKey(conversation.id, primaryTab.id)] ?? EMPTY_MESSAGES)
+      : EMPTY_MESSAGES
+  const secondaryTabMsgs =
+    conversation?.kind === 'direct' && secondaryTab?.id
+      ? (messagesByBucket[messageBucketKey(conversation.id, secondaryTab.id)] ?? EMPTY_MESSAGES)
+      : EMPTY_MESSAGES
+
   // Instant jump to bottom when opening a conversation, switching tabs, or sending/receiving a new message
-  const lastVisibleMessageId = visible.at(-1)?.id ?? ''
+  const lastVisibleMessageId =
+    conversation?.kind === 'direct'
+      ? `${primaryTabMsgs.at(-1)?.id ?? ''}|${secondaryTabMsgs.at(-1)?.id ?? ''}`
+      : (visible.at(-1)?.id ?? '')
   useEffect(() => {
-    const raf = requestAnimationFrame(() => {
+    const scrollToBottom = () => {
       if (conversation?.kind === 'direct') {
         for (const tid of [primaryTab?.id, secondaryTab?.id]) {
           if (!tid) continue
@@ -735,15 +669,28 @@ export default function App() {
       } else {
         bottomRef.current?.scrollIntoView({ behavior: 'auto' })
       }
+    }
+    scrollToBottom()
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => {
+      scrollToBottom()
+      raf2 = requestAnimationFrame(scrollToBottom)
     })
-    return () => cancelAnimationFrame(raf)
-  }, [conversation?.id, primaryTab?.id, secondaryTab?.id, lastVisibleMessageId])
+    return () => {
+      cancelAnimationFrame(raf1)
+      if (raf2) cancelAnimationFrame(raf2)
+    }
+  }, [conversation?.id, conversation?.kind, primaryTab?.id, secondaryTab?.id, lastVisibleMessageId])
 
   // Follow streaming output smoothly when user is already near the bottom
-  const lastVisibleMsg = visible.at(-1)
-  const streamingTick = lastVisibleMsg ? `${lastVisibleMsg.id}:${lastVisibleMsg.text.length}:${lastVisibleMsg.tools?.length ?? 0}` : ''
+  const formatStreamTick = (msg: Message | undefined) =>
+    msg ? `${msg.id}:${msg.text.length}:${msg.tools?.length ?? 0}` : ''
+  const streamingTick =
+    conversation?.kind === 'direct'
+      ? `${formatStreamTick(primaryTabMsgs.at(-1))}|${formatStreamTick(secondaryTabMsgs.at(-1))}`
+      : formatStreamTick(visible.at(-1))
   useEffect(() => {
-    if (!streamingTick) return
+    if (!streamingTick || streamingTick === '|') return
     const followIfNearBottom = (el: HTMLDivElement | null | undefined) => {
       if (!el) return
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
@@ -899,103 +846,13 @@ export default function App() {
   }
 
   function openConnectModal() {
-    setEditingHostId(null)
-    setConnHost('')
-    setConnPort('22')
-    setConnUser('root')
-    setConnAuth('password')
-    setConnPassword('')
-    setShowConnPassword(false)
-    setConnKeyPath('~/.ssh/id_ed25519')
-    setConnPassphrase('')
-    setShowConnPassphrase(false)
-    setConnAlias('')
-    setConnProxyJump('')
-    setConnKeepAlive('30')
-    setConnAdvancedOpen(false)
+    setEditingHost(null)
     setConnectOpen(true)
   }
 
   function openEditHostModal(host: HostConfig) {
-    setEditingHostId(host.id)
-    setConnHost(host.host ?? '')
-    setConnPort(host.port ?? '22')
-    setConnUser(host.username ?? 'root')
-    setConnAuth(host.authMethod ?? 'key')
-    setConnPassword('')
-    setShowConnPassword(false)
-    setConnKeyPath(host.keyPath ?? '~/.ssh/id_ed25519')
-    setConnPassphrase('')
-    setShowConnPassphrase(false)
-    setConnAlias(host.name !== host.host ? host.name : '')
-    setConnProxyJump(host.proxyJump ?? '')
-    setConnKeepAlive(host.keepAliveSec ?? '30')
-    setConnAdvancedOpen(Boolean(host.proxyJump || host.name !== host.host))
+    setEditingHost(host)
     setConnectOpen(true)
-  }
-
-  const connPreview = `${connUser.trim() || 'user'}@${connHost.trim() || 'host'}:${connPort.trim() || '22'}`
-  const canSubmitConnection = Boolean(
-    connHost.trim() &&
-      connUser.trim() &&
-      (connAuth === 'password' ? Boolean(editingHostId) || Boolean(connPassword.trim()) : connKeyPath.trim()),
-  )
-
-  async function submitConnection() {
-    if (!canSubmitConnection) return
-    await store.upsertHost({
-      id: editingHostId ?? undefined,
-      name: connAlias.trim() || connHost.trim(),
-      host: connHost.trim(),
-      port: connPort.trim() || '22',
-      username: connUser.trim(),
-      authMethod: connAuth,
-      password: connAuth === 'password' ? connPassword.trim() || undefined : undefined,
-      keyPath: connAuth === 'key' ? connKeyPath.trim() : undefined,
-      passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
-      proxyJump: connProxyJump.trim() || undefined,
-      keepAliveSec: connKeepAlive.trim() || undefined,
-    })
-    setConnectOpen(false)
-    setEditingHostId(null)
-  }
-
-  async function handlePickDataDir() {
-    const picked = await store.pickDataDir()
-    if (picked) {
-      setDataDirDraft(picked)
-      setStorageNotice('')
-      setStorageError('')
-    }
-  }
-
-  async function handleApplyDataDir(opts?: { closeOnSuccess?: boolean }): Promise<boolean> {
-    const next = dataDirDraft.trim() || defaultDataDir
-    if (storageSaving) return false
-    setStorageSaving(true)
-    setStorageError('')
-    setStorageNotice('')
-    try {
-      const res = await store.changeDataDir(next, migrateMode)
-      if (res.ok) {
-        setDataDirDraft(res.dataDir)
-        setStorageNotice(
-          migrateMode === 'move'
-            ? `已完成 SQLite WAL 检查点并迁移数据至 ${res.dataDir}`
-            : `已切换数据目录至 ${res.dataDir}`,
-        )
-        if (opts?.closeOnSuccess) {
-          setProfileOpen(false)
-        }
-        return true
-      } else {
-        setStorageError(res.error ?? '切换数据目录失败')
-        setProfileTab('storage')
-        return false
-      }
-    } finally {
-      setStorageSaving(false)
-    }
   }
 
   async function openNewTab(
@@ -1645,9 +1502,7 @@ export default function App() {
     if (!bot) return null
     const convId = directConvId(effectiveProjectId, botId)
     const defaultTid = defaultTabId(botId, effectiveProjectId)
-    const tabMessages = messages.filter(
-      (m) => m.conversationId === convId && (m.tabId ?? defaultTid) === tab.id,
-    )
+    const tabMessages = messagesByBucket[messageBucketKey(convId, tab.id)] ?? EMPTY_MESSAGES
     const tabQueuedTexts = sendQueue
       .filter(
         (item) =>
@@ -2292,175 +2147,30 @@ export default function App() {
             className="rail-button"
             title={appVersion ? `应用设置 · v${appVersion}` : '应用设置'}
             aria-label="应用设置"
-            onClick={() => {
-              setProfileTab('identity')
-              setDataDirDraft(dataDir)
-              setProxyEnabled(proxy.enabled)
-              setProxyUrlDraft(proxy.url)
-              setProxyNoProxyDraft(proxy.noProxy || 'localhost,127.0.0.1,::1')
-              setProxyNotice('')
-              setStorageNotice('')
-              setStorageError('')
-              setProfileOpen(true)
-            }}
+            onClick={() => setProfileOpen(true)}
           >
             <Settings2 size={19} />
           </button>
         </aside>
 
-        <aside className="sidebar">
-          <div className="sidebar-top">
-            <div className="section-title">
-              <div className="project-header-meta">
-                <span className="app-name">{activeProject?.name ?? 'Bot Chat'}</span>
-                <span
-                  className="app-caption project-path-caption"
-                  title={(() => {
-                    if (activeProject?.kind === 'general') return 'Bot 库'
-                    const pHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local'))
-                    if (pHost?.kind === 'remote') {
-                      return `${pHost.name} (${pHost.address}) · ${activeProject?.rootPath || '~'}`
-                    }
-                    return activeProject?.rootPath || '未绑定项目目录'
-                  })()}
-                >
-                  {(() => {
-                    if (activeProject?.kind === 'general') return 'Bot 库'
-                    const pHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local'))
-                    if (pHost?.kind === 'remote') {
-                      return (
-                        <span className="project-remote-caption">
-                          <span className={`host-live-dot ${pHost.status}`} />
-                          {pHost.name}:{activeProject?.rootPath || '~'}
-                        </span>
-                      )
-                    }
-                    return activeProject?.rootPath || '未绑定项目目录'
-                  })()}
-                </span>
-              </div>
-              <div className="sidebar-top-actions">
-                {activeProject?.kind === 'project' && (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="项目设置、从模板复制 Bot 与项目共享记忆"
-                    aria-label="项目设置"
-                    onClick={() => setProjectSettingsOpen(true)}
-                  >
-                    <Settings2 size={17} />
-                  </button>
-                )}
-                <DropdownMenu.Root>
-                  <DropdownMenu.Trigger asChild>
-                    <button className="icon-btn" title="新建聊天或 Bot" aria-label="新建聊天">
-                      <Plus size={19} />
-                    </button>
-                  </DropdownMenu.Trigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.Content className="popup" sideOffset={6} align="end">
-                      <DropdownMenu.Item
-                        className="popup-item"
-                        onSelect={() => {
-                          setNewMembers([])
-                          setCreateOpen(true)
-                        }}
-                      >
-                        <Users size={16} /> 新建群聊
-                      </DropdownMenu.Item>
-                      {activeProject?.kind === 'project' && (
-                        <DropdownMenu.Item className="popup-item" onSelect={() => setProjectSettingsOpen(true)}>
-                          <Copy size={16} /> 从模板复制 Bot
-                        </DropdownMenu.Item>
-                      )}
-                      <DropdownMenu.Separator className="popup-separator" />
-                      <DropdownMenu.Item
-                        className="popup-item"
-                        onSelect={() => {
-                          setBotOpen(true)
-                        }}
-                      >
-                        <Bot size={16} /> {activeProject?.kind === 'general' ? '创建 Bot' : '创建 Bot'}
-                      </DropdownMenu.Item>
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Root>
-              </div>
-            </div>
-            {activeProject?.kind === 'project' && (
-              <button
-                type="button"
-                className="project-memory-pill"
-                onClick={() => setProjectMemoryOpen(true)}
-              >
-                <FileText size={13} />
-                <span>项目共享记忆 · MEMORY.md</span>
-                <small>查看</small>
-              </button>
-            )}
-            <div className="search">
-              <Search size={17} />
-              <input
-                aria-label="搜索聊天"
-                placeholder={`在「${activeProject?.name ?? '项目'}」内搜索`}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              {query && (
-                <button title="清除搜索" onClick={() => setQuery('')}>
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="conversation-list">
-            {filtered.some((c) => c.kind === 'group') && (
-              <>
-                <div className="list-heading">
-                  项目群聊 <span>{filtered.filter((c) => c.kind === 'group').length}</span>
-                </div>
-                {filtered
-                  .filter((c) => c.kind === 'group')
-                  .map((c) => {
-                    const summary = lastMessageSummaryByConv.get(c.id)
-                    return (
-                      <ConversationItem
-                        key={c.id}
-                        c={c}
-                        active={conversation?.id === c.id}
-                        streaming={streamingConvIds.has(c.id)}
-                        onClick={() => handleSelectConversation(c.id)}
-                        last={summary?.preview}
-                        lastTime={summary?.time}
-                      />
-                    )
-                  })}
-              </>
-            )}
-            <div className={`list-heading ${filtered.some((c) => c.kind === 'group') ? 'space-top' : ''}`}>
-              {activeProject?.kind === 'general' ? 'Bot 库' : '项目 Bot 团队'}{' '}
-              <span>{filtered.filter((c) => c.kind === 'direct').length}</span>
-            </div>
-            {filtered
-              .filter((c) => c.kind === 'direct')
-              .map((c) => {
-                const summary = lastMessageSummaryByConv.get(c.id)
-                return (
-                  <ConversationItem
-                    key={c.id}
-                    c={c}
-                    active={conversation?.id === c.id}
-                    streaming={streamingConvIds.has(c.id)}
-                    onClick={() => handleSelectConversation(c.id)}
-                    last={summary?.preview}
-                    lastTime={summary?.time}
-                  />
-                )
-              })}
-            {!filtered.length && <p className="empty-search">当前空间没有匹配的聊天</p>}
-          </div>
-        </aside>
+        <ConversationSidebar
+          activeProject={activeProject}
+          hosts={hosts}
+          query={query}
+          onQueryChange={setQuery}
+          filteredConversations={filtered}
+          activeConversationId={conversation?.id}
+          streamingConvIds={streamingConvIds}
+          lastMessageSummaryByConv={lastMessageSummaryByConv}
+          onSelectConversation={handleSelectConversation}
+          onOpenProjectSettings={() => setProjectSettingsOpen(true)}
+          onOpenProjectMemory={() => setProjectMemoryOpen(true)}
+          onOpenCreateGroup={() => {
+            setNewMembers([])
+            setCreateOpen(true)
+          }}
+          onOpenCreateBot={() => setBotOpen(true)}
+        />
 
         <main className="chat">
           {conversation ? (
@@ -3386,403 +3096,50 @@ export default function App() {
           />
         )}
 
-        {/* Right Details: Group */}
-        {conversation?.kind === 'group' &&
-          showMembers &&
-          (() => {
-            const groupArtifacts = visible.flatMap((m) => m.artifacts ?? [])
-            return (
-              <aside className="details group-details">
-                <div className="details-header">
-                  <span>群详情</span>
-                  <button className="icon-btn" title="关闭详情" onClick={() => setShowMembers(false)}>
-                    <X size={17} />
-                  </button>
-                </div>
-                <div className="details-scroll">
-                  <div className="group-identity">
-                    <GroupAvatar group={conversation} />
-                    <div className="group-identity-meta">
-                      <strong>{conversation.name}</strong>
-                      <span>{conversation.subtitle}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="group-edit-pill"
-                      onClick={() => {
-                        setGroupDraft({
-                          name: conversation.name,
-                          logo: conversation.logo ?? '',
-                          members: [...conversation.members],
-                        })
-                        setLogoError('')
-                        setGroupSettingsOpen(true)
-                      }}
-                    >
-                      管理
-                    </button>
-                  </div>
-                  <div className="detail-group">
-                    <div className="detail-label">
-                      <span>协作成员 · {conversation.members.length}</span>
-                    </div>
-                    <div className="group-member-feed">
-                      {conversation.members.map((id) => {
-                        const p = people[id]
-                        const isMe = id === 'me'
-                        const isStreaming =
-                          !isMe &&
-                          Object.values(activeStreams).some(
-                            (s) => s.conversationId === conversation.id && s.botId === id,
-                          )
-                        const content = (
-                          <>
-                            <Avatar id={id} size="small" />
-                            <div className="group-member-info">
-                              <span className="group-member-name-row">
-                                <strong>{p?.name ?? (isMe ? '我' : '已移除')}</strong>
-                              </span>
-                              <small>
-                                {isMe
-                                  ? activeHost.kind === 'remote'
-                                    ? activeHost.address
-                                    : '本地主机'
-                                  : (p?.role ?? '')}
-                              </small>
-                            </div>
-                            {isStreaming && <ActivityWave size={11} className="member-stream-wave" />}
-                            {isMe && <span className="member-tag-host">主机</span>}
-                          </>
-                        )
-                        return isMe ? (
-                          <div className="group-member-card is-self" key={id}>
-                            {content}
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className={`group-member-card ${isStreaming ? 'is-streaming' : ''}`}
-                            key={id}
-                            title={`进入 ${p?.name ?? 'Bot'} 私聊`}
-                            onClick={() => void startDirect(id)}
-                          >
-                            {content}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                  <div className="detail-group">
-                    <div className="detail-label">
-                      <span>群产物 · {groupArtifacts.length}</span>
-                    </div>
-                    {groupArtifacts.length > 0 ? (
-                      <div className="group-artifact-feed">
-                        {groupArtifacts.map((art) => {
-                          const isPinned = (pinnedArtifacts[conversation.id] ?? []).some((a) => a.id === art.id)
-                          return (
-                            <div className={`group-artifact-row ${isPinned ? 'pinned' : ''}`} key={art.id}>
-                              <button
-                                type="button"
-                                className="group-artifact-select"
-                                title={isPinned ? '点击取消引用' : '点击附加到输入框以引用交接'}
-                                onClick={() =>
-                                  isPinned
-                                    ? unpinArtifact(conversation.id, art.id)
-                                    : pinArtifactForHandoff(conversation.id, art)
-                                }
-                              >
-                                <span className={`artifact-icon kind-${art.kind}`}>
-                                  {art.kind === 'commit' || art.kind === 'worktree' ? (
-                                    <GitCommitHorizontal size={13} />
-                                  ) : (
-                                    <FileText size={13} />
-                                  )}
-                                </span>
-                                <span className="group-artifact-meta">
-                                  <strong>{art.title}</strong>
-                                  <small>{art.ref}</small>
-                                </span>
-                                {isPinned && <span className="group-artifact-pinned-tag">已引用</span>}
-                              </button>
-                              <div className="group-artifact-actions">
-                                <button
-                                  type="button"
-                                  className={`group-artifact-action-btn ${isPinned ? 'is-active' : ''}`}
-                                  title={isPinned ? '取消引用' : '引用到输入框'}
-                                  aria-label={isPinned ? '取消引用' : '引用到输入框'}
-                                  onClick={() =>
-                                    isPinned
-                                      ? unpinArtifact(conversation.id, art.id)
-                                      : pinArtifactForHandoff(conversation.id, art)
-                                  }
-                                >
-                                  <Paperclip size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="group-artifact-action-btn is-danger"
-                                  title={`移除群产物「${art.title}」`}
-                                  aria-label={`移除群产物 ${art.title}`}
-                                  onClick={() => {
-                                    setConfirmDialog({
-                                      title: `移除群产物「${art.title}」？`,
-                                      description: '移除后该产物将从当前群产物列表中清除，不影响底层代码或文件。',
-                                      confirmLabel: '确认移除',
-                                      onConfirm: async () => {
-                                        unpinArtifact(conversation.id, art.id)
-                                        await store.deleteArtifact(art.id)
-                                      },
-                                    })
-                                  }}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    ) : (
-                      <p className="detail-empty-hint">Bot 产出的文档或 Git commit 将汇总于此，便于一键引用交接。</p>
-                    )}
-                  </div>
-                </div>
-              </aside>
-            )
-          })()}
+        <DetailsSidebar
+          conversation={conversation}
+          showMembers={showMembers}
+          onClose={() => setShowMembers(false)}
+          visibleMessages={visible}
+          people={people}
+          activeHost={activeHost}
+          activeProject={activeProject}
+          projectExecHost={projectExecHost}
+          activeBotId={activeBotId}
+          activeStreams={activeStreams}
+          pinnedArtifacts={pinnedArtifacts}
+          soul={soul}
+          memory={memory}
+          botSkillsCount={botSkills.skills.length}
+          botDetailTab={botDetailTab}
+          onBotDetailTabChange={setBotDetailTab}
+          logoError={logoError}
+          onReadLogo={readLogo}
+          onPickLocalDir={() => store.pickDataDir()}
+          onOpenGroupSettings={(draft) => {
+            setGroupDraft(draft)
+            setLogoError('')
+            setGroupSettingsOpen(true)
+          }}
+          onStartDirect={startDirect}
+          onPinArtifact={pinArtifactForHandoff}
+          onUnpinArtifact={unpinArtifact}
+          onDeleteArtifact={(id) => store.deleteArtifact(id)}
+          onUpdateBot={(botId, patch) => store.updateBot(botId, patch)}
+          onDeleteBot={handleDeleteBot}
+          onOpenDocModal={(kind) => {
+            setDocModalKind(kind)
+            setDocModalOpen(true)
+          }}
+          onOpenSkillsModal={(botId) => {
+            setSkillsModalOpen(true)
+            void refreshBotSkills(botId)
+          }}
+          onOpenToolPolicyModal={() => setToolPolicyModalOpen(true)}
+          onRequestConfirm={setConfirmDialog}
+        />
 
-        {/* Right Details: Bot */}
-        {conversation?.kind === 'direct' && showMembers && people[activeBotId] && (
-          <aside className="details bot-details">
-            <div className="details-header">
-              <span>Bot 详情</span>
-              <button className="icon-btn" title="关闭详情" onClick={() => setShowMembers(false)}>
-                <X size={17} />
-              </button>
-            </div>
-            <div className="bot-identity">
-              <Avatar id={activeBotId} />
-              <div>
-                <strong>{people[activeBotId].name}</strong>
-                <span>{people[activeBotId].role}</span>
-              </div>
-              <button
-                type="button"
-                className="icon-btn bot-delete-btn"
-                title="删除 Bot"
-                aria-label="删除 Bot"
-                onClick={handleDeleteBot}
-              >
-                <Trash2 size={16} />
-              </button>
-            </div>
-            <div className="bot-detail-tabs" role="tablist" aria-label="Bot 详情视图">
-              <button
-                role="tab"
-                aria-selected={botDetailTab === 'info'}
-                className={botDetailTab === 'info' ? 'tab-active' : ''}
-                onClick={() => setBotDetailTab('info')}
-              >
-                资料
-              </button>
-              <button
-                role="tab"
-                aria-selected={botDetailTab === 'appearance'}
-                className={botDetailTab === 'appearance' ? 'tab-active' : ''}
-                onClick={() => setBotDetailTab('appearance')}
-              >
-                外观
-              </button>
-            </div>
-            <div className="settings-content">
-              {botDetailTab === 'appearance' && (
-                <section className="settings-appearance">
-                  <div className="field-label">头像</div>
-                  <div className="logo-picker">
-                    <Avatar id={activeBotId} />
-                    <label className="button-secondary upload-button">
-                      <Upload size={15} /> 上传图片
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => {
-                          readLogo(e.target.files?.[0], (logo) => void store.updateBot(activeBotId, { logo }))
-                          e.target.value = ''
-                        }}
-                      />
-                    </label>
-                    {people[activeBotId].logo && (
-                      <button
-                        className="text-button"
-                        onClick={() =>
-                          void store.updateBot(activeBotId, {
-                            logo: '',
-                            avatarSeed: people[activeBotId].avatarSeed ?? activeBotId,
-                          })
-                        }
-                      >
-                        移除图片
-                      </button>
-                    )}
-                  </div>
-                  <AvatarChoices
-                    selected={people[activeBotId].logo ? undefined : people[activeBotId].avatarSeed ?? activeBotId}
-                    onSelect={(seed) => void store.updateBot(activeBotId, { avatarSeed: seed, logo: '' })}
-                  />
-                  {logoError && <p className="logo-error">{logoError}</p>}
-                  <div className="field-label">配饰</div>
-                  <div className="accessory-list">
-                    {accessories.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={item.label}
-                        aria-label={item.label}
-                        aria-pressed={(people[activeBotId].accessory ?? 'none') === item.id}
-                        className={
-                          'accessory-option ' +
-                          (item.id === (people[activeBotId].accessory ?? 'none') ? 'chosen-accessory' : '')
-                        }
-                        onClick={() => void store.updateBot(activeBotId, { accessory: item.id })}
-                      >
-                        {item.icon ? <item.icon size={19} strokeWidth={2.2} /> : <X size={16} />}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
-              {botDetailTab === 'info' && (
-                <section className="settings-info">
-                  <div className="bot-fields">
-                    <BotProfileTextField key={`${activeBotId}-name`} id="bot-edit-name" label="名称" value={people[activeBotId].name} onCommit={(name) => store.updateBot(activeBotId, { name })} />
-                    <BotProfileTextField key={`${activeBotId}-role`} id="bot-edit-role" label="职责" value={people[activeBotId].role} onCommit={(role) => store.updateBot(activeBotId, { role })} />
-                  </div>
-                  <BotWorkingDirField
-                    key={`${activeBotId}-cwd`}
-                    id="bot-edit-cwd"
-                    value={people[activeBotId].cwd ?? ''}
-                    projectRootPath={activeProject?.rootPath}
-                    host={projectExecHost}
-                    onPickLocalDir={() => store.pickDataDir()}
-                    onCommit={(cwd) => store.updateBot(activeBotId, { cwd })}
-                  />
-                  <div className="feature-field-title">
-                    <span>角色与记忆</span>
-                  </div>
-                  <div className="runtime-list bot-doc-list">
-                    <button
-                      type="button"
-                      className="runtime-row"
-                      onClick={() => {
-                        setDocModalKind('soul')
-                        setDocModalOpen(true)
-                      }}
-                    >
-                      <span className="runtime-mark">
-                        <FileText size={16} />
-                      </span>
-                      <span className="runtime-row-text">
-                        <strong>SOUL.md</strong>
-                        <small>
-                          {(soul[activeBotId] ?? '').trim().split('\n')[0]?.replace(/^#+\s*/, '') || '角色设定 · 暂无内容'}
-                        </small>
-                      </span>
-                      <ChevronRight size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="runtime-row"
-                      onClick={() => {
-                        setDocModalKind('memory')
-                        setDocModalOpen(true)
-                      }}
-                    >
-                      <span className="runtime-mark model-mark">
-                        <Sparkles size={16} />
-                      </span>
-                      <span className="runtime-row-text">
-                        <strong>MEMORY.md</strong>
-                        <small>
-                          {(memory[activeBotId] ?? '').trim()
-                            ? `已记录 ${(memory[activeBotId] ?? '').trim().split('\n').filter((l) => l.trim()).length} 条 · ${(memory[activeBotId] ?? '').trim().split('\n')[0]?.replace(/^[-*#]+\s*/, '')}`
-                            : '长期记忆 · 暂无内容'}
-                        </small>
-                      </span>
-                      <ChevronRight size={16} />
-                    </button>
-                  </div>
-                  <div className="feature-field-title">
-                    <span>能力与权限</span>
-                  </div>
-                  <div className="setting-rows">
-                    <button
-                      type="button"
-                      className="setting-row-btn"
-                      onClick={() => {
-                        setSkillsModalOpen(true)
-                        void refreshBotSkills(activeBotId)
-                      }}
-                    >
-                      <Code2 size={17} />
-                      <span>Skills</span>
-                      <small>
-                        {botSkills.skills.length > 0 ? `已装 ${botSkills.skills.length} 个` : '未安装'}
-                      </small>
-                      <ChevronRight size={15} className="setting-row-chevron" />
-                    </button>
-                    <button
-                      type="button"
-                      className="setting-row-btn"
-                      onClick={() => setToolPolicyModalOpen(true)}
-                    >
-                      <ShieldCheck size={17} />
-                      <span>Tools 权限</span>
-                      <small>{formatToolPolicySummary(people[activeBotId].toolPolicy)}</small>
-                      <ChevronRight size={15} className="setting-row-chevron" />
-                    </button>
-                  </div>
-                </section>
-              )}
-            </div>
-          </aside>
-        )}
-
-        {/* Unified Confirm Dialog (replaces browser confirm()) */}
-        <Dialog.Root open={Boolean(confirmDialog)} onOpenChange={(open) => { if (!open) setConfirmDialog(null) }}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay confirm-overlay" />
-            <Dialog.Content className="dialog confirm-dialog">
-              <div className="dialog-head">
-                <div>
-                  <Dialog.Title>{confirmDialog?.title}</Dialog.Title>
-                  <Dialog.Description>{confirmDialog?.description}</Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn" aria-label="关闭">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              <div className="dialog-actions">
-                <Dialog.Close asChild>
-                  <button type="button" className="button-secondary">
-                    取消
-                  </button>
-                </Dialog.Close>
-                <button
-                  type="button"
-                  className="button-danger-solid"
-                  onClick={async () => {
-                    const action = confirmDialog?.onConfirm
-                    setConfirmDialog(null)
-                    if (action) await action()
-                  }}
-                >
-                  {confirmDialog?.confirmLabel ?? '确认'}
-                </button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
 
         {filePreview && <FilePreviewDialog key={`${filePreview.projectId}:${filePreview.href}`} input={filePreview}
           onOpenFile={openFileInPreview}
@@ -3809,97 +3166,27 @@ export default function App() {
           />
         )}
 
-        {/* Bot Installed Skills Modal */}
         {people[activeBotId] && (
-          <Dialog.Root open={skillsModalOpen} onOpenChange={setSkillsModalOpen}>
-            <Dialog.Portal>
-              <Dialog.Overlay className="dialog-overlay" />
-              <Dialog.Content className="dialog skills-dialog">
-                <div className="dialog-head">
-                  <div>
-                    <Dialog.Title className="dialog-title-inline">
-                      <Code2 size={16} />
-                      {people[activeBotId].name} · 专属 Skills
-                    </Dialog.Title>
-                    <Dialog.Description>
-                      该 Bot 独立加载的技能目录，安装或卸载技能时仅对当前 Bot 生效。
-                    </Dialog.Description>
-                  </div>
-                  <Dialog.Close className="icon-btn" aria-label="关闭">
-                    <X size={18} />
-                  </Dialog.Close>
-                </div>
-
-                <div className="skills-path-bar">
-                  <code title={botSkills.skillsDir}>{botSkills.skillsDir || '正在读取路径…'}</code>
-                  <button
-                    type="button"
-                    className="button-secondary skills-refresh-btn"
-                    onClick={() => void window.desktopApi.workspace.openBotSkillsDir(activeBotId)}
-                  >
-                    <FolderOpen size={13} />
-                    打开目录
-                  </button>
-                  <button
-                    type="button"
-                    className="button-secondary skills-refresh-btn"
-                    disabled={skillsLoading}
-                    onClick={() => void refreshBotSkills(activeBotId)}
-                  >
-                    <RefreshCw size={13} className={skillsLoading ? 'spin-icon' : ''} />
-                    刷新
-                  </button>
-                </div>
-                {botSkills.remoteSkillsDir && (
-                  <div className="skills-path-bar">
-                    <code title={botSkills.remoteSkillsDir}>远端同步：{botSkills.remoteSkillsDir}</code>
-                  </div>
-                )}
-
-                <div className="skills-list">
-                  {botSkills.skills.length > 0 ? (
-                    botSkills.skills.map((skill) => (
-                      <div key={skill.path} className="skill-item-card">
-                        <div className="skill-item-head">
-                          <strong>{skill.name}</strong>
-                          <div className="skill-item-actions">
-                            <span className="skill-badge">已挂载</span>
-                            <button
-                              type="button"
-                              className="icon-btn skill-delete-btn"
-                              title={`卸载 ${skill.name}`}
-                              onClick={() => {
-                                setConfirmDialog({
-                                  title: `卸载技能「${skill.name}」`,
-                                  description: `将从 ${people[activeBotId].name} 的专属目录中移除该技能文件，且不影响其他 Bot。`,
-                                  confirmLabel: '确认卸载',
-                                  onConfirm: async () => {
-                                    const next = await window.desktopApi.workspace.removeBotSkill(activeBotId, skill.path)
-                                    setBotSkills(next)
-                                  },
-                                })
-                              }}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-                        {skill.description && <p>{skill.description}</p>}
-                        <code>{skill.path}</code>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="skills-empty">
-                      <p>暂未安装专属 Skill。</p>
-                      <small>
-                        你可以直接在聊天中让 {people[activeBotId].name} 安装技能（例如：“帮我安装 UI 审核和原型制作相关 skill”），它会自动安装到上述专属目录。
-                      </small>
-                    </div>
-                  )}
-                </div>
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
+          <BotSkillsDialog
+            open={skillsModalOpen}
+            onOpenChange={setSkillsModalOpen}
+            botId={activeBotId}
+            botName={people[activeBotId].name}
+            botSkills={botSkills}
+            skillsLoading={skillsLoading}
+            onRefresh={refreshBotSkills}
+            onRequestRemoveSkill={(skill) => {
+              setConfirmDialog({
+                title: `卸载技能「${skill.name}」`,
+                description: `将从 ${people[activeBotId].name} 的专属目录中移除该技能文件，且不影响其他 Bot。`,
+                confirmLabel: '确认卸载',
+                onConfirm: async () => {
+                  const next = await window.desktopApi.workspace.removeBotSkill(activeBotId, skill.path)
+                  setBotSkills(next)
+                },
+              })
+            }}
+          />
         )}
 
         {/* Bot Tool Permission Policy Modal */}
@@ -3985,396 +3272,79 @@ export default function App() {
           }}
         />
 
-        {/* Create Group Dialog */}
-        <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog">
-              <div className="dialog-head">
-                <div>
-                  <Dialog.Title>新建群聊</Dialog.Title>
-                  <Dialog.Description>选择参与协作的 Bot 成员。</Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              <label className="field-label" htmlFor="group-name">
-                群名称
-              </label>
-              <input
-                id="group-name"
-                className="field-input"
-                value={newName}
-                placeholder="例如：新产品项目群"
-                onChange={(e) => setNewName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreateGroup()
-                }}
-              />
-              <div className="field-label choose-label">群 Logo</div>
-              <div className="logo-picker">
-                <GroupAvatar group={{ id: '', name: newName, kind: 'group', subtitle: '', members: [], logo: newGroupLogo }} />
-                <label className="button-secondary upload-button">
-                  <Upload size={15} /> 上传图片
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(e) => {
-                      readLogo(e.target.files?.[0], setNewGroupLogo)
-                      e.target.value = ''
-                    }}
-                  />
-                </label>
-                {newGroupLogo && (
-                  <button className="text-button" onClick={() => setNewGroupLogo('')}>
-                    移除
-                  </button>
-                )}
-              </div>
-              {logoError && <p className="logo-error">{logoError}</p>}
-              <div className="field-label choose-label">
-                选择 Bot <span>{newMembers.length} 已选择</span>
-              </div>
-              <div className="choose-members">
-                {Object.values(people)
-                  .filter((p) => p.id !== 'me' && !p.id.startsWith('ga-') && projectBotIdSet.has(p.id))
-                  .map((p) => (
-                    <button
-                      key={p.id}
-                      className={`choose-member ${newMembers.includes(p.id) ? 'chosen' : ''}`}
-                      onClick={() =>
-                        setNewMembers((ms) => (ms.includes(p.id) ? ms.filter((id) => id !== p.id) : [...ms, p.id]))
-                      }
-                    >
-                      <Avatar id={p.id} />
-                      <span>
-                        <strong>{p.name}</strong>
-                        <small>{p.role}</small>
-                      </span>
-                      <span className="check-square">{newMembers.includes(p.id) && <Check size={14} />}</span>
-                    </button>
-                  ))}
-              </div>
-              <div className="dialog-actions">
-                <Dialog.Close asChild>
-                  <button className="button-secondary">取消</button>
-                </Dialog.Close>
-                <button
-                  className="button-primary"
-                  disabled={!newName.trim() || !newMembers.length}
-                  onClick={() => void handleCreateGroup()}
-                >
-                  创建群聊 <ArrowRight size={16} />
-                </button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <WorkspaceEntityDialogs
+          people={people}
+          activeHost={activeHost}
+          activeProject={activeProject}
+          effectiveProjectId={effectiveProjectId}
+          projectExecHost={projectExecHost}
+          projectBotIds={projectBotIds}
+          projectBotIdSet={projectBotIdSet}
+          conversation={conversation}
+          availableEngines={availableEngines}
+          modelsByEngine={modelsByEngine}
+          logoError={logoError}
+          onReadLogo={readLogo}
+          onPickLocalDir={() => store.pickDataDir()}
+          createOpen={createOpen}
+          onCreateOpenChange={setCreateOpen}
+          newName={newName}
+          onNewNameChange={setNewName}
+          newGroupLogo={newGroupLogo}
+          onNewGroupLogoChange={setNewGroupLogo}
+          newMembers={newMembers}
+          setNewMembers={setNewMembers}
+          onCreateGroup={handleCreateGroup}
+          groupSettingsOpen={groupSettingsOpen}
+          onGroupSettingsOpenChange={setGroupSettingsOpen}
+          groupDraft={groupDraft}
+          setGroupDraft={setGroupDraft}
+          groupLogoInputRef={groupLogoInputRef}
+          onDeleteGroup={handleDeleteGroup}
+          onSaveGroupSettings={handleSaveGroupSettings}
+          botOpen={botOpen}
+          onBotOpenChange={setBotOpen}
+          newBotName={newBotName}
+          onNewBotNameChange={setNewBotName}
+          newBotNameError={newBotNameError}
+          newBotRole={newBotRole}
+          onNewBotRoleChange={setNewBotRole}
+          newBotCwd={newBotCwd}
+          onNewBotCwdChange={setNewBotCwd}
+          newBotEngine={newBotEngine}
+          onNewBotEngineChange={setNewBotEngine}
+          newBotModel={newBotModel}
+          onNewBotModelChange={setNewBotModel}
+          newBotLogo={newBotLogo}
+          onNewBotLogoChange={setNewBotLogo}
+          newBotSeed={newBotSeed}
+          onNewBotSeedChange={setNewBotSeed}
+          newBotAccessory={newBotAccessory}
+          onNewBotAccessoryChange={setNewBotAccessory}
+          onCreateBot={handleCreateBot}
+          directOpen={directOpen}
+          onDirectOpenChange={setDirectOpen}
+          onStartDirect={startDirect}
+        />
 
-        {/* Manage Group Dialog */}
-        <Dialog.Root open={groupSettingsOpen} onOpenChange={setGroupSettingsOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog group-settings-dialog">
-              <div className="dialog-head group-settings-head">
-                <div>
-                  <Dialog.Title>管理群聊</Dialog.Title>
-                  <Dialog.Description>编辑群信息与参与协作的 Bot 成员</Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn" aria-label="关闭">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              {groupDraft && conversation && (
-                <>
-                  <div className="group-settings-identity">
-                    <button
-                      className="group-logo-edit"
-                      type="button"
-                      title="更换群 Logo"
-                      aria-label="更换群 Logo"
-                      onClick={() => groupLogoInputRef.current?.click()}
-                    >
-                      <GroupAvatar group={{ ...conversation, logo: groupDraft.logo }} />
-                      <span className="group-logo-edit-icon">
-                        <Upload size={12} />
-                      </span>
-                    </button>
-                    <div className="group-settings-name-col">
-                      <label className="field-label" htmlFor="group-edit-name">
-                        群名称
-                      </label>
-                      <input
-                        id="group-edit-name"
-                        className="field-input"
-                        aria-label="群名称"
-                        value={groupDraft.name}
-                        maxLength={40}
-                        onChange={(e) => setGroupDraft((d) => (d ? { ...d, name: e.target.value } : d))}
-                      />
-                      <div className="group-logo-options">
-                        <button type="button" className="text-button" onClick={() => groupLogoInputRef.current?.click()}>
-                          更换 Logo
-                        </button>
-                        {groupDraft.logo && (
-                          <button
-                            type="button"
-                            className="text-button"
-                            onClick={() => setGroupDraft((d) => (d ? { ...d, logo: '' } : d))}
-                          >
-                            移除
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  {logoError && <p className="logo-error group-settings-err">{logoError}</p>}
-                  <div className="group-settings-main">
-                    <div className="group-settings-label">
-                      <strong>协作成员</strong>
-                      <span>已加入 {groupDraft.members.length - 1} 个 Bot</span>
-                    </div>
-                    <div className="group-member-list">
-                      <div className="group-member-row is-host">
-                        <Avatar id="me" size="small" />
-                        <span>
-                          <strong>{people.me?.name}</strong>
-                          <small>当前主机 · {activeHost.name}</small>
-                        </span>
-                        <span className="member-tag-host">主机</span>
-                      </div>
-                      {Object.values(people)
-                        .filter((p) => {
-                          if (p.id === 'me') return false
-                          if (p.id.startsWith('ga-')) return p.id === `ga-${conversation.id}`
-                          return projectBotIdSet.has(p.id) || groupDraft.members.includes(p.id)
-                        })
-                        .map((p) => {
-                          const inGroup = groupDraft.members.includes(p.id)
-                          return (
-                            <div
-                              className={'group-member-row ' + (inGroup ? 'member-selected' : 'member-unselected')}
-                              key={p.id}
-                            >
-                              <Avatar id={p.id} size="small" />
-                              <span>
-                                <strong>{p.name}</strong>
-                                <small>{p.role}</small>
-                              </span>
-                              <button
-                                type="button"
-                                className={`member-action-btn ${inGroup ? 'is-remove' : 'is-add'}`}
-                                onClick={() =>
-                                  setGroupDraft((d) =>
-                                    d
-                                      ? {
-                                          ...d,
-                                          members: d.members.includes(p.id)
-                                            ? d.members.filter((m) => m !== p.id)
-                                            : [...d.members, p.id],
-                                        }
-                                      : d,
-                                  )
-                                }
-                              >
-                                {inGroup ? (
-                                  '移除'
-                                ) : (
-                                  <>
-                                    <Plus size={12} />
-                                    加入
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          )
-                        })}
-                    </div>
-                  </div>
-                  <div className="group-settings-footer group-settings-footer-between">
-                    <button type="button" className="button-danger" onClick={handleDeleteGroup}>
-                      解散群聊
-                    </button>
-                    {(() => {
-                      const prevMembers = [...conversation.members].sort().join(',')
-                      const nextMembers = [...groupDraft.members].sort().join(',')
-                      const hasChanges =
-                        groupDraft.name.trim() !== conversation.name ||
-                        (groupDraft.logo || '') !== (conversation.logo || '') ||
-                        prevMembers !== nextMembers
-                      return (
-                        <div className="group-settings-footer-actions">
-                          <Dialog.Close asChild>
-                            <button className="button-secondary">{hasChanges ? '取消' : '关闭'}</button>
-                          </Dialog.Close>
-                          {hasChanges && (
-                            <button
-                              className="button-primary"
-                              disabled={!groupDraft.name.trim() || groupDraft.members.length < 2}
-                              onClick={() => void handleSaveGroupSettings()}
-                            >
-                              保存
-                            </button>
-                          )}
-                        </div>
-                      )
-                    })()}
-                  </div>
-                </>
-              )}
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-
-        {/* Remote Hosts Dialog */}
-        <Dialog.Root open={hostsOpen} onOpenChange={setHostsOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog remote-hosts-dialog" aria-describedby="hosts-dialog-description">
-              <div className="dialog-head adapter-dialog-head">
-                <div>
-                  <Dialog.Title className="dialog-title-inline">
-                    远程主机
-                  </Dialog.Title>
-                  <Dialog.Description id="hosts-dialog-description">
-                    管理用于挂载远程开发环境、远端 CLI 与源码目录的 SSH 主机。
-                  </Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn" aria-label="关闭远程主机">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              {(() => {
-                const remoteHosts = hosts.filter((h) => h.kind === 'remote')
-                const connectedCount = remoteHosts.filter((h) => h.status === 'connected').length
-                return (
-                  <>
-                    <div className="remote-hosts-bar">
-                      <div className="remote-hosts-pills">
-                        <span className="remote-hosts-pill is-active">SSH 主机 · {remoteHosts.length}</span>
-                        <span className={`remote-hosts-pill ${connectedCount > 0 ? 'is-online' : ''}`}>
-                          已连接 · {connectedCount}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="button-primary remote-hosts-add-btn"
-                        onClick={openConnectModal}
-                      >
-                        <Plus size={14} /> 添加远程主机
-                      </button>
-                    </div>
-                    <div className="remote-hosts-scroll">
-                      {remoteHosts.length > 0 ? (
-                        <div className="remote-host-list">
-                          {remoteHosts.map((h) => {
-                            const boundCount = projects.filter((p) => p.kind === 'project' && p.hostId === h.id).length
-                            const authLabel = h.authMethod === 'key' ? '私钥认证' : '密码认证'
-                            return (
-                              <div key={h.id} className="remote-host-card">
-                                <div className="remote-host-icon" aria-hidden="true">
-                                  <Server size={16} />
-                                  <span className={`remote-host-dot is-${h.status}`} />
-                                </div>
-                                <div className="remote-host-info">
-                                  <div className="remote-host-title-row">
-                                    <strong>{h.name}</strong>
-                                    <span className={`host-status-pill ${h.status}`}>
-                                      {h.status === 'connected' ? '已连接' : h.status === 'connecting' ? '连接中…' : '未连接'}
-                                    </span>
-                                  </div>
-                                  <div className="remote-host-address">
-                                    {h.address || `${h.username ? `${h.username}@` : ''}${h.host || ''}${h.port ? `:${h.port}` : ''}`}
-                                  </div>
-                                  <div className="remote-host-meta">
-                                    <span className="remote-host-chip">{authLabel}</span>
-                                    {h.proxyJump && (
-                                      <span className="remote-host-chip" title={`跳板机: ${h.proxyJump}`}>
-                                        跳板机 · {h.proxyJump}
-                                      </span>
-                                    )}
-                                    <span className="remote-host-chip">
-                                      {boundCount > 0 ? `已绑定 ${boundCount} 个项目` : '未绑定项目'}
-                                    </span>
-                                  </div>
-                                </div>
-                                <div className="remote-host-actions">
-                                  <button
-                                    type="button"
-                                    className={`remote-host-conn-btn ${h.status === 'connected' ? 'connected' : ''}`}
-                                    disabled={h.status === 'connecting'}
-                                    onClick={() => void store.toggleHostConnection(h.id)}
-                                  >
-                                    <Plug size={13} />
-                                    {h.status === 'connected' ? '断开' : h.status === 'connecting' ? '连接中…' : '连接'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="remote-host-icon-btn"
-                                    title="编辑连接配置"
-                                    aria-label={`编辑 ${h.name}`}
-                                    onClick={() => openEditHostModal(h)}
-                                  >
-                                    <Pencil size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="remote-host-icon-btn is-danger"
-                                    title="删除远程主机"
-                                    aria-label={`删除 ${h.name}`}
-                                    onClick={() =>
-                                      setConfirmDialog({
-                                        title: `删除远程主机「${h.name}」`,
-                                        description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
-                                        confirmLabel: '删除主机',
-                                        onConfirm: () => store.removeHost(h.id),
-                                      })
-                                    }
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      ) : (
-                        <div className="remote-hosts-empty">
-                          <div className="remote-hosts-empty-icon" aria-hidden="true">
-                            <Server size={22} />
-                          </div>
-                          <h4>尚未添加远程主机</h4>
-                          <p>
-                            添加 SSH 主机后，可在新建或编辑项目时直接绑定远端源码目录与开发环境。
-                          </p>
-                          <button
-                            type="button"
-                            className="button-secondary remote-hosts-add-btn"
-                            onClick={openConnectModal}
-                          >
-                            <Plus size={14} /> 添加第一台远程主机
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )
-              })()}
-              <div className="remote-hosts-footer">
-                <div className="remote-hosts-footnote">
-                  <HardDrive size={13} />
-                  <span>项目与聊天记录均保存在本地，远程主机仅提供开发环境与源码目录。</span>
-                </div>
-                <Dialog.Close asChild>
-                  <button type="button" className="button-secondary">
-                    关闭
-                  </button>
-                </Dialog.Close>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <RemoteHostDialogs
+          hostsOpen={hostsOpen}
+          onHostsOpenChange={setHostsOpen}
+          connectOpen={connectOpen}
+          onConnectOpenChange={(open) => {
+            setConnectOpen(open)
+            if (!open) setEditingHost(null)
+          }}
+          editingHost={editingHost}
+          onOpenConnectModal={openConnectModal}
+          onOpenEditHostModal={openEditHostModal}
+          hosts={hosts}
+          projects={projects}
+          onToggleHostConnection={(hostId) => store.toggleHostConnection(hostId)}
+          onUpsertHost={(input) => store.upsertHost(input)}
+          onRemoveHost={(hostId) => store.removeHost(hostId)}
+          onRequestConfirm={setConfirmDialog}
+        />
 
         {/* Adapter Settings Dialog */}
         <Dialog.Root open={relayOpen} onOpenChange={setRelayOpen}>
@@ -4404,743 +3374,22 @@ export default function App() {
           </Dialog.Portal>
         </Dialog.Root>
 
-        {/* App Settings Dialog */}
-        <Dialog.Root
+        <AppSettingsDialog
           open={profileOpen}
-          onOpenChange={(open) => {
-            if (!open && storageSaving) return
-            setProfileOpen(open)
-          }}
-        >
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog host-dialog">
-              <div className="dialog-head">
-                <div>
-                  <Dialog.Title className="dialog-title-inline">
-                    应用设置
-                    {appVersion && <span className="app-version-pill">v{appVersion}</span>}
-                  </Dialog.Title>
-                  <Dialog.Description>
-                    管理个人资料、本地数据存储与网络代理。
-                  </Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn" aria-label="关闭" disabled={storageSaving}>
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              <div className="bot-detail-tabs host-tabs" role="tablist" aria-label="应用设置">
-                <button
-                  role="tab"
-                  aria-selected={profileTab === 'identity'}
-                  className={profileTab === 'identity' ? 'tab-active' : ''}
-                  onClick={() => setProfileTab('identity')}
-                >
-                  个人资料
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={profileTab === 'storage'}
-                  className={profileTab === 'storage' ? 'tab-active' : ''}
-                  onClick={() => setProfileTab('storage')}
-                >
-                  本地存储
-                  {hasPendingStorageChange && (
-                    <span className="tab-dirty-dot" title="目录变更待应用" aria-hidden="true" />
-                  )}
-                </button>
-                <button
-                  role="tab"
-                  aria-selected={profileTab === 'proxy'}
-                  className={profileTab === 'proxy' ? 'tab-active' : ''}
-                  onClick={() => {
-                    setProxyEnabled(proxy.enabled)
-                    setProxyUrlDraft(proxy.url)
-                    setProxyNoProxyDraft(proxy.noProxy || 'localhost,127.0.0.1,::1')
-                    setProxyNotice('')
-                    setProfileTab('proxy')
-                  }}
-                >
-                  网络代理
-                </button>
-              </div>
-              {profileTab === 'identity' ? (
-                <div className="identity-panel">
-                  <div className="logo-picker">
-                    <Avatar id="me" />
-                    <label className="button-secondary upload-button">
-                      <Upload size={15} /> 上传头像
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => {
-                          readLogo(e.target.files?.[0], (logo) => void store.updateActiveHostProfile({ profileLogo: logo }))
-                          e.target.value = ''
-                        }}
-                      />
-                    </label>
-                    {activeHost.profileLogo && (
-                      <button
-                        className="text-button"
-                        onClick={() =>
-                          void store.updateActiveHostProfile({
-                            profileLogo: '',
-                            profileAvatarSeed: activeHost.profileAvatarSeed ?? '',
-                          })
-                        }
-                      >
-                        移除图片
-                      </button>
-                    )}
-                  </div>
-                  <AvatarChoices
-                    selected={activeHost.profileLogo ? undefined : activeHost.profileAvatarSeed}
-                    onSelect={(seed) =>
-                      void store.updateActiveHostProfile({ profileAvatarSeed: seed, profileLogo: '' })
-                    }
-                  />
-                  {logoError && <p className="logo-error">{logoError}</p>}
-                  <label className="field-label choose-label" htmlFor="profile-name">
-                    显示名称
-                  </label>
-                  <input
-                    className="field-input"
-                    id="profile-name"
-                    value={activeHost.profileName ?? activeHost.name}
-                    maxLength={24}
-                    onChange={(e) =>
-                      void store.updateActiveHostProfile({
-                        profileName: e.target.value,
-                        profileInitials: Array.from(e.target.value)[0] ?? '主',
-                      })
-                    }
-                  />
-                </div>
-              ) : profileTab === 'proxy' ? (
-                <div className="proxy-panel">
-                  <p className="host-panel-desc">
-                    启用后自动向本机 Electron 会话、<code>pi</code> / <code>agy</code> CLI 与本地终端注入代理环境变量。
-                  </p>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={proxyEnabled}
-                    className={`proxy-switch-card ${proxyEnabled ? 'is-on' : ''}`}
-                    onClick={() => {
-                      setProxyEnabled((v) => !v)
-                      setProxyNotice('')
-                    }}
-                  >
-                    <span>
-                      <strong>启用网络代理</strong>
-                      <small>关闭时自动恢复系统默认网络环境</small>
-                    </span>
-                    <span className="switch-track" aria-hidden="true">
-                      <span className="switch-thumb" />
-                    </span>
-                  </button>
-                  <div className="proxy-field-group">
-                    <label className="field-label" htmlFor="proxy-url-input">
-                      代理地址（HTTP / HTTPS / SOCKS5）
-                    </label>
-                    <input
-                      id="proxy-url-input"
-                      className="field-input mono-input"
-                      placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
-                      value={proxyUrlDraft}
-                      onChange={(e) => {
-                        setProxyUrlDraft(e.target.value)
-                        setProxyNotice('')
-                      }}
-                    />
-                  </div>
-                  <div className="proxy-field-group">
-                    <label className="field-label" htmlFor="proxy-noproxy-input">
-                      绕过代理（NO_PROXY，逗号分隔）
-                    </label>
-                    <input
-                      id="proxy-noproxy-input"
-                      className="field-input mono-input"
-                      placeholder="localhost,127.0.0.1,::1"
-                      value={proxyNoProxyDraft}
-                      onChange={(e) => {
-                        setProxyNoProxyDraft(e.target.value)
-                        setProxyNotice('')
-                      }}
-                    />
-                  </div>
-                  <div className="proxy-action-row">
-                    {proxyNotice ? <span className="proxy-inline-notice">{proxyNotice}</span> : <span />}
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      disabled={proxySaving || (proxyEnabled && !proxyUrlDraft.trim())}
-                      onClick={async () => {
-                        setProxySaving(true)
-                        try {
-                          await store.saveProxy({
-                            enabled: proxyEnabled,
-                            url: proxyUrlDraft.trim(),
-                            noProxy: proxyNoProxyDraft.trim() || 'localhost,127.0.0.1,::1',
-                          })
-                          setProxyNotice(proxyEnabled ? '已应用代理配置' : '已关闭并恢复系统环境')
-                        } finally {
-                          setProxySaving(false)
-                        }
-                      }}
-                    >
-                      {proxySaving ? '应用中…' : '应用代理设置'}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="storage-panel">
-                  <div className="identity-host-banner">
-                    <HardDrive size={14} />
-                    <span>
-                      本地统一存放数据库、聊天记录、项目记忆、Bot 的 <code>SOUL.md</code> / <code>MEMORY.md</code> 与 Skills，可迁移至非系统盘。
-                    </span>
-                  </div>
-                  <label className="field-label" htmlFor="desktop-data-dir">
-                    本地数据目录
-                  </label>
-                  <div className="storage-dir-row">
-                    <input
-                      id="desktop-data-dir"
-                      className="field-input mono-input"
-                      placeholder={defaultDataDir}
-                      value={dataDirDraft}
-                      disabled={storageSaving}
-                      onChange={(e) => {
-                        setDataDirDraft(e.target.value)
-                        setStorageNotice('')
-                        setStorageError('')
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && hasPendingStorageChange && !storageSaving) {
-                          e.preventDefault()
-                          void handleApplyDataDir({ closeOnSuccess: true })
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      disabled={storageSaving}
-                      onClick={() => void handlePickDataDir()}
-                    >
-                      <FolderOpen size={14} /> 选择目录
-                    </button>
-                  </div>
-                  <div className="storage-migrate-opts" role="radiogroup" aria-label="目录切换策略">
-                    <label>
-                      <input
-                        type="radio"
-                        name="migrate-mode"
-                        checked={migrateMode === 'move'}
-                        disabled={storageSaving}
-                        onChange={() => setMigrateMode('move')}
-                      />
-                      <span>
-                        <strong>迁移已有数据并切换</strong>
-                        <small>安全关闭 SQLite 后复制现有库与 Markdown 到新目录</small>
-                      </span>
-                    </label>
-                    <label>
-                      <input
-                        type="radio"
-                        name="migrate-mode"
-                        checked={migrateMode === 'switch'}
-                        disabled={storageSaving}
-                        onChange={() => setMigrateMode('switch')}
-                      />
-                      <span>
-                        <strong>仅切换目录路径</strong>
-                        <small>保留旧目录文件，从新目录加载或初始化空库</small>
-                      </span>
-                    </label>
-                  </div>
-                  <div className="storage-dir-actions">
-                    <button
-                      type="button"
-                      className="text-button"
-                      disabled={storageSaving || dataDirDraft.trim() === defaultDataDir}
-                      onClick={() => {
-                        setDataDirDraft(defaultDataDir)
-                        setStorageNotice('')
-                        setStorageError('')
-                      }}
-                    >
-                      填入默认目录
-                    </button>
-                    {hasPendingStorageChange && (
-                      <button
-                        type="button"
-                        className="text-button"
-                        disabled={storageSaving}
-                        onClick={() => {
-                          setDataDirDraft(dataDir)
-                          setStorageNotice('')
-                          setStorageError('')
-                        }}
-                      >
-                        恢复当前目录
-                      </button>
-                    )}
-                  </div>
-                  {hasPendingStorageChange && (
-                    <div className="storage-pending-notice">
-                      目录已修改，点击下方「应用并完成」将
-                      {migrateMode === 'move' ? '迁移已有数据并切换' : '切换'}至新目录。
-                    </div>
-                  )}
-                  {storageNotice && <div className="storage-notice">{storageNotice}</div>}
-                  {storageError && <p className="logo-error">{storageError}</p>}
-                </div>
-              )}
-              <div className="dialog-actions">
-                {hasPendingStorageChange ? (
-                  <>
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      disabled={storageSaving}
-                      onClick={() => setProfileOpen(false)}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      className="button-primary"
-                      disabled={storageSaving}
-                      onClick={() => void handleApplyDataDir({ closeOnSuccess: true })}
-                    >
-                      {storageSaving ? (
-                        '应用中…'
-                      ) : (
-                        <>
-                          应用并完成 <Check size={16} />
-                        </>
-                      )}
-                    </button>
-                  </>
-                ) : (
-                  <Dialog.Close asChild>
-                    <button className="button-primary">
-                      完成 <Check size={16} />
-                    </button>
-                  </Dialog.Close>
-                )}
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+          onOpenChange={setProfileOpen}
+          appVersion={appVersion}
+          activeHost={activeHost}
+          dataDir={dataDir}
+          defaultDataDir={defaultDataDir}
+          proxy={proxy}
+          logoError={logoError}
+          onReadLogo={readLogo}
+          onUpdateActiveHostProfile={(patch) => store.updateActiveHostProfile(patch)}
+          onSaveProxy={(next) => store.saveProxy(next)}
+          onPickDataDir={() => store.pickDataDir()}
+          onChangeDataDir={(nextDir, mode) => store.changeDataDir(nextDir, mode)}
+        />
 
-        {/* Connect / Edit SSH Host Dialog */}
-        <Dialog.Root open={connectOpen} onOpenChange={setConnectOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog connect-dialog">
-              <div className="dialog-head connect-head">
-                <div>
-                  <Dialog.Title className="dialog-title-inline">
-                    {editingHostId ? '编辑远程主机' : '添加远程主机'}
-                  </Dialog.Title>
-                  <Dialog.Description className="connect-preview">{connPreview}</Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn" aria-label="关闭">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              <div className="connect-form">
-                <div className="connect-row-host">
-                  <div>
-                    <label className="field-label" htmlFor="conn-host">
-                      主机
-                    </label>
-                    <input
-                      id="conn-host"
-                      className="field-input mono-input"
-                      placeholder="192.168.1.10 或 hostname"
-                      value={connHost}
-                      onChange={(e) => setConnHost(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="conn-port">
-                      端口
-                    </label>
-                    <input
-                      id="conn-port"
-                      className="field-input mono-input"
-                      placeholder="22"
-                      value={connPort}
-                      onChange={(e) => setConnPort(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="conn-user">
-                    用户名
-                  </label>
-                  <input
-                    id="conn-user"
-                    className="field-input mono-input"
-                    placeholder="root"
-                    value={connUser}
-                    onChange={(e) => setConnUser(e.target.value)}
-                  />
-                </div>
-                <div className="auth-block">
-                  <div className="auth-row">
-                    <span className="field-label">认证方式</span>
-                    <div className="auth-switch" role="group" aria-label="认证方式">
-                      <button
-                        type="button"
-                        className={connAuth === 'password' ? 'auth-active' : ''}
-                        onClick={() => setConnAuth('password')}
-                      >
-                        密码
-                      </button>
-                      <button
-                        type="button"
-                        className={connAuth === 'key' ? 'auth-active' : ''}
-                        onClick={() => setConnAuth('key')}
-                      >
-                        私钥
-                      </button>
-                    </div>
-                  </div>
-                  {connAuth === 'password' ? (
-                    <div className="password-wrap">
-                      <input
-                        aria-label="密码"
-                        type={showConnPassword ? 'text' : 'password'}
-                        className="field-input mono-input"
-                        placeholder={editingHostId ? '留空则保留原密码' : '输入登录密码'}
-                        value={connPassword}
-                        onChange={(e) => setConnPassword(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void submitConnection()
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="password-eye"
-                        onClick={() => setShowConnPassword((v) => !v)}
-                      >
-                        {showConnPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="key-auth-fields">
-                      <div className="key-path-row">
-                        <input
-                          aria-label="私钥路径"
-                          className="field-input mono-input"
-                          placeholder="~/.ssh/id_ed25519"
-                          value={connKeyPath}
-                          onChange={(e) => setConnKeyPath(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void submitConnection()
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="button-secondary key-path-browse"
-                          disabled={pickingKeyFile}
-                          onClick={() => {
-                            if (pickingKeyFile) return
-                            setPickingKeyFile(true)
-                            void window.desktopApi.hosts
-                              .pickKeyFile(connKeyPath)
-                              .then((picked) => {
-                                if (picked) setConnKeyPath(picked)
-                              })
-                              .finally(() => setPickingKeyFile(false))
-                          }}
-                        >
-                          <FolderOpen size={14} /> {pickingKeyFile ? '打开中…' : '选择文件'}
-                        </button>
-                      </div>
-                      <div className="password-wrap">
-                        <input
-                          aria-label="私钥口令（可选）"
-                          type={showConnPassphrase ? 'text' : 'password'}
-                          className="field-input mono-input"
-                          placeholder="私钥口令 Passphrase（可选）"
-                          value={connPassphrase}
-                          onChange={(e) => setConnPassphrase(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void submitConnection()
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="password-eye"
-                          onClick={() => setShowConnPassphrase((v) => !v)}
-                        >
-                          {showConnPassphrase ? <EyeOff size={16} /> : <Eye size={16} />}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div className="connect-advanced">
-                <button
-                  type="button"
-                  className="advanced-toggle"
-                  onClick={() => setConnAdvancedOpen((v) => !v)}
-                >
-                  {connAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  <span>高级选项</span>
-                </button>
-                {connAdvancedOpen && (
-                  <div className="advanced-fields">
-                    <div>
-                      <label className="field-label" htmlFor="conn-alias">
-                        显示名称（可选）
-                      </label>
-                      <input
-                        id="conn-alias"
-                        className="field-input"
-                        placeholder="例如：GPU 开发机"
-                        value={connAlias}
-                        onChange={(e) => setConnAlias(e.target.value)}
-                      />
-                    </div>
-                    <div className="connect-row-even">
-                      <div>
-                        <label className="field-label" htmlFor="conn-jump">
-                          跳板机 ProxyJump（可选）
-                        </label>
-                        <input
-                          id="conn-jump"
-                          className="field-input mono-input"
-                          placeholder="bastion@jump.internal"
-                          value={connProxyJump}
-                          onChange={(e) => setConnProxyJump(e.target.value)}
-                        />
-                      </div>
-                      <div>
-                        <label className="field-label" htmlFor="conn-keepalive">
-                          KeepAlive 间隔（秒）
-                        </label>
-                        <input
-                          id="conn-keepalive"
-                          className="field-input mono-input"
-                          placeholder="30"
-                          value={connKeepAlive}
-                          onChange={(e) => setConnKeepAlive(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div className="connect-footer">
-                <Dialog.Close asChild>
-                  <button type="button" className="connect-cancel">
-                    取消
-                  </button>
-                </Dialog.Close>
-                <button
-                  type="button"
-                  className="connect-submit"
-                  disabled={!canSubmitConnection}
-                  onClick={() => void submitConnection()}
-                >
-                  {editingHostId ? '保存修改' : '添加主机'}
-                </button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-
-        {/* Create Bot Dialog */}
-        <Dialog.Root open={botOpen} onOpenChange={setBotOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog">
-              <div className="dialog-head">
-                <div>
-                  <Dialog.Title>{activeProject?.kind === 'general' ? '创建 Bot' : '创建 Bot'}</Dialog.Title>
-                  <Dialog.Description>
-                    {activeProject?.kind === 'general'
-                      ? '创建 Bot 到 Bot 库；新建项目时可复制一份到项目中独立使用。'
-                      : '在当前项目中创建新的协作 Bot，创建后会自动初始化 SOUL.md 与 MEMORY.md。'}
-                  </Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              <label className="field-label" htmlFor="new-bot-name">
-                名称
-              </label>
-              <input
-                className={`field-input ${newBotNameError ? 'is-invalid' : ''}`}
-                id="new-bot-name"
-                placeholder="例如：文档助手"
-                value={newBotName}
-                onChange={(e) => setNewBotName(e.target.value)}
-              />
-              {newBotNameError && <p className="field-error">{newBotNameError}</p>}
-              <label className="field-label choose-label" htmlFor="new-bot-role">
-                职责
-              </label>
-              <input
-                className="field-input"
-                id="new-bot-role"
-                placeholder="例如：维护项目文档"
-                value={newBotRole}
-                onChange={(e) => setNewBotRole(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreateBot()
-                }}
-              />
-              <BotWorkingDirField
-                id="new-bot-cwd"
-                className="choose-label"
-                value={newBotCwd}
-                projectRootPath={activeProject?.rootPath}
-                host={projectExecHost}
-                onPickLocalDir={() => store.pickDataDir()}
-                onChange={setNewBotCwd}
-                onSubmitEnter={() => void handleCreateBot()}
-              />
-              <div className="feature-field-title choose-label">
-                <span>运行配置</span>
-              </div>
-              <ModelFields
-                key={`${effectiveProjectId}:${activeProject?.hostId ?? 'local'}`}
-                prefix="new-bot"
-                engine={newBotEngine}
-                model={newBotModel}
-                availableEngines={availableEngines}
-                dynamicModels={modelsByEngine[newBotEngine]}
-                onEngine={(engine) => {
-                  setNewBotEngine(engine)
-                  setNewBotModel('')
-                }}
-                onModel={setNewBotModel}
-              />
-              <div className="field-label choose-label">基础头像与配件</div>
-              <div className="logo-picker">
-                <span className="avatar-shell">
-                  {newBotLogo ? (
-                    <img className="avatar-image" src={newBotLogo} alt="" />
-                  ) : (
-                    <GeneratedAvatar preset={newBotSeed} />
-                  )}
-                  {(() => {
-                    const Badge = accessories.find((a) => a.id === newBotAccessory)?.icon
-                    return Badge ? (
-                      <span className={`avatar-badge accessory-badge accessory-${newBotAccessory}`}>
-                        <Badge size={13} strokeWidth={2.4} />
-                      </span>
-                    ) : null
-                  })()}
-                </span>
-                <label className="button-secondary upload-button">
-                  <Upload size={15} /> 上传图片
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(e) => {
-                      readLogo(e.target.files?.[0], setNewBotLogo)
-                      e.target.value = ''
-                    }}
-                  />
-                </label>
-                {newBotLogo && (
-                  <button className="text-button" onClick={() => setNewBotLogo('')}>
-                    使用生成头像
-                  </button>
-                )}
-              </div>
-              <AvatarChoices
-                selected={newBotLogo ? undefined : newBotSeed}
-                onSelect={(seed) => {
-                  setNewBotSeed(seed)
-                  setNewBotLogo('')
-                }}
-              />
-              {logoError && <p className="logo-error">{logoError}</p>}
-              <div className="accessory-list">
-                {accessories.map((a) => (
-                  <button
-                    key={a.id}
-                    title={a.label}
-                    aria-label={a.label}
-                    aria-pressed={newBotAccessory === a.id}
-                    className={`accessory-option accessory-${a.id} ${newBotAccessory === a.id ? 'chosen-accessory' : ''}`}
-                    onClick={() => setNewBotAccessory(a.id)}
-                  >
-                    {a.icon ? <a.icon size={19} strokeWidth={2.2} /> : <X size={16} />}
-                  </button>
-                ))}
-              </div>
-              <div className="dialog-actions">
-                <Dialog.Close asChild>
-                  <button className="button-secondary">取消</button>
-                </Dialog.Close>
-                <button
-                  className="button-primary"
-                  disabled={!newBotName.trim() || Boolean(newBotNameError)}
-                  onClick={() => void handleCreateBot()}
-                >
-                  创建并私聊 <ArrowRight size={16} />
-                </button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-
-        {/* Direct Chat Picker Dialog */}
-        <Dialog.Root open={directOpen} onOpenChange={setDirectOpen}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog">
-              <div className="dialog-head">
-                <div>
-                  <Dialog.Title>发起私聊</Dialog.Title>
-                  <Dialog.Description>选择一个 Bot 开始聊天。</Dialog.Description>
-                </div>
-                <Dialog.Close className="icon-btn">
-                  <X size={18} />
-                </Dialog.Close>
-              </div>
-              <div className="direct-list">
-                {Object.values(people)
-                  .filter((p) => p.id !== 'me' && projectBotIdSet.has(p.id))
-                  .map((p) => (
-                    <button key={p.id} onClick={() => void startDirect(p.id)}>
-                      <Avatar id={p.id} />
-                      <span>
-                        <strong>{p.name}</strong>
-                        <small>{p.role}</small>
-                      </span>
-                      <ArrowRight size={16} />
-                    </button>
-                  ))}
-                {projectBotIds.length === 0 && <p>还没有 Bot，先创建一个吧。</p>}
-              </div>
-              <div className="dialog-actions">
-                <button
-                  className="button-secondary"
-                  onClick={() => {
-                    setDirectOpen(false)
-                    setBotOpen(true)
-                  }}
-                >
-                  <Plus size={16} /> {activeProject?.kind === 'general' ? '创建 Bot' : '创建 Bot'}
-                </button>
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
         {composerLightbox && (
           <ImageLightbox
             src={composerLightbox.src}
