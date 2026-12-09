@@ -1,22 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { createRequire, Module } from 'node:module'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { loadTs } from './helpers/load-ts.mjs'
 
-const require = createRequire(import.meta.url)
-const ts = require('typescript')
-const sourcePath = fileURLToPath(new URL('../src/main/runtime/ssh-pool.ts', import.meta.url))
-const mod = new Module(sourcePath)
-mod.filename = sourcePath
-mod.paths = Module._nodeModulePaths(path.dirname(sourcePath))
-const originalRequire = mod.require.bind(mod)
-mod.require = (id) => id === './path-resolver' ? { expandTilde: (value) => value } : originalRequire(id)
-mod._compile(ts.transpileModule(readFileSync(sourcePath, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
-}).outputText, sourcePath)
-const { SshPool } = mod.exports
+const { SshPool } = loadTs('../src/main/runtime/ssh-pool.ts', { baseUrl: import.meta.url })
 
 function fakePool(files) {
   const pool = Object.create(SshPool.prototype)
