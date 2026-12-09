@@ -11,6 +11,13 @@ import type {
   GitCheckoutResult,
 } from './composer-status'
 import type {
+  GitActionResult,
+  GitDiscardItem,
+  GitFileDiffRequest,
+  GitFileDiffResult,
+  GitStatusSummary,
+} from './git-changes'
+import type {
   ArtifactRef,
   AuthMethod,
   BotPaneState,
@@ -355,6 +362,11 @@ export const IPC_CHANNELS = {
   GIT_CHECKOUT_BRANCH: 'git:checkoutBranch',
   GIT_CREATE_WORKTREE: 'git:createWorktree',
   GIT_REMOVE_WORKTREE: 'git:removeWorktree',
+  GIT_STATUS_SUMMARY: 'git:statusSummary',
+  GIT_FILE_DIFF: 'git:fileDiff',
+  GIT_STAGE_FILES: 'git:stageFiles',
+  GIT_UNSTAGE_FILES: 'git:unstageFiles',
+  GIT_DISCARD_FILES: 'git:discardFiles',
 
   CHAT_CHECK_HEALTH: 'chat:checkHealth',
   CHAT_LIST_MODELS: 'chat:listModels',
@@ -512,6 +524,11 @@ export interface DesktopApi {
       force?: boolean
       hostId?: string
     }): Promise<{ ok: boolean; error?: string }>
+    statusSummary(cwd: string, hostId?: string): Promise<GitStatusSummary>
+    fileDiff(input: GitFileDiffRequest): Promise<GitFileDiffResult>
+    stageFiles(input: { cwd: string; paths: string[]; hostId?: string }): Promise<GitActionResult>
+    unstageFiles(input: { cwd: string; paths: string[]; hostId?: string }): Promise<GitActionResult>
+    discardFiles(input: { cwd: string; items: GitDiscardItem[]; hostId?: string }): Promise<GitActionResult>
   }
   chat: {
     checkHealth(engine: EngineId, hostId?: string): Promise<AdapterHealth>

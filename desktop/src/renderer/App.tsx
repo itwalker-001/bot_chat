@@ -14,6 +14,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FileDiff,
   FileText,
   FolderOpen,
   GitBranch,
@@ -48,6 +49,7 @@ import {
   X,
 } from 'lucide-react'
 import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
+import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
 import {
   DEFAULT_PROJECT_ID,
   defaultTabId,
@@ -114,6 +116,8 @@ import { AppSettingsDialog } from './components/AppSettingsDialog'
 import { BotSkillsDialog, ConfirmDialog, type ConfirmDialogState } from './components/BotSkillsDialog'
 import { ConversationSidebar } from './components/ConversationSidebar'
 import { DetailsSidebar } from './components/DetailsSidebar'
+import { GitChangesSidebar, getGitEntryKey } from './components/GitChangesSidebar'
+import { GitDiffPane, type GitDiffPaneState } from './components/GitDiffPane'
 import { RemoteHostDialogs } from './components/RemoteHostDialogs'
 import { WorkspaceEntityDialogs } from './components/WorkspaceEntityDialogs'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
@@ -188,6 +192,20 @@ export default function App() {
   const [composerLightbox, setComposerLightbox] = useState<{ src: string; name: string } | null>(null)
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
   const [showMembers, setShowMembers] = useState(true)
+  const [showGitChanges, setShowGitChanges] = useState(false)
+  const [gitStatusSummary, setGitStatusSummary] = useState<GitStatusSummary | null>(null)
+  const [gitStatusLoading, setGitStatusLoading] = useState(false)
+  const [gitActionBusy, setGitActionBusy] = useState(false)
+  const [gitDiffRefreshTick, setGitDiffRefreshTick] = useState(0)
+  const [gitDiffPane, setGitDiffPane] = useState<GitDiffPaneState>({
+    open: false,
+    mode: 'single',
+    title: '',
+    entries: [],
+    activeKey: null,
+  })
+  const [gitDiffWidth, setGitDiffWidth] = useState(560)
+  const [isResizingGitDiff, setIsResizingGitDiff] = useState(false)
   const [browserState, setBrowserState] = useState<{
     open: boolean
     tabs: BrowserPreviewTab[]
@@ -397,6 +415,26 @@ export default function App() {
     window.addEventListener('mouseup', onUp)
   }
 
+  const startResizeGitDiff = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = gitDiffWidth
+    setIsResizingGitDiff(true)
+
+    const onMove = (ev: MouseEvent) => {
+      const maxWidth = Math.max(440, window.innerWidth - 480)
+      const nextWidth = Math.min(maxWidth, Math.max(360, startWidth + (startX - ev.clientX)))
+      setGitDiffWidth(nextWidth)
+    }
+    const onUp = () => {
+      setIsResizingGitDiff(false)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   const refreshBotSkills = async (botId: string) => {
     if (!botId) return
     setSkillsLoading(true)
@@ -574,6 +612,155 @@ export default function App() {
     ? currentBotTabs.find((t) => t.id === currentPane.splitTabId && t.id !== primaryTab?.id)
     : undefined
   const isSplit = Boolean(secondaryTab)
+
+  const activeGitCwd = useMemo(() => {
+    const focusedTab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
+    if (conversation?.kind === 'direct') {
+      const bot = activeBotId ? people[activeBotId] : undefined
+      const resolved = resolveBotWorkingDir({
+        tabCwd: focusedTab?.cwd,
+        botCwd: bot?.cwd,
+        projectRootPath: activeProject?.rootPath,
+      })
+      return resolved.cwd
+    }
+    return activeProject?.rootPath?.trim() || ''
+  }, [
+    isSplit,
+    focusedPane,
+    secondaryTab,
+    primaryTab,
+    conversation?.kind,
+    activeBotId,
+    people,
+    activeProject?.rootPath,
+  ])
+
+  const gitHostId = projectExecHost?.id
+  const gitHostReady =
+    Boolean(projectExecHost) &&
+    (projectExecHost.kind === 'local' || projectExecHost.status === 'connected')
+
+  const refreshGitChanges = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!activeGitCwd || !projectExecHost) {
+        setGitStatusSummary(null)
+        return
+      }
+      if (!gitHostReady) {
+        setGitStatusSummary({ isGitRepo: false, entries: [], error: '远程主机未连接' })
+        return
+      }
+      if (!opts?.silent) setGitStatusLoading(true)
+      try {
+        const res = await window.desktopApi.git.statusSummary(activeGitCwd, gitHostId)
+        setGitStatusSummary(res)
+        setGitDiffPane((prev) => {
+          if (!prev.open) return prev
+          if (prev.mode === 'single' && prev.activeKey) {
+            const matched = res.entries.find((e) => getGitEntryKey(e) === prev.activeKey)
+            return matched ? { ...prev, entries: [matched] } : { ...prev, entries: [] }
+          }
+          if (prev.mode === 'all') {
+            const prevPaths = new Set(prev.entries.map((e) => getGitEntryKey(e)))
+            const nextEntries = res.entries.filter((e) => prevPaths.has(getGitEntryKey(e)))
+            return { ...prev, entries: nextEntries }
+          }
+          return prev
+        })
+        setGitDiffRefreshTick((n) => n + 1)
+      } catch (err) {
+        setGitStatusSummary({
+          isGitRepo: false,
+          entries: [],
+          error: err instanceof Error ? err.message : '读取 Git 状态失败',
+        })
+      } finally {
+        if (!opts?.silent) setGitStatusLoading(false)
+      }
+    },
+    [activeGitCwd, gitHostReady, gitHostId, projectExecHost],
+  )
+
+  useEffect(() => {
+    void refreshGitChanges({ silent: true })
+  }, [refreshGitChanges])
+
+  // Auto-refresh git status when any streaming turn completes
+  const prevStreamCountRef = useRef(0)
+  const activeStreamCount = Object.keys(activeStreams).length
+  useEffect(() => {
+    if (prevStreamCountRef.current > activeStreamCount) {
+      void refreshGitChanges({ silent: true })
+    }
+    prevStreamCountRef.current = activeStreamCount
+  }, [activeStreamCount, refreshGitChanges])
+
+  const handleOpenFileDiff = useCallback((entry: GitChangeEntry) => {
+    setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+    setGitDiffPane({
+      open: true,
+      mode: 'single',
+      title: entry.path,
+      entries: [entry],
+      activeKey: getGitEntryKey(entry),
+    })
+  }, [])
+
+  const handleOpenAllDiffs = useCallback((entries: GitChangeEntry[], title: string) => {
+    setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+    setGitDiffPane({
+      open: true,
+      mode: 'all',
+      title,
+      entries,
+      activeKey: null,
+    })
+  }, [])
+
+  const handleStageGitPaths = useCallback(
+    async (paths: string[]) => {
+      if (!activeGitCwd || paths.length === 0) return
+      setGitActionBusy(true)
+      try {
+        await window.desktopApi.git.stageFiles({ cwd: activeGitCwd, paths, hostId: gitHostId })
+        await refreshGitChanges({ silent: true })
+      } finally {
+        setGitActionBusy(false)
+      }
+    },
+    [activeGitCwd, gitHostId, refreshGitChanges],
+  )
+
+  const handleUnstageGitPaths = useCallback(
+    async (paths: string[]) => {
+      if (!activeGitCwd || paths.length === 0) return
+      setGitActionBusy(true)
+      try {
+        await window.desktopApi.git.unstageFiles({ cwd: activeGitCwd, paths, hostId: gitHostId })
+        await refreshGitChanges({ silent: true })
+      } finally {
+        setGitActionBusy(false)
+      }
+    },
+    [activeGitCwd, gitHostId, refreshGitChanges],
+  )
+
+  const handleDiscardGitItems = useCallback(
+    async (items: GitDiscardItem[]) => {
+      if (!activeGitCwd || items.length === 0) return
+      setGitActionBusy(true)
+      try {
+        await window.desktopApi.git.discardFiles({ cwd: activeGitCwd, items, hostId: gitHostId })
+        await refreshGitChanges({ silent: true })
+      } finally {
+        setGitActionBusy(false)
+      }
+    },
+    [activeGitCwd, gitHostId, refreshGitChanges],
+  )
+
+  const gitChangeCount = gitStatusSummary?.entries.length ?? 0
 
   const resolveGroupModel = (bot: Person) => ({
     engine: bot.engine ?? 'pi', model: bot.model ?? '', thinkingLevel: bot.thinkingLevel ?? '',
@@ -1806,6 +1993,10 @@ export default function App() {
                           onPinArtifact={handleNoopPinArtifact}
                           onUnpinArtifact={handleNoopUnpinArtifact}
                           onResolveApproval={handleResolveApproval}
+                          gitCwd={activeGitCwd}
+                          gitEntries={gitStatusSummary?.entries}
+                          onOpenFileDiff={handleOpenFileDiff}
+                          onOpenAllDiffs={handleOpenAllDiffs}
                         />
                       </div>
                     </div>
@@ -2207,11 +2398,38 @@ export default function App() {
                 <div className="header-actions">
                   <button
                     type="button"
+                    className={`icon-btn git-header-btn ${showGitChanges || gitDiffPane.open ? 'selected-tool' : ''}`}
+                    title={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}
+                    aria-label={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}
+                    aria-pressed={showGitChanges}
+                    onClick={() => {
+                      setShowGitChanges((prev) => {
+                        const next = !prev
+                        if (next) {
+                          setShowMembers(false)
+                          void refreshGitChanges()
+                        }
+                        return next
+                      })
+                    }}
+                  >
+                    <FileDiff size={17} />
+                    {gitChangeCount > 0 && (
+                      <span className="git-header-badge">
+                        {gitChangeCount > 99 ? '99+' : gitChangeCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     className={browserState.open ? 'icon-btn selected-tool' : 'icon-btn'}
                     title={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}
                     aria-label={browserState.open ? '收起内置浏览器预览' : '打开内置浏览器预览'}
                     aria-pressed={browserState.open}
-                    onClick={toggleBrowserPane}
+                    onClick={() => {
+                      setGitDiffPane((prev) => (prev.open ? { ...prev, open: false } : prev))
+                      toggleBrowserPane()
+                    }}
                   >
                     <Globe size={18} />
                   </button>
@@ -2223,7 +2441,10 @@ export default function App() {
                       onClick={() =>
                         setShowMembers((x) => {
                           const next = !x
-                          if (next) setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+                          if (next) {
+                            setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+                            setShowGitChanges(false)
+                          }
                           return next
                         })
                       }
@@ -2239,7 +2460,10 @@ export default function App() {
                         onClick={() =>
                           setShowMembers((x) => {
                             const next = !x
-                            if (next) setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+                            if (next) {
+                              setBrowserState((b) => (b.open ? { ...b, open: false } : b))
+                              setShowGitChanges(false)
+                            }
                             return next
                           })
                         }
@@ -2656,6 +2880,10 @@ export default function App() {
                                     onPinArtifact={handlePinCurrentGroupArtifact}
                                     onUnpinArtifact={handleUnpinCurrentGroupArtifact}
                                     onResolveApproval={handleResolveApproval}
+                                    gitCwd={activeGitCwd}
+                                    gitEntries={gitStatusSummary?.entries}
+                                    onOpenFileDiff={handleOpenFileDiff}
+                                    onOpenAllDiffs={handleOpenAllDiffs}
                                   />
                                   {matchedRoute && (() => {
                                     const { source, route } = matchedRoute
@@ -3077,6 +3305,23 @@ export default function App() {
           )}
         </main>
 
+        {/* Right Git Diff Split Pane (@pierre/diffs) */}
+        <GitDiffPane
+          state={gitDiffPane}
+          cwd={activeGitCwd}
+          hostId={gitHostId}
+          themeMode={theme}
+          width={gitDiffWidth}
+          isResizing={isResizingGitDiff}
+          busy={gitActionBusy}
+          refreshTick={gitDiffRefreshTick}
+          onStartResize={startResizeGitDiff}
+          onClose={() => setGitDiffPane((prev) => ({ ...prev, open: false }))}
+          onRefresh={() => void refreshGitChanges()}
+          onStagePaths={handleStageGitPaths}
+          onUnstagePaths={handleUnstageGitPaths}
+        />
+
         {/* Right Built-in Browser Preview Pane */}
         {browserState.tabs.length > 0 && (
           <BrowserPreviewPane
@@ -3095,6 +3340,23 @@ export default function App() {
             onPickElement={handlePickBrowserElement}
           />
         )}
+
+        <GitChangesSidebar
+          open={showGitChanges}
+          cwd={activeGitCwd}
+          summary={gitStatusSummary}
+          loading={gitStatusLoading}
+          busy={gitActionBusy}
+          activeEntryKey={gitDiffPane.open ? gitDiffPane.activeKey : null}
+          onClose={() => setShowGitChanges(false)}
+          onRefresh={() => void refreshGitChanges()}
+          onOpenFileDiff={handleOpenFileDiff}
+          onOpenAllDiffs={handleOpenAllDiffs}
+          onStagePaths={handleStageGitPaths}
+          onUnstagePaths={handleUnstageGitPaths}
+          onDiscardItems={handleDiscardGitItems}
+          onRequestConfirm={setConfirmDialog}
+        />
 
         <DetailsSidebar
           conversation={conversation}

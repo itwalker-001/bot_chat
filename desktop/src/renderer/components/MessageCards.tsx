@@ -37,6 +37,8 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react'
+import type { GitChangeEntry } from '../../shared/git-changes'
+import { TurnDiffRollupCard } from './TurnDiffRollupCard'
 import type {
   ApprovalCard,
   ArtifactRef,
@@ -578,6 +580,10 @@ export const MessageExtras = memo(function MessageExtras({
   onPinArtifact,
   onUnpinArtifact,
   onResolveApproval,
+  gitCwd,
+  gitEntries,
+  onOpenFileDiff,
+  onOpenAllDiffs,
 }: {
   message: Message
   conversation?: Conversation
@@ -592,9 +598,22 @@ export const MessageExtras = memo(function MessageExtras({
     messageId: string,
     decisionOrResolution: 'approved' | 'rejected' | InteractionResolution,
   ) => void
+  gitCwd?: string
+  gitEntries?: GitChangeEntry[]
+  onOpenFileDiff?: (entry: GitChangeEntry) => void
+  onOpenAllDiffs?: (entries: GitChangeEntry[], title: string) => void
 }) {
   return (
     <>
+      {message.tools?.length ? (
+        <TurnDiffRollupCard
+          tools={message.tools}
+          cwd={gitCwd}
+          gitEntries={gitEntries}
+          onOpenFileDiff={onOpenFileDiff}
+          onOpenAllDiffs={onOpenAllDiffs}
+        />
+      ) : null}
 
       {message.artifacts?.length ? (
         <div className="artifact-list">

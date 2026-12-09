@@ -119,6 +119,11 @@ const desktopApi: DesktopApi = {
     checkoutBranch: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CHECKOUT_BRANCH, input),
     createWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_CREATE_WORKTREE, input),
     removeWorktree: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_REMOVE_WORKTREE, input),
+    statusSummary: (cwd, hostId) => ipcRenderer.invoke(IPC_CHANNELS.GIT_STATUS_SUMMARY, cwd, hostId),
+    fileDiff: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_FILE_DIFF, input),
+    stageFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_STAGE_FILES, input),
+    unstageFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_UNSTAGE_FILES, input),
+    discardFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_DISCARD_FILES, input),
   },
   chat: {
     checkHealth: (engine, hostId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine, hostId),

@@ -8,7 +8,21 @@ import type {
   GitBranchListResult,
   GitCheckoutResult,
 } from '../../shared/composer-status'
+import type {
+  GitActionResult,
+  GitDiscardItem,
+  GitFileDiffRequest,
+  GitFileDiffResult,
+  GitStatusSummary,
+} from '../../shared/git-changes'
 import type { HostConfig } from '../../shared/types'
+import {
+  discardGitFiles,
+  getGitFileDiff,
+  getGitStatusSummary,
+  stageGitFiles,
+  unstageGitFiles,
+} from './git-changes'
 import { expandTilde, resolveLoginShellPath } from './path-resolver'
 import type { SshPool } from './ssh-pool'
 
@@ -317,5 +331,25 @@ export class GitWorktreeService {
     }
     await this.runGit(host, input.repoCwd, ['worktree', 'prune'])
     return { ok: true }
+  }
+
+  async getStatusSummary(host: HostConfig, cwd: string): Promise<GitStatusSummary> {
+    return getGitStatusSummary(host, cwd, (h, dir, args) => this.runGit(h, dir, args))
+  }
+
+  async getFileDiff(host: HostConfig, input: GitFileDiffRequest): Promise<GitFileDiffResult> {
+    return getGitFileDiff(host, input, (h, dir, args) => this.runGit(h, dir, args), this.sshPool)
+  }
+
+  async stageFiles(host: HostConfig, cwd: string, paths: string[]): Promise<GitActionResult> {
+    return stageGitFiles(host, cwd, paths, (h, dir, args) => this.runGit(h, dir, args))
+  }
+
+  async unstageFiles(host: HostConfig, cwd: string, paths: string[]): Promise<GitActionResult> {
+    return unstageGitFiles(host, cwd, paths, (h, dir, args) => this.runGit(h, dir, args))
+  }
+
+  async discardFiles(host: HostConfig, cwd: string, items: GitDiscardItem[]): Promise<GitActionResult> {
+    return discardGitFiles(host, cwd, items, (h, dir, args) => this.runGit(h, dir, args))
   }
 }

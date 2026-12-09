@@ -2,6 +2,7 @@ import path from 'path'
 import { clipboard, ipcMain } from 'electron'
 import { resolveBotWorkingDir } from '../../shared/bot-cwd'
 import { IPC_CHANNELS } from '../../shared/ipc'
+import type { GitDiscardItem, GitFileDiffRequest } from '../../shared/git-changes'
 import type { EngineId } from '../../shared/types'
 import type { IpcRegisterContext } from './context'
 
@@ -73,6 +74,63 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
         await sshPool.connect(execHost.id)
       }
       return gitWorktree.removeWorktree(execHost, input)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.GIT_STATUS_SUMMARY, async (_ev, cwd: string, hostId?: string) => {
+    const execHost = await resolveExecHost(hostId)
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return { isGitRepo: false, entries: [], error: '远程主机未连接' }
+    }
+    return gitWorktree.getStatusSummary(execHost, cwd)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.GIT_FILE_DIFF, async (_ev, input: GitFileDiffRequest) => {
+    const execHost = await resolveExecHost(input.hostId)
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return {
+        ok: false,
+        path: input.path,
+        oldPath: input.oldPath,
+        area: input.area,
+        status: input.status ?? 'modified',
+        kind: 'empty' as const,
+        error: '远程主机未连接',
+      }
+    }
+    return gitWorktree.getFileDiff(execHost, input)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.GIT_STAGE_FILES,
+    async (_ev, input: { cwd: string; paths: string[]; hostId?: string }) => {
+      const execHost = await resolveExecHost(input.hostId)
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        return { ok: false, error: '远程主机未连接' }
+      }
+      return gitWorktree.stageFiles(execHost, input.cwd, input.paths)
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.GIT_UNSTAGE_FILES,
+    async (_ev, input: { cwd: string; paths: string[]; hostId?: string }) => {
+      const execHost = await resolveExecHost(input.hostId)
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        return { ok: false, error: '远程主机未连接' }
+      }
+      return gitWorktree.unstageFiles(execHost, input.cwd, input.paths)
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.GIT_DISCARD_FILES,
+    async (_ev, input: { cwd: string; items: GitDiscardItem[]; hostId?: string }) => {
+      const execHost = await resolveExecHost(input.hostId)
+      if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+        return { ok: false, error: '远程主机未连接' }
+      }
+      return gitWorktree.discardFiles(execHost, input.cwd, input.items)
     },
   )
 
