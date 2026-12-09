@@ -1,0 +1,95 @@
+import { app, dialog, ipcMain } from 'electron'
+import { IPC_CHANNELS, type FilePreviewInput } from '../../shared/ipc'
+import type { ProxyConfig } from '../../shared/types'
+import { readFilePreview } from '../runtime/file-preview'
+import { applyProxyConfig } from '../runtime/proxy'
+import type { IpcRegisterContext } from './context'
+
+export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
+  const {
+    bootstrap,
+    hostsRegistry,
+    cliRelayStore,
+    fileStore,
+    hostStore,
+    sshPool,
+    adapterRegistry,
+    getMainWindow,
+  } = ctx.services
+  const { getStorageHost } = ctx
+
+  // Storage & dataDir
+  ipcMain.handle(IPC_CHANNELS.STORAGE_GET_INFO, () => ({
+    dataDir: bootstrap.getDataDir(),
+    defaultDataDir: bootstrap.getDefaultDataDir(),
+    appVersion: app.getVersion(),
+  }))
+
+  ipcMain.handle(IPC_CHANNELS.STORAGE_PICK_DIR, async () => {
+    const win = getMainWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: '选择 Bot Chat 数据存储目录',
+      defaultPath: bootstrap.getDataDir(),
+      properties: ['openDirectory', 'createDirectory'],
+    }
+    const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (res.canceled || res.filePaths.length === 0) return null
+    return res.filePaths[0]
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.STORAGE_CHANGE_DIR,
+    async (_ev, input: { nextDir: string; mode: 'move' | 'switch' }) => {
+      const res = bootstrap.applyDataDirChange(
+        input.nextDir,
+        input.mode,
+        () => {
+          fileStore.closeAllWatchers()
+          hostStore.checkpointAndCloseAll()
+        },
+        () => {
+          const next = bootstrap.getDataDir()
+          fileStore.setDataDir(next)
+          hostStore.setDataDir(next)
+          hostsRegistry.reload(next)
+          cliRelayStore.reload(next)
+        },
+      )
+      if (res.ok) {
+        await adapterRegistry.disposeAll()
+      }
+      return res
+    },
+  )
+
+  // Network Proxy (applies to Electron session + all local CLI child processes & terminals)
+  ipcMain.handle(IPC_CHANNELS.PROXY_GET, () => bootstrap.getProxy())
+
+  ipcMain.handle(IPC_CHANNELS.PROXY_SET, async (_ev, next: ProxyConfig) => {
+    const saved = bootstrap.setProxy(next)
+    await applyProxyConfig(saved)
+    await adapterRegistry.disposeHost('local')
+    return saved
+  })
+
+  // File & HTML/PDF Preview
+  ipcMain.handle(IPC_CHANNELS.FILES_READ_PREVIEW, async (_ev, input: FilePreviewInput) => {
+    if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
+    const storageHost = getStorageHost()
+    const project = await hostStore.getProject(storageHost, input.projectId)
+    if (!project) return { ok: false, error: '项目不存在' }
+    const execHost = project.hostId ? hostsRegistry.getHost(project.hostId) : storageHost
+    if (!execHost) return { ok: false, error: '项目绑定的主机不存在' }
+    const result = await readFilePreview(input, project.rootPath, execHost, sshPool)
+    if (result.ok && ((/\.html?$/i.test(result.path) && !result.line) || /\.pdf$/i.test(result.path))) {
+      try {
+        const url = await ctx.services.htmlPreview.open(execHost, result.path, project.rootPath)
+        const hashIndex = input.href.indexOf('#')
+        return { ...result, previewUrl: url + (hashIndex >= 0 ? input.href.slice(hashIndex) : '') }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    return result
+  })
+}

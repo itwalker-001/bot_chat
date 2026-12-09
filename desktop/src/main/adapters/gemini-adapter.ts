@@ -22,6 +22,7 @@ import {
   replyToAcpInteraction,
   type PendingAcpInteraction,
 } from './acp-helpers'
+import { getAdapterClientVersion, resolveSessionCwd } from './adapter-utils'
 import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -539,29 +540,13 @@ export class GeminiAdapter extends BaseAgentAdapter {
         },
         clientInfo: {
           name: 'bot-chat',
-          version: '0.6.16',
+          version: getAdapterClientVersion(),
         },
       },
       15_000,
     )
 
-    let sessionCwd = session.cwd
-    if (input.host.kind === 'remote' && (!sessionCwd || sessionCwd === '~' || sessionCwd.startsWith('~/'))) {
-      if (this.sshPool?.isConnected(input.host.id)) {
-        try {
-          const remoteHome = await this.sshPool.resolveRemoteHome(input.host.id)
-          sessionCwd =
-            !sessionCwd || sessionCwd === '~'
-              ? remoteHome
-              : path.posix.join(remoteHome, sessionCwd.slice(2))
-        } catch {
-          // keep original cwd
-        }
-      }
-    } else if (input.host.kind !== 'remote') {
-      const expanded = expandTilde(sessionCwd || '~')
-      sessionCwd = fs.existsSync(expanded) ? expanded : os.homedir()
-    }
+    const sessionCwd = await resolveSessionCwd(input.host, session.cwd, this.sshPool)
 
     let acpSessionId = ''
     if (config?.externalSessionId) {

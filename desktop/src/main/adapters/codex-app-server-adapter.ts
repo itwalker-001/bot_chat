@@ -10,6 +10,12 @@ import type { CliRelayStore } from '../storage/cli-relay-store'
 import type { InteractionQuestion, ToolPermissionPolicy } from '../../shared/types'
 import { expandTilde, resolveExecutable } from '../runtime/path-resolver'
 import { CodexAdapter } from './codex-adapter'
+import {
+  getAdapterClientVersion,
+  needsRemoteHomeExpansion,
+  resolveLocalSessionCwd,
+  resolveSessionCwd,
+} from './adapter-utils'
 import type { AdapterSendInput, InteractionReply, ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -195,18 +201,15 @@ export class CodexAppServerAdapter extends CodexAdapter {
     session.transport.onExit(() => this.closeState(session.sessionKey, state, session))
     try {
       await this.request(session, 'initialize', {
-        clientInfo: { name: 'bot_chat', title: 'BotChat', version: '0.6.16' },
+        clientInfo: { name: 'bot_chat', title: 'BotChat', version: getAdapterClientVersion() },
         capabilities: { experimentalApi: true },
       }, 15_000)
       session.transport.writeLine(JSON.stringify({ method: 'initialized' }))
-      let cwd = input.cwd || '~'
-      if (input.host.kind === 'remote' && this.sshPool && (cwd === '~' || cwd.startsWith('~/'))) {
-        const home = await this.sshPool.resolveRemoteHome(input.host.id)
-        cwd = cwd === '~' ? home : path.posix.join(home, cwd.slice(2))
-      } else if (input.host.kind === 'local') {
-        const expanded = expandTilde(cwd)
-        cwd = fs.existsSync(expanded) ? expanded : os.homedir()
-      }
+      const cwd = needsRemoteHomeExpansion(input.host, input.cwd)
+        ? await resolveSessionCwd(input.host, input.cwd, this.sshPool, { requireConnected: false })
+        : input.host.kind === 'local'
+          ? resolveLocalSessionCwd(input.cwd)
+          : input.cwd || '~'
       const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
       const settings = {
         cwd,
