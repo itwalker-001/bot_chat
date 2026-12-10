@@ -3,11 +3,13 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import type { HostConfig } from '../../shared/types'
-import type { PiExistingProvider, PiRelayApi, PiRelayConfig, PiRelayDraft, PiRelayModel } from '../../shared/ipc'
+import type { PiExistingProvider, PiRelayApi, PiRelayConfig, PiRelayDraft, PiRelayEntry, PiRelayModel } from '../../shared/ipc'
 import type { SshPool } from '../runtime/ssh-pool'
 
 const APIs = new Set<PiRelayApi>(['openai-completions', 'openai-responses', 'anthropic-messages'])
 const MAX_FILE = 1024 * 1024
+const MANAGED_PROVIDER_ID = /^botchat-[a-f0-9-]{36}$/
+const RELAY_NAME_FIELD = 'botChatRelayName'
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 
 function stableUuid(seed: string): string {
@@ -54,44 +56,104 @@ function providersOf(data: Record<string, unknown>): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+function normalizeBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/, '')
+}
+
+function relayIdentity(baseUrl: string, api: PiRelayApi): string {
+  return `${api}|${normalizeBaseUrl(baseUrl)}`
+}
+
+function deriveRelayName(baseUrl: string, total: number): string {
+  const url = normalizeBaseUrl(baseUrl)
+  if (url.toLowerCase().includes('micuapi.ai')) return '米醋 Pi'
+  if (total <= 1) return 'Pi 中转站'
+  try {
+    return new URL(url).hostname || 'Pi 中转站'
+  } catch {
+    return 'Pi 中转站'
+  }
+}
+
 export function validateRelay(draft: PiRelayDraft): void {
-  if (!draft || typeof draft !== 'object' || !draft.name?.trim() || draft.name.length > 100) throw new Error('请填写中转站名称（不超过 100 字）')
-  const url = draft.baseUrl?.trim()
-  let parsed: URL
-  try { parsed = new URL(url) } catch { throw new Error('Base URL 无效') }
-  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash) throw new Error('Base URL 仅支持无账号密码的 HTTP(S) 地址')
-  if (!APIs.has(draft.api)) throw new Error('不支持的 Pi API 协议')
-  if (!Array.isArray(draft.keys) || !draft.keys.length || draft.keys.length > 20) throw new Error('至少添加一把 Key（最多 20 把）')
+  if (!draft || typeof draft !== 'object' || !Array.isArray(draft.relays)) throw new Error('Pi 中转站配置无效')
+  if (draft.relays.length > 20) throw new Error('最多配置 20 个中转站')
   if (draft.removedProviderIds !== undefined && (
     !Array.isArray(draft.removedProviderIds) ||
     draft.removedProviderIds.length > 100 ||
     draft.removedProviderIds.some((id) => typeof id !== 'string' || !id.trim() || id !== id.trim() || id.length > 100) ||
     new Set(draft.removedProviderIds).size !== draft.removedProviderIds.length
   )) throw new Error('待删除的 Provider 标识无效或重复')
-  const keyIds = new Set<string>(), labels = new Set<string>(), providerIds = new Set<string>()
-  for (const key of draft.keys) {
-    if (!/^[a-f0-9-]{36}$/.test(key.id) || keyIds.has(key.id)) throw new Error('Key 标识无效或重复')
-    keyIds.add(key.id)
-    if (key.providerId !== undefined) {
-      const pid = key.providerId.trim()
-      if (!pid || pid.length > 100 || providerIds.has(pid)) throw new Error('原有 Provider 标识无效或重复')
-      providerIds.add(pid)
-    }
-    if (!key.label?.trim() || labels.has(key.label.trim()) || key.label.length > 100) throw new Error('Key 名称不能为空或重复')
-    labels.add(key.label.trim())
-    if (typeof key.secret !== 'string' || key.secret.length > 8192) throw new Error('Key 密钥无效')
-    if (!Array.isArray(key.models) || !key.models.length || key.models.length > 100) throw new Error('每把 Key 须有 1–100 个模型')
-    const models = new Set<string>()
-    for (const model of key.models) {
-      const id = model.id?.trim()
-      if (!id || id.length > 200 || models.has(id)) throw new Error('同一 Key 下模型 ID 不能为空或重复')
-      models.add(id)
-      for (const limit of [model.contextWindow, model.maxTokens]) {
-        if (limit !== '' && (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit)))) throw new Error('模型参数须为正整数')
+  const identities = new Set<string>()
+  const keyIds = new Set<string>(), providerIds = new Set<string>()
+  const removedIds = new Set(draft.removedProviderIds)
+  for (const relay of draft.relays) {
+    if (!relay || typeof relay !== 'object' || typeof relay.id !== 'string' || !relay.id.trim()) throw new Error('中转站标识无效')
+    const name = relay.name?.trim()
+    if (!name || relay.name.length > 100) throw new Error('请填写中转站名称（不超过 100 字）')
+    const url = relay.baseUrl?.trim()
+    let parsed: URL
+    try { parsed = new URL(url) } catch { throw new Error('Base URL 无效') }
+    if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash) throw new Error('Base URL 仅支持无账号密码的 HTTP(S) 地址')
+    if (!APIs.has(relay.api)) throw new Error('不支持的 Pi API 协议')
+    const identity = relayIdentity(url, relay.api)
+    if (identities.has(identity)) throw new Error(`中转站「${name}」与另一个中转站的 Base URL 和协议重复`)
+    identities.add(identity)
+    if (!Array.isArray(relay.keys) || !relay.keys.length || relay.keys.length > 20) throw new Error(`中转站「${name}」至少添加一把 Key（最多 20 把）`)
+    const labels = new Set<string>()
+    for (const key of relay.keys) {
+      if (!/^[a-f0-9-]{36}$/.test(key.id) || keyIds.has(key.id)) throw new Error('Key 标识无效或重复')
+      keyIds.add(key.id)
+      const providerId = key.providerId ?? `botchat-${key.id}`
+      if (!providerId.trim() || providerId !== providerId.trim() || providerId.length > 100 || providerIds.has(providerId) || removedIds.has(providerId)) {
+        throw new Error('Provider 标识无效、重复或已标记删除')
       }
-      if (model.contextWindow && model.maxTokens && Number(model.maxTokens) > Number(model.contextWindow)) throw new Error('最大输出不能超过上下文窗口')
+      providerIds.add(providerId)
+      if (!key.label?.trim() || labels.has(key.label.trim()) || key.label.length > 100) throw new Error('同一中转站下 Key 名称不能为空或重复')
+      labels.add(key.label.trim())
+      if (typeof key.secret !== 'string' || key.secret.length > 8192) throw new Error('Key 密钥无效')
+      if (!Array.isArray(key.models) || !key.models.length || key.models.length > 100) throw new Error('每把 Key 须有 1–100 个模型')
+      const models = new Set<string>()
+      for (const model of key.models) {
+        const id = model.id?.trim()
+        if (!id || id.length > 200 || models.has(id)) throw new Error('同一 Key 下模型 ID 不能为空或重复')
+        models.add(id)
+        for (const limit of [model.contextWindow, model.maxTokens]) {
+          if (limit !== '' && (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit)))) throw new Error('模型参数须为正整数')
+        }
+        if (model.contextWindow && model.maxTokens && Number(model.maxTokens) > Number(model.contextWindow)) throw new Error('最大输出不能超过上下文窗口')
+      }
     }
   }
+}
+
+function groupManagedProviders(entries: [string, Record<string, unknown>][]): PiRelayEntry[] {
+  const groups = new Map<string, { baseUrl: string; api: PiRelayApi; entries: [string, Record<string, unknown>][] }>()
+  for (const [id, cfg] of entries) {
+    const baseUrl = typeof cfg.baseUrl === 'string' ? cfg.baseUrl : ''
+    const api = normalizeApi(cfg.api)
+    const key = relayIdentity(baseUrl, api)
+    const group = groups.get(key) ?? { baseUrl, api, entries: [] }
+    group.entries.push([id, cfg])
+    groups.set(key, group)
+  }
+  const ordered = Array.from(groups.entries())
+  return ordered.map(([key, group]) => {
+    const savedName = group.entries.map(([, cfg]) => cfg[RELAY_NAME_FIELD]).find((value) => typeof value === 'string' && value.trim())
+    return {
+      id: stableUuid(key),
+      name: typeof savedName === 'string' ? savedName : deriveRelayName(group.baseUrl, ordered.length),
+      baseUrl: group.baseUrl,
+      api: group.api,
+      keys: group.entries.map(([id, cfg]) => ({
+        id: MANAGED_PROVIDER_ID.test(id) ? id.slice(8) : stableUuid(id),
+        providerId: id,
+        label: String(cfg.name ?? id),
+        hasSecret: Boolean(cfg.apiKey),
+        models: normalizeModels(cfg.models),
+      })),
+    }
+  })
 }
 
 export function inspectRelay(raw: string): PiRelayConfig | null {
@@ -102,7 +164,7 @@ export function inspectRelay(raw: string): PiRelayConfig | null {
   for (const [id, value] of Object.entries(providers)) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const cfg = value as Record<string, unknown>
-    if (/^botchat-[a-f0-9-]{36}$/.test(id)) {
+    if (MANAGED_PROVIDER_ID.test(id) || typeof cfg[RELAY_NAME_FIELD] === 'string') {
       managedEntries.push([id, cfg])
     } else {
       existingProviders.push({
@@ -117,49 +179,42 @@ export function inspectRelay(raw: string): PiRelayConfig | null {
   }
 
   if (managedEntries.length > 0) {
-    const keys = managedEntries.map(([id, cfg]) => ({
-      id: id.slice(8),
-      label: String(cfg.name ?? id),
-      hasSecret: Boolean(cfg.apiKey),
-      models: normalizeModels(cfg.models),
-    }))
-    const first = managedEntries[0][1]
-    const firstBaseUrl = String(first.baseUrl ?? '')
-    const defaultName = firstBaseUrl.toLowerCase().includes('micuapi.ai') ? '米醋 Pi' : 'Pi 中转站'
     return {
       source: 'botchat',
-      name: defaultName,
-      baseUrl: firstBaseUrl,
-      api: normalizeApi(first.api),
-      keys,
+      relays: groupManagedProviders(managedEntries),
       ...(existingProviders.length > 0 ? { existingProviders } : {}),
     }
   }
 
-  if (existingProviders.length > 0) {
-    // Load the primary existing provider (and any sibling providers sharing the same baseUrl & api) into the editor.
-    const primary = existingProviders[0]
-    const grouped = existingProviders.filter(
-      (p) => p.baseUrl === primary.baseUrl && normalizeApi(p.api) === normalizeApi(primary.api),
-    )
+  const isEditable = (p: PiExistingProvider) => /^https?:\/\//i.test(p.baseUrl.trim()) && APIs.has(p.api as PiRelayApi) && p.models.length > 0
+  const primary = existingProviders.find(isEditable)
+  if (primary) {
+    // Configs containing only model overrides or unsupported provider types stay untouched.
+    const identity = relayIdentity(primary.baseUrl, normalizeApi(primary.api))
+    const grouped = existingProviders.filter((p) => isEditable(p) && relayIdentity(p.baseUrl, normalizeApi(p.api)) === identity)
     const others = existingProviders.filter((p) => !grouped.includes(p))
     return {
       source: 'existing',
-      name: primary.name || primary.providerId,
-      baseUrl: primary.baseUrl,
-      api: normalizeApi(primary.api),
-      keys: grouped.map((p) => ({
-        id: stableUuid(p.providerId),
-        providerId: p.providerId,
-        label: p.name || p.providerId,
-        hasSecret: p.hasSecret,
-        models: p.models.length > 0 ? p.models : [{ id: '', contextWindow: '', maxTokens: '', reasoning: false }],
-      })),
+      relays: [
+        {
+          id: stableUuid(`${normalizeApi(primary.api)}|${normalizeBaseUrl(primary.baseUrl)}`),
+          name: primary.name || primary.providerId,
+          baseUrl: primary.baseUrl,
+          api: normalizeApi(primary.api),
+          keys: grouped.map((p) => ({
+            id: stableUuid(p.providerId),
+            providerId: p.providerId,
+            label: p.name || p.providerId,
+            hasSecret: p.hasSecret,
+            models: p.models,
+          })),
+        },
+      ],
       ...(others.length > 0 ? { existingProviders: others } : {}),
     }
   }
 
-  return null
+  return existingProviders.length > 0 ? { relays: [], existingProviders } : null
 }
 
 export function buildRelay(raw: string, draft: PiRelayDraft): string {
@@ -167,7 +222,7 @@ export function buildRelay(raw: string, draft: PiRelayDraft): string {
   const existing = parse(raw)
   const old = providersOf(existing)
   const providers: Record<string, unknown> = { ...old }
-  for (const id of Object.keys(providers)) if (/^botchat-[a-f0-9-]{36}$/.test(id)) delete providers[id]
+  // Preserve providers added since the editor loaded unless explicitly removed.
   if (Array.isArray(draft.removedProviderIds)) {
     for (const pid of draft.removedProviderIds) {
       if (typeof pid === 'string' && pid.trim() && Object.prototype.hasOwnProperty.call(providers, pid.trim())) {
@@ -175,55 +230,59 @@ export function buildRelay(raw: string, draft: PiRelayDraft): string {
       }
     }
   }
-  for (const key of draft.keys) {
-    const id = key.providerId?.trim() || `botchat-${key.id}`
-    const prevRaw = old[id]
-    const previous = prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? (prevRaw as Record<string, unknown>) : undefined
-    const secret = key.secret.trim() || (typeof previous?.apiKey === 'string' ? previous.apiKey : '')
-    if (!secret) throw new Error(`请填写 ${key.label} 的密钥`)
-    const prevModels = new Map<string, Record<string, unknown>>()
-    if (Array.isArray(previous?.models)) {
-      for (const item of previous.models) {
-        if (item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>).id === 'string') {
-          prevModels.set((item as Record<string, unknown>).id as string, item as Record<string, unknown>)
+  for (const relay of draft.relays) {
+    for (const key of relay.keys) {
+      const id = key.providerId ?? `botchat-${key.id}`
+      const prevRaw = Object.hasOwn(old, id) ? old[id] : undefined
+      const previous = prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) ? (prevRaw as Record<string, unknown>) : undefined
+      const secret = key.secret.trim() || (typeof previous?.apiKey === 'string' ? previous.apiKey : '')
+      if (!secret) throw new Error(`请填写 ${key.label} 的密钥`)
+      const prevModels = new Map<string, Record<string, unknown>>()
+      if (Array.isArray(previous?.models)) {
+        for (const item of previous.models) {
+          if (item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>).id === 'string') {
+            prevModels.set((item as Record<string, unknown>).id as string, item as Record<string, unknown>)
+          }
         }
       }
+      const nextProvider: Record<string, unknown> = {
+        ...(previous ?? {}),
+        name: key.label.trim(),
+        // Extra provider fields are ignored by Pi; this keeps relay names separate from key names.
+        [RELAY_NAME_FIELD]: relay.name.trim(),
+        baseUrl: relay.baseUrl.trim(),
+        api: relay.api,
+        apiKey: secret,
+        models: key.models.map((m) => {
+          const modelId = m.id.trim()
+          const prevModel = prevModels.get(modelId)
+          const resolvedName =
+            (typeof m.name === 'string' && m.name.trim()) ||
+            (typeof prevModel?.name === 'string' && prevModel.name.trim()) ||
+            modelId
+          const nextModel: Record<string, unknown> = {
+            ...(prevModel ?? {}),
+            id: modelId,
+            name: resolvedName,
+            reasoning: m.reasoning,
+          }
+          if (m.imageInput === true || (m.imageInput === false && (!prevModel || Array.isArray(prevModel.input)))) {
+            const prevInput = Array.isArray(prevModel?.input)
+              ? prevModel.input.filter((item): item is string => typeof item === 'string')
+              : ['text']
+            const base = prevInput.filter((item) => item.toLowerCase() !== 'image')
+            if (!base.some((item) => item.toLowerCase() === 'text')) base.unshift('text')
+            nextModel.input = m.imageInput ? [...base, 'image'] : base
+          }
+          if (m.contextWindow) nextModel.contextWindow = Number(m.contextWindow)
+          else delete nextModel.contextWindow
+          if (m.maxTokens) nextModel.maxTokens = Number(m.maxTokens)
+          else delete nextModel.maxTokens
+          return nextModel
+        }),
+      }
+      Object.defineProperty(providers, id, { value: nextProvider, enumerable: true, configurable: true, writable: true })
     }
-    const nextProvider: Record<string, unknown> = {
-      ...(previous ?? {}),
-      name: key.label.trim(),
-      baseUrl: draft.baseUrl.trim(),
-      api: draft.api,
-      apiKey: secret,
-      models: key.models.map((m) => {
-        const modelId = m.id.trim()
-        const prevModel = prevModels.get(modelId)
-        const resolvedName =
-          (typeof m.name === 'string' && m.name.trim()) ||
-          (typeof prevModel?.name === 'string' && prevModel.name.trim()) ||
-          modelId
-        const nextModel: Record<string, unknown> = {
-          ...(prevModel ?? {}),
-          id: modelId,
-          name: resolvedName,
-          reasoning: m.reasoning,
-        }
-        if (typeof m.imageInput === 'boolean') {
-          const prevInput = Array.isArray(prevModel?.input)
-            ? prevModel.input.filter((item): item is string => typeof item === 'string')
-            : ['text']
-          const base = prevInput.filter((item) => item.toLowerCase() !== 'image')
-          if (!base.some((item) => item.toLowerCase() === 'text')) base.unshift('text')
-          nextModel.input = m.imageInput ? [...base, 'image'] : base
-        }
-        if (m.contextWindow) nextModel.contextWindow = Number(m.contextWindow)
-        else delete nextModel.contextWindow
-        if (m.maxTokens) nextModel.maxTokens = Number(m.maxTokens)
-        else delete nextModel.maxTokens
-        return nextModel
-      }),
-    }
-    providers[id] = nextProvider
   }
   return JSON.stringify({ ...existing, providers }, null, 2) + '\n'
 }

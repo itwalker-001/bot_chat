@@ -1,4 +1,4 @@
-import type { PiExistingProvider, PiRelayApi, PiRelayDraft, PiRelayModel } from './ipc'
+import type { PiRelayApi, PiRelayDraft, PiRelayEntryDraft, PiRelayModel } from './ipc'
 
 export interface PiRelayPresetDefinition {
   name: string
@@ -18,20 +18,26 @@ export type PiRelayConfigSource = 'botchat' | 'existing' | 'empty'
 
 export interface ApplyPiMicuPresetInput {
   draft: PiRelayDraft
-  configSource: PiRelayConfigSource
-  otherProviders: PiExistingProvider[]
   createId: () => string
 }
 
 export interface ApplyPiMicuPresetResult {
   draft: PiRelayDraft
-  configSource: PiRelayConfigSource
-  otherProviders: PiExistingProvider[]
   notice: { tone: 'success' | 'warning'; text: string }
 }
 
-function createEmptyPiModel(): PiRelayModel {
+export function createEmptyPiModel(): PiRelayModel {
   return { id: '', contextWindow: '', maxTokens: '', reasoning: false, imageInput: false }
+}
+
+export function createBlankPiRelay(createId: () => string, name = 'Pi 中转站'): PiRelayEntryDraft {
+  return {
+    id: createId(),
+    name,
+    baseUrl: '',
+    api: 'openai-completions',
+    keys: [],
+  }
 }
 
 function isMicuBaseUrl(baseUrl: string): boolean {
@@ -54,111 +60,69 @@ function makeUniqueKeyLabel(baseLabel: string, existingLabels: string[]): string
 }
 
 export function applyPiMicuPreset(input: ApplyPiMicuPresetInput): ApplyPiMicuPresetResult {
-  const { draft, configSource, otherProviders, createId } = input
+  const { draft, createId } = input
+  const relays = draft.relays ?? []
 
-  // When the editor currently holds auto-loaded non-BotChat host providers (e.g. magpie),
-  // move them to otherProviders instead of overwriting their baseUrl/api in place.
-  if (configSource === 'existing') {
-    const preservedMap = new Map<string, PiExistingProvider>()
-    for (const provider of otherProviders) {
-      preservedMap.set(provider.providerId, provider)
-    }
-    for (const key of draft.keys) {
-      const pid = key.providerId?.trim()
-      if (!pid || preservedMap.has(pid)) continue
-      preservedMap.set(pid, {
-        providerId: pid,
-        name: key.label.trim() || pid,
-        baseUrl: draft.baseUrl,
-        api: draft.api,
-        hasSecret: Boolean(key.hasSecret),
-        models: key.models,
-      })
-    }
-    return {
-      configSource: 'botchat',
-      otherProviders: Array.from(preservedMap.values()),
-      draft: {
-        name: PI_MICU_PRESET.name,
-        baseUrl: PI_MICU_PRESET.baseUrl,
-        api: PI_MICU_PRESET.api,
-        keys: [
-          {
-            id: createId(),
-            label: PI_MICU_PRESET.keyLabel,
-            secret: '',
-            hasSecret: false,
-            models: [createEmptyPiModel()],
-          },
-        ],
-        removedProviderIds: draft.removedProviderIds ?? [],
-      },
-      notice: {
-        tone: 'success',
-        text: '已载入「米醋 Pi」预设，主机原有 Provider 已保留在下方列表（保存时不会覆盖）。请填入 API Key 与模型 ID 后预览并应用。',
-      },
-    }
-  }
-
-  // Already configured for Micu with at least one key: append an additional Micu key.
-  if (isMicuBaseUrl(draft.baseUrl) && draft.keys.length > 0) {
+  // Already have a Micu relay: append an additional key to it instead of adding a second relay.
+  const micuRelay = relays.find((relay) => isMicuBaseUrl(relay.baseUrl))
+  if (micuRelay) {
     const nextLabel = makeUniqueKeyLabel(
       PI_MICU_PRESET.keyLabel,
-      draft.keys.map((k) => k.label),
+      micuRelay.keys.map((k) => k.label),
     )
     return {
-      configSource: 'botchat',
-      otherProviders,
       draft: {
         ...draft,
-        name: draft.name.trim() || PI_MICU_PRESET.name,
-        keys: [
-          ...draft.keys,
-          {
-            id: createId(),
-            label: nextLabel,
-            secret: '',
-            hasSecret: false,
-            models: [createEmptyPiModel()],
-          },
-        ],
+        relays: relays.map((relay) =>
+          relay.id === micuRelay.id
+            ? {
+                ...relay,
+                keys: [
+                  ...relay.keys,
+                  {
+                    id: createId(),
+                    label: nextLabel,
+                    secret: '',
+                    hasSecret: false,
+                    models: [createEmptyPiModel()],
+                  },
+                ],
+              }
+            : relay,
+        ),
       },
       notice: {
         tone: 'success',
-        text: `已新增一把「${nextLabel}」Key，请填入 API Key 与模型 ID 后预览并应用。`,
+        text: `已在「${micuRelay.name.trim() || PI_MICU_PRESET.name}」新增一把「${nextLabel}」Key，请填入 API Key 与模型 ID 后预览并应用。`,
       },
     }
   }
 
-  const nextKeys =
-    draft.keys.length > 0
-      ? draft.keys
-      : [
-          {
-            id: createId(),
-            label: PI_MICU_PRESET.keyLabel,
-            secret: '',
-            hasSecret: false,
-            models: [createEmptyPiModel()],
-          },
-        ]
-
   return {
-    configSource: 'botchat',
-    otherProviders,
     draft: {
       ...draft,
-      name: PI_MICU_PRESET.name,
-      baseUrl: PI_MICU_PRESET.baseUrl,
-      api: PI_MICU_PRESET.api,
-      keys: nextKeys,
+      relays: [
+        ...relays,
+        {
+          id: createId(),
+          name: PI_MICU_PRESET.name,
+          baseUrl: PI_MICU_PRESET.baseUrl,
+          api: PI_MICU_PRESET.api,
+          keys: [
+            {
+              id: createId(),
+              label: PI_MICU_PRESET.keyLabel,
+              secret: '',
+              hasSecret: false,
+              models: [createEmptyPiModel()],
+            },
+          ],
+        },
+      ],
     },
     notice: {
       tone: 'success',
-      text:
-        draft.keys.length > 0
-          ? '已填入「米醋 Pi」预设连接参数，请核对 Key 与模型后预览并应用。'
-          : '已载入「米醋 Pi」预设，请填入 API Key 与模型 ID 后预览并应用。',
+      text: '已添加「米醋 Pi」中转站，请填入 API Key 与模型 ID 后预览并应用。',
     },
   }
 }

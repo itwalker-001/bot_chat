@@ -6138,13 +6138,17 @@ body.is-dragging-project * {
 }
 .pi-relay-section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 .pi-relay-section-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 8px;
 }
 .pi-relay-count-pill {
@@ -6191,11 +6195,33 @@ body.is-dragging-project * {
   color: var(--text-muted);
 }
 
+.pi-relay-relays-list,
 .pi-relay-keys-list {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.pi-relay-empty-inline { padding: 14px; }
+.pi-relay-review-relays {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pi-relay-review-relays > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.pi-relay-review-relays strong { color: var(--text-primary); }
 .pi-relay-key-card {
   display: flex;
   flex-direction: column;

@@ -65,19 +65,27 @@ export interface PiExistingProvider {
   hasSecret: boolean
   models: PiRelayModel[]
 }
-export interface PiRelayConfig {
-  source?: 'botchat' | 'existing'
+export interface PiRelayEntry {
+  id: string
   name: string
   baseUrl: string
   api: PiRelayApi
   keys: (PiRelayKey & { hasSecret: boolean })[]
-  existingProviders?: PiExistingProvider[]
 }
-export interface PiRelayDraft {
+export interface PiRelayEntryDraft {
+  id: string
   name: string
   baseUrl: string
   api: PiRelayApi
   keys: (PiRelayKey & { secret: string; hasSecret?: boolean })[]
+}
+export interface PiRelayConfig {
+  source?: 'botchat' | 'existing'
+  relays: PiRelayEntry[]
+  existingProviders?: PiExistingProvider[]
+}
+export interface PiRelayDraft {
+  relays: PiRelayEntryDraft[]
   removedProviderIds?: string[]
 }
 

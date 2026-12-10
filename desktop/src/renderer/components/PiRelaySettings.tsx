@@ -18,9 +18,14 @@ import {
   Wand2,
 } from 'lucide-react'
 import type { EngineId, HostConfig } from '../../shared/types'
-import type { PiExistingProvider, PiRelayDraft, PiRelayModel } from '../../shared/ipc'
+import type { PiExistingProvider, PiRelayDraft, PiRelayEntryDraft, PiRelayModel } from '../../shared/ipc'
 import type { CliRelayEngine } from '../../shared/cli-relay'
-import { applyPiMicuPreset, type PiRelayConfigSource } from '../../shared/pi-relay-preset'
+import {
+  applyPiMicuPreset,
+  createBlankPiRelay,
+  createEmptyPiModel,
+  type PiRelayConfigSource,
+} from '../../shared/pi-relay-preset'
 import { CliAdapterRelayPanel } from './CliAdapterRelayPanel'
 import { EngineIcon, RelayBrandIcon } from './ModelFields'
 import { Tooltip } from './Tooltip'
@@ -35,8 +40,49 @@ const ADAPTER_TABS: { id: AdapterTabId; label: string }[] = [
   { id: 'codex', label: 'Codex' },
 ]
 
-const emptyModel = (): PiRelayModel => ({ id: '', contextWindow: '', maxTokens: '', reasoning: false, imageInput: false })
-const blank = (): PiRelayDraft => ({ name: 'Pi 中转站', baseUrl: '', api: 'openai-completions', keys: [], removedProviderIds: [] })
+const emptyDraft = (): PiRelayDraft => ({ relays: [], removedProviderIds: [] })
+const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, '')
+const positive = (n: string) => !n || (/^[1-9]\d*$/.test(n) && Number.isSafeInteger(Number(n)))
+
+function relayLabel(relay: PiRelayEntryDraft) {
+  return relay.name.trim() || '未命名中转站'
+}
+
+function draftError(draft: PiRelayDraft): string {
+  if (!draft.relays.length && !draft.removedProviderIds?.length) return '请至少添加一个中转站'
+  const identities = new Set<string>()
+  for (const relay of draft.relays) {
+    const name = relayLabel(relay)
+    if (!relay.name.trim()) return '请填写中转站名称'
+    if (!/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/i.test(relay.baseUrl.trim())) return `「${name}」的 Base URL 无效`
+    const identity = `${relay.api}|${normalizeBaseUrl(relay.baseUrl)}`
+    if (identities.has(identity)) return `「${name}」与另一个中转站的 Base URL 和协议重复`
+    identities.add(identity)
+    if (!relay.keys.length) return `「${name}」请至少添加一把 Key`
+    const labels = relay.keys.map((k) => k.label.trim())
+    if (labels.some((l) => !l) || new Set(labels).size !== labels.length) return `「${name}」的 Key 名称不能为空或重复`
+    if (relay.keys.some((k) => !k.hasSecret && !k.secret.trim())) return `请为「${name}」中新建的 Key 填写密钥`
+    if (
+      relay.keys.some(
+        (k) =>
+          !k.models.length ||
+          k.models.some((m) => !m.id.trim()) ||
+          new Set(k.models.map((m) => m.id.trim())).size !== k.models.length,
+      )
+    ) return `「${name}」每把 Key 须配置至少一个模型且 ID 不重复`
+    if (
+      relay.keys.some((k) =>
+        k.models.some(
+          (m) =>
+            !positive(m.contextWindow) ||
+            !positive(m.maxTokens) ||
+            (m.contextWindow && m.maxTokens && Number(m.maxTokens) > Number(m.contextWindow)),
+        ),
+      )
+    ) return `「${name}」模型参数须为正整数，且最大输出不得超过上下文窗口`
+  }
+  return ''
+}
 
 export function PiRelaySettings({
   hosts,
@@ -49,7 +95,8 @@ export function PiRelaySettings({
 }) {
   const [hostId, setHostId] = useState('local')
   const [activeAdapter, setActiveAdapter] = useState<AdapterTabId>('pi')
-  const [draft, setDraft] = useState<PiRelayDraft>(blank)
+  const [draft, setDraft] = useState<PiRelayDraft>(emptyDraft)
+  const [newRelayId, setNewRelayId] = useState<string | null>(null)
   const [configSource, setConfigSource] = useState<PiRelayConfigSource>('empty')
   const [otherProviders, setOtherProviders] = useState<PiExistingProvider[]>([])
   const [pendingRemovedProviders, setPendingRemovedProviders] = useState<PiExistingProvider[]>([])
@@ -73,7 +120,7 @@ export function PiRelaySettings({
     setVisibleSecrets({})
     if (host.kind === 'remote' && host.status !== 'connected') {
       setLoading(false)
-      setDraft(blank())
+      setDraft(emptyDraft())
       setConfigSource('empty')
       setOtherProviders([])
       return
@@ -85,30 +132,33 @@ export function PiRelaySettings({
         if (cancelled) return
         if (config) {
           setDraft({
-            name: config.name,
-            baseUrl: config.baseUrl,
-            api: config.api,
-            keys: config.keys.map((k) => ({
-              id: k.id,
-              providerId: k.providerId,
-              label: k.label,
-              secret: '',
-              hasSecret: k.hasSecret,
-              models: k.models,
+            relays: config.relays.map((relay) => ({
+              id: relay.id,
+              name: relay.name,
+              baseUrl: relay.baseUrl,
+              api: relay.api,
+              keys: relay.keys.map((k) => ({
+                id: k.id,
+                providerId: k.providerId,
+                label: k.label,
+                secret: '',
+                hasSecret: k.hasSecret,
+                models: k.models,
+              })),
             })),
             removedProviderIds: [],
           })
-          setConfigSource(config.source ?? 'botchat')
+          setConfigSource(config.source ?? 'empty')
           setOtherProviders(config.existingProviders ?? [])
         } else {
-          setDraft(blank())
+          setDraft(emptyDraft())
           setConfigSource('empty')
           setOtherProviders([])
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setDraft(blank())
+          setDraft(emptyDraft())
           setConfigSource('empty')
           setOtherProviders([])
           setNotice({ tone: 'error', text: String(err) })
@@ -122,28 +172,111 @@ export function PiRelaySettings({
     }
   }, [host?.id, host?.status, open, activeAdapter])
 
-  function updateKey(id: string, patch: Partial<PiRelayDraft['keys'][number]>) {
-    setDraft((d) => ({ ...d, keys: d.keys.map((k) => (k.id === id ? { ...k, ...patch } : k)) }))
+  function updateRelay(relayId: string, patch: Partial<PiRelayEntryDraft>) {
+    setDraft((d) => ({ ...d, relays: d.relays.map((r) => (r.id === relayId ? { ...r, ...patch } : r)) }))
   }
 
-  function updateModel(keyId: string, index: number, patch: Partial<PiRelayModel>) {
+  useEffect(() => {
+    if (!newRelayId) return
+    const field = document.getElementById(`pi-relay-name-${newRelayId}`)
+    field?.focus()
+    setNewRelayId(null)
+  }, [newRelayId])
+
+  function addRelay() {
+    const id = crypto.randomUUID()
     setDraft((d) => ({
       ...d,
-      keys: d.keys.map((k) =>
-        k.id === keyId
-          ? { ...k, models: k.models.map((item, idx) => (idx === index ? { ...item, ...patch } : item)) }
-          : k,
+      relays: [
+        ...d.relays,
+        createBlankPiRelay(() => id, d.relays.length === 0 ? 'Pi 中转站' : `中转站 ${d.relays.length + 1}`),
+      ],
+    }))
+    setNotice(null)
+    setNewRelayId(id)
+  }
+
+  function removeRelay(relay: PiRelayEntryDraft) {
+    const providerIds = relay.keys.map((k) => k.providerId?.trim()).filter((id): id is string => Boolean(id))
+    setDraft((d) => ({
+      ...d,
+      relays: d.relays.filter((r) => r.id !== relay.id),
+      removedProviderIds: Array.from(new Set([...(d.removedProviderIds ?? []), ...providerIds])),
+    }))
+    setVisibleSecrets((prev) => {
+      const next = { ...prev }
+      for (const key of relay.keys) delete next[key.id]
+      return next
+    })
+  }
+
+  function updateKey(relayId: string, keyId: string, patch: Partial<PiRelayEntryDraft['keys'][number]>) {
+    setDraft((d) => ({
+      ...d,
+      relays: d.relays.map((r) =>
+        r.id === relayId ? { ...r, keys: r.keys.map((k) => (k.id === keyId ? { ...k, ...patch } : k)) } : r,
       ),
     }))
   }
 
-  async function handleLookupModel(keyId: string, index: number, modelId: string) {
+  function updateModel(relayId: string, keyId: string, index: number, patch: Partial<PiRelayModel>) {
+    setDraft((d) => ({
+      ...d,
+      relays: d.relays.map((r) =>
+        r.id === relayId
+          ? {
+              ...r,
+              keys: r.keys.map((k) =>
+                k.id === keyId
+                  ? { ...k, models: k.models.map((item, idx) => (idx === index ? { ...item, ...patch } : item)) }
+                  : k,
+              ),
+            }
+          : r,
+      ),
+    }))
+  }
+
+  function addKey(relayId: string) {
+    setDraft((d) => ({
+      ...d,
+      relays: d.relays.map((r) =>
+        r.id === relayId
+          ? {
+              ...r,
+              keys: [
+                ...r.keys,
+                {
+                  id: crypto.randomUUID(),
+                  label: r.keys.length ? `${r.name.trim() || 'Key'} ${r.keys.length + 1}` : r.name.trim() || 'Key 1',
+                  secret: '',
+                  hasSecret: false,
+                  models: [createEmptyPiModel()],
+                },
+              ],
+            }
+          : r,
+      ),
+    }))
+  }
+
+  function removeKey(relayId: string, key: PiRelayEntryDraft['keys'][number]) {
+    setDraft((d) => ({
+      ...d,
+      relays: d.relays.map((r) => (r.id === relayId ? { ...r, keys: r.keys.filter((k) => k.id !== key.id) } : r)),
+      removedProviderIds: key.providerId
+        ? Array.from(new Set([...(d.removedProviderIds ?? []), key.providerId]))
+        : d.removedProviderIds,
+    }))
+  }
+
+  async function handleLookupModel(relayId: string, keyId: string, index: number, modelId: string) {
     const trimmed = modelId.trim()
     if (!trimmed) {
       setNotice({ tone: 'warning', text: '请先输入模型 ID，再点击「填入模型信息」。' })
       return
     }
-    const token = `${keyId}:${index}`
+    const token = `${relayId}:${keyId}:${index}`
     setLookingUpModel((prev) => ({ ...prev, [token]: true }))
     setNotice(null)
     try {
@@ -152,7 +285,7 @@ export function PiRelaySettings({
         setNotice({ tone: 'warning', text: `models.dev 未找到与「${trimmed}」匹配的模型，请手动填写参数。` })
         return
       }
-      updateModel(keyId, index, {
+      updateModel(relayId, keyId, index, {
         name: info.name,
         contextWindow: info.contextWindow || '',
         maxTokens: info.maxTokens || '',
@@ -171,23 +304,9 @@ export function PiRelaySettings({
     }
   }
 
-  function addKey() {
-    setDraft((d) => ({
-      ...d,
-      keys: [...d.keys, { id: crypto.randomUUID(), label: '', secret: '', hasSecret: false, models: [emptyModel()] }],
-    }))
-  }
-
   function handleApplyMicuPreset() {
-    const next = applyPiMicuPreset({
-      draft,
-      configSource,
-      otherProviders,
-      createId: () => crypto.randomUUID(),
-    })
+    const next = applyPiMicuPreset({ draft, createId: () => crypto.randomUUID() })
     setDraft(next.draft)
-    setConfigSource(next.configSource)
-    setOtherProviders(next.otherProviders)
     setNotice(next.notice)
   }
 
@@ -209,47 +328,9 @@ export function PiRelaySettings({
     }))
   }
 
-  function removeKey(key: PiRelayDraft['keys'][number]) {
-    setDraft((d) => ({
-      ...d,
-      keys: d.keys.filter((k) => k.id !== key.id),
-      removedProviderIds: key.providerId
-        ? Array.from(new Set([...(d.removedProviderIds ?? []), key.providerId]))
-        : d.removedProviderIds,
-    }))
-  }
-
-  const positive = (n: string) => !n || (/^[1-9]\d*$/.test(n) && Number.isSafeInteger(Number(n)))
-  const labels = draft.keys.map((k) => k.label.trim())
-  const error = !draft.name.trim()
-    ? '请填写中转站名称'
-    : !/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/i.test(draft.baseUrl.trim())
-      ? '请输入有效的 HTTP(S) Base URL'
-      : !draft.keys.length
-        ? '请至少添加一把 Key'
-        : labels.some((l) => !l) || new Set(labels).size !== labels.length
-          ? 'Key 名称不能为空或重复'
-          : draft.keys.some((k) => !k.hasSecret && !k.secret.trim())
-            ? '请为新建 Key 填写密钥'
-            : draft.keys.some(
-                  (k) =>
-                    !k.models.length ||
-                    k.models.some((m) => !m.id.trim()) ||
-                    new Set(k.models.map((m) => m.id.trim())).size !== k.models.length,
-                )
-              ? '每把 Key 须配置至少一个模型且 ID 不重复'
-              : draft.keys.some((k) =>
-                    k.models.some(
-                      (m) =>
-                        !positive(m.contextWindow) ||
-                        !positive(m.maxTokens) ||
-                        (m.contextWindow && m.maxTokens && Number(m.maxTokens) > Number(m.contextWindow)),
-                    ),
-                  )
-                ? '模型参数须为正整数，且最大输出不得超过上下文窗口'
-                : ''
-
-  const totalModels = draft.keys.reduce((n, k) => n + k.models.length, 0)
+  const error = draftError(draft)
+  const totalKeys = draft.relays.reduce((n, r) => n + r.keys.length, 0)
+  const totalModels = draft.relays.reduce((n, r) => n + r.keys.reduce((m, k) => m + k.models.length, 0), 0)
   const canProceedReview = !error && !!host && !isRemoteDisconnected && !loading
 
   async function handleApply() {
@@ -263,11 +344,15 @@ export function PiRelaySettings({
       })
       setDraft((d) => ({
         ...d,
-        keys: d.keys.map((k) => ({ ...k, secret: '', hasSecret: true })),
+        relays: d.relays.map((relay) => ({
+          ...relay,
+          keys: relay.keys.map((k) => ({ ...k, providerId: k.providerId ?? `botchat-${k.id}`, secret: '', hasSecret: true })),
+        })),
         removedProviderIds: [],
       }))
       setVisibleSecrets({})
       setPendingRemovedProviders([])
+      setConfigSource(draft.relays.length > 0 ? 'botchat' : 'empty')
       setPhase('edit')
       onModelsChanged?.('pi')
     } catch (err) {
@@ -304,6 +389,7 @@ export function PiRelaySettings({
                 key={h.id}
                 type="button"
                 className={`pi-relay-host-item ${isSelected ? 'selected' : ''}`}
+                disabled={saving}
                 onClick={() => setHostId(h.id)}
               >
                 <span className={`pi-relay-host-icon ${statusClass}`} aria-hidden="true">
@@ -333,6 +419,7 @@ export function PiRelaySettings({
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  disabled={saving}
                   className={`pi-relay-adapter-pill ${active ? 'is-active' : 'is-clickable'}`}
                   onClick={() => setActiveAdapter(tab.id)}
                 >
@@ -392,287 +479,334 @@ export function PiRelaySettings({
                 </span>
               </div>
 
-              <section className="pi-relay-card">
-                <div className="pi-relay-card-head">
-                  <h4>基础连接</h4>
-                  <button
-                    type="button"
-                    className="button-secondary pi-relay-compact-btn"
-                    onClick={handleApplyMicuPreset}
-                  >
-                    <img className="relay-brand-logo" src="./micu-logo.png" alt="" style={{ width: 14, height: 14 }} />
-                    添加米醋预设
-                  </button>
-                </div>
-                <div className="pi-relay-grid-2">
-                  <div>
-                    <label className="field-label" htmlFor="pi-relay-name">
-                      中转站名称
-                    </label>
-                    <input
-                      id="pi-relay-name"
-                      className="field-input"
-                      placeholder="例如：Pi 中转站"
-                      value={draft.name}
-                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="pi-relay-api">
-                      API 协议
-                    </label>
-                    <select
-                      id="pi-relay-api"
-                      className="field-input pi-relay-select"
-                      value={draft.api}
-                      onChange={(e) => setDraft({ ...draft, api: e.target.value as PiRelayDraft['api'] })}
-                    >
-                      <option value="openai-completions">OpenAI Completions</option>
-                      <option value="openai-responses">OpenAI Responses</option>
-                      <option value="anthropic-messages">Anthropic Messages</option>
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="pi-relay-url">
-                    Base URL
-                  </label>
-                  <input
-                    id="pi-relay-url"
-                    type="url"
-                    className="field-input mono-input"
-                    placeholder="https://api.example.com/v1"
-                    value={draft.baseUrl}
-                    onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
-                  />
-                </div>
-              </section>
-
               <section className="pi-relay-section">
                 <div className="pi-relay-section-head">
                   <div className="pi-relay-section-title">
-                    <h4>密钥与模型</h4>
+                    <h4>中转站</h4>
                     <span className="pi-relay-count-pill">
-                      {draft.keys.length} 把 Key · {totalModels} 个模型
+                      {draft.relays.length} 个中转站 · {totalKeys} 把 Key · {totalModels} 个模型
                     </span>
                   </div>
-                  <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addKey}>
-                    <Plus size={14} /> 添加 Key
-                  </button>
+                  <div className="cli-relay-head-actions">
+                    <button
+                      type="button"
+                      className="button-secondary pi-relay-compact-btn"
+                      onClick={handleApplyMicuPreset}
+                    >
+                      <img className="relay-brand-logo" src="./micu-logo.png" alt="" style={{ width: 14, height: 14 }} />
+                      添加米醋预设
+                    </button>
+                    <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addRelay}>
+                      <Plus size={14} /> 添加中转站
+                    </button>
+                  </div>
                 </div>
 
-                {draft.keys.length === 0 ? (
+                {draft.relays.length === 0 ? (
                   <div className="pi-relay-empty-keys">
                     <div className="pi-relay-empty-icon" aria-hidden="true">
                       <KeyRound size={20} />
                     </div>
-                    <p>尚未添加 API Key，请先添加一把 Key 并配置可用模型。</p>
-                    <div className="cli-relay-head-actions">
-                      <button
-                        type="button"
-                        className="button-secondary pi-relay-compact-btn"
-                        onClick={handleApplyMicuPreset}
-                      >
-                        <img className="relay-brand-logo" src="./micu-logo.png" alt="" style={{ width: 14, height: 14 }} />
-                        添加米醋预设
-                      </button>
-                      <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addKey}>
-                        <Plus size={14} /> 添加第一把 Key
-                      </button>
-                    </div>
+                    <p>尚未配置 Pi 中转站，请先添加一个中转站并填写 Base URL、API Key 与模型。</p>
                   </div>
                 ) : (
-                  <div className="pi-relay-keys-list">
-                    {draft.keys.map((key, i) => {
-                      const showSecret = !!visibleSecrets[key.id]
-                      return (
-                        <section className="pi-relay-key-card" key={key.id}>
-                          <div className="pi-relay-key-head">
-                            <div className="pi-relay-key-badge">
-                              <RelayBrandIcon
-                                id={key.providerId}
-                                name={key.label || draft.name}
-                                baseUrl={draft.baseUrl}
-                                size={15}
-                                fallback={<KeyRound size={13} />}
-                              />
-                              <span>{key.providerId ? `原有配置 · ${key.providerId}` : `Key #${i + 1}`}</span>
-                              {key.label.trim() && key.label.trim() !== key.providerId && (
-                                <span className="pi-relay-key-label-tag">{key.label.trim()}</span>
-                              )}
-                              {key.hasSecret && (
-                                <span className="pi-relay-secret-saved-tag">已保存密钥</span>
-                              )}
-                            </div>
-                            <Tooltip content="删除此 Key"><button
-                              type="button"
-                              className="remote-host-icon-btn is-danger"
-                              aria-label="删除 Key"
-                              onClick={() => removeKey(key)}
-                            >
-                              <Trash2 size={14} />
-                            </button></Tooltip>
+                  <div className="pi-relay-relays-list">
+                    {draft.relays.map((relay, relayIndex) => (
+                      <section className="pi-relay-card" key={relay.id}>
+                        <div className="pi-relay-card-head">
+                          <div className="pi-relay-section-title">
+                            <RelayBrandIcon
+                              id={relay.id}
+                              name={relay.name || 'Pi 中转站'}
+                              baseUrl={relay.baseUrl}
+                              size={15}
+                              fallback={<Server size={14} />}
+                            />
+                            <h4>{relayLabel(relay)}</h4>
+                            <span className="pi-relay-count-pill">
+                              中转站 {relayIndex + 1} · {relay.keys.length} 把 Key
+                            </span>
                           </div>
-
-                          <div className="pi-relay-grid-2">
-                            <div>
-                              <label className="field-label">Key 名称</label>
-                              <input
-                                className="field-input"
-                                value={key.label}
-                                placeholder={`Key ${i + 1}`}
-                                onChange={(e) => updateKey(key.id, { label: e.target.value })}
-                              />
-                            </div>
-                            <div>
-                              <label className="field-label">密钥 (API Key)</label>
-                              <div className="password-wrap">
-                                <input
-                                  type={showSecret ? 'text' : 'password'}
-                                  autoComplete="off"
-                                  className="field-input mono-input"
-                                  value={key.secret}
-                                  placeholder={key.hasSecret ? '已保存原密钥，留空则继续保留' : '请输入 API Key'}
-                                  onChange={(e) => updateKey(key.id, { secret: e.target.value })}
-                                />
-                                <button
-                                  type="button"
-                                  className="password-eye"
-                                  aria-label={showSecret ? '隐藏密钥' : '显示密钥'}
-                                  onClick={() =>
-                                    setVisibleSecrets((prev) => ({ ...prev, [key.id]: !prev[key.id] }))
-                                  }
-                                >
-                                  {showSecret ? <EyeOff size={15} /> : <Eye size={15} />}
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="pi-relay-models-wrap">
-                            <div className="pi-relay-models-bar">
-                              <span className="pi-relay-models-title">模型列表</span>
-                              <a
-                                className="pi-relay-models-source"
-                                href="https://models.dev"
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                来源：models.dev <ExternalLink size={11} />
-                              </a>
-                            </div>
-                            {key.models.map((m, index) => {
-                              const lookupToken = `${key.id}:${index}`
-                              const isLookingUp = !!lookingUpModel[lookupToken]
-                              return (
-                                <div className="pi-relay-model-item" key={index}>
-                                  <div className="pi-relay-model-grid">
-                                    <label className="pi-relay-mini-field">
-                                      <span>模型 ID</span>
-                                      <input
-                                        className="field-input mono-input"
-                                        aria-label="模型 ID"
-                                        value={m.id}
-                                        placeholder="例如 gpt-6-sol"
-                                        onChange={(e) => updateModel(key.id, index, { id: e.target.value })}
-                                      />
-                                    </label>
-                                    <label className="pi-relay-mini-field">
-                                      <span>显示名</span>
-                                      <input
-                                        className="field-input"
-                                        aria-label="显示名"
-                                        value={m.name ?? ''}
-                                        placeholder="可选，默认同 ID"
-                                        onChange={(e) => updateModel(key.id, index, { name: e.target.value })}
-                                      />
-                                    </label>
-                                    <div className="pi-relay-model-side-actions">
-                                      <Tooltip content="从 models.dev 自动填入显示名、上下文窗口、最大输出与能力"><button
-                                        type="button"
-                                        className="button-secondary pi-relay-lookup-btn"
-                                        disabled={!m.id.trim() || isLookingUp}
-                                        onClick={() => void handleLookupModel(key.id, index, m.id)}
-                                      >
-                                        {isLookingUp ? <Loader2 size={12} className="spin" /> : <Wand2 size={12} />}
-                                        {isLookingUp ? '查询中…' : '填入信息'}
-                                      </button></Tooltip>
-                                      <Tooltip content="删除模型"><button
-                                        type="button"
-                                        className="remote-host-icon-btn is-danger pi-relay-model-del"
-                                        aria-label="删除模型"
-                                        onClick={() =>
-                                          updateKey(key.id, { models: key.models.filter((_, idx) => idx !== index) })
-                                        }
-                                      >
-                                        <Trash2 size={13} />
-                                      </button></Tooltip>
-                                    </div>
-                                  </div>
-
-                                  <div className="pi-relay-model-grid">
-                                    <label className="pi-relay-mini-field">
-                                      <span>上下文窗口</span>
-                                      <input
-                                        className="field-input mono-input"
-                                        aria-label="上下文窗口"
-                                        inputMode="numeric"
-                                        placeholder="默认 128000"
-                                        value={m.contextWindow}
-                                        onChange={(e) => updateModel(key.id, index, { contextWindow: e.target.value })}
-                                      />
-                                    </label>
-                                    <label className="pi-relay-mini-field">
-                                      <span>最大输出</span>
-                                      <input
-                                        className="field-input mono-input"
-                                        aria-label="最大输出"
-                                        inputMode="numeric"
-                                        placeholder="默认 16384"
-                                        value={m.maxTokens}
-                                        onChange={(e) => updateModel(key.id, index, { maxTokens: e.target.value })}
-                                      />
-                                    </label>
-                                    <div className="pi-relay-mini-field">
-                                      <span>能力</span>
-                                      <div className="pi-relay-cap-group" role="group" aria-label="模型能力">
-                                        <Tooltip content="推理 / 思考" description={m.reasoning ? '已开启' : '未开启'}><button
-                                          type="button"
-                                          role="checkbox"
-                                          aria-checked={m.reasoning}
-                                          aria-label="推理 / 思考"
-                                          className={`pi-relay-cap-icon-btn ${m.reasoning ? 'is-on' : ''}`}
-                                          onClick={() => updateModel(key.id, index, { reasoning: !m.reasoning })}
-                                        >
-                                          <Brain size={14} />
-                                        </button></Tooltip>
-                                        <Tooltip content="图片输入" description={m.imageInput ? '已开启' : '未开启'}><button
-                                          type="button"
-                                          role="checkbox"
-                                          aria-checked={!!m.imageInput}
-                                          aria-label="图片输入"
-                                          className={`pi-relay-cap-icon-btn ${m.imageInput ? 'is-on' : ''}`}
-                                          onClick={() => updateModel(key.id, index, { imageInput: !m.imageInput })}
-                                        >
-                                          <ImageIcon size={14} />
-                                        </button></Tooltip>
-                                      </div>
-                                    </div>
-                                  </div>
-                                </div>
-                              )
-                            })}
+                          <Tooltip content="删除此中转站" description="确认应用后从目标主机移除">
                             <button
                               type="button"
-                              className="text-button pi-relay-add-model-btn"
-                              onClick={() => updateKey(key.id, { models: [...key.models, emptyModel()] })}
+                              className="remote-host-icon-btn is-danger"
+                              aria-label={`删除中转站 ${relayLabel(relay)}`}
+                              onClick={() => removeRelay(relay)}
                             >
-                              <Plus size={13} /> 添加模型
+                              <Trash2 size={14} />
+                            </button>
+                          </Tooltip>
+                        </div>
+
+                        <div className="pi-relay-grid-2">
+                          <div>
+                            <label className="field-label" htmlFor={`pi-relay-name-${relay.id}`}>中转站名称</label>
+                            <input
+                              id={`pi-relay-name-${relay.id}`}
+                              className="field-input"
+                              placeholder="例如：Pi 中转站"
+                              value={relay.name}
+                              onChange={(e) => updateRelay(relay.id, { name: e.target.value })}
+                            />
+                          </div>
+                          <div>
+                            <label className="field-label" htmlFor={`pi-relay-api-${relay.id}`}>API 协议</label>
+                            <select
+                              id={`pi-relay-api-${relay.id}`}
+                              className="field-input pi-relay-select"
+                              value={relay.api}
+                              onChange={(e) => updateRelay(relay.id, { api: e.target.value as PiRelayEntryDraft['api'] })}
+                            >
+                              <option value="openai-completions">OpenAI Completions</option>
+                              <option value="openai-responses">OpenAI Responses</option>
+                              <option value="anthropic-messages">Anthropic Messages</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="field-label" htmlFor={`pi-relay-url-${relay.id}`}>Base URL</label>
+                          <input
+                            id={`pi-relay-url-${relay.id}`}
+                            type="url"
+                            className="field-input mono-input"
+                            placeholder="https://api.example.com/v1"
+                            value={relay.baseUrl}
+                            onChange={(e) => updateRelay(relay.id, { baseUrl: e.target.value })}
+                          />
+                        </div>
+
+                        <div className="pi-relay-section">
+                          <div className="pi-relay-section-head">
+                            <div className="pi-relay-section-title">
+                              <h4>密钥与模型</h4>
+                            </div>
+                            <button
+                              type="button"
+                              className="button-secondary pi-relay-compact-btn"
+                              onClick={() => addKey(relay.id)}
+                            >
+                              <Plus size={14} /> 添加 Key
                             </button>
                           </div>
-                        </section>
-                      )
-                    })}
+
+                          {relay.keys.length === 0 ? (
+                            <div className="pi-relay-empty-keys pi-relay-empty-inline">
+                              <p>该中转站尚未添加 API Key，请先添加一把 Key 并配置可用模型。</p>
+                              <button
+                                type="button"
+                                className="button-secondary pi-relay-compact-btn"
+                                onClick={() => addKey(relay.id)}
+                              >
+                                <Plus size={14} /> 添加第一把 Key
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="pi-relay-keys-list">
+                              {relay.keys.map((key, i) => {
+                                const showSecret = !!visibleSecrets[key.id]
+                                return (
+                                  <section className="pi-relay-key-card" key={key.id}>
+                                    <div className="pi-relay-key-head">
+                                      <div className="pi-relay-key-badge">
+                                        <RelayBrandIcon
+                                          id={key.providerId}
+                                          name={key.label || relay.name}
+                                          baseUrl={relay.baseUrl}
+                                          size={15}
+                                          fallback={<KeyRound size={13} />}
+                                        />
+                                        <span>{key.providerId && key.providerId !== `botchat-${key.id}` ? `原有配置 · ${key.providerId}` : `Key #${i + 1}`}</span>
+                                        {key.label.trim() && key.label.trim() !== key.providerId && (
+                                          <span className="pi-relay-key-label-tag">{key.label.trim()}</span>
+                                        )}
+                                        {key.hasSecret && (
+                                          <span className="pi-relay-secret-saved-tag">已保存密钥</span>
+                                        )}
+                                      </div>
+                                      <Tooltip content="删除此 Key"><button
+                                        type="button"
+                                        className="remote-host-icon-btn is-danger"
+                                        aria-label="删除 Key"
+                                        onClick={() => removeKey(relay.id, key)}
+                                      >
+                                        <Trash2 size={14} />
+                                      </button></Tooltip>
+                                    </div>
+
+                                    <div className="pi-relay-grid-2">
+                                      <div>
+                                        <label className="field-label">Key 名称</label>
+                                        <input
+                                          className="field-input"
+                                          value={key.label}
+                                          placeholder={`Key ${i + 1}`}
+                                          onChange={(e) => updateKey(relay.id, key.id, { label: e.target.value })}
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="field-label">密钥 (API Key)</label>
+                                        <div className="password-wrap">
+                                          <input
+                                            type={showSecret ? 'text' : 'password'}
+                                            autoComplete="off"
+                                            className="field-input mono-input"
+                                            value={key.secret}
+                                            placeholder={key.hasSecret ? '已保存原密钥，留空则继续保留' : '请输入 API Key'}
+                                            onChange={(e) => updateKey(relay.id, key.id, { secret: e.target.value })}
+                                          />
+                                          <button
+                                            type="button"
+                                            className="password-eye"
+                                            aria-label={showSecret ? '隐藏密钥' : '显示密钥'}
+                                            onClick={() =>
+                                              setVisibleSecrets((prev) => ({ ...prev, [key.id]: !prev[key.id] }))
+                                            }
+                                          >
+                                            {showSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div className="pi-relay-models-wrap">
+                                      <div className="pi-relay-models-bar">
+                                        <span className="pi-relay-models-title">模型列表</span>
+                                        <a
+                                          className="pi-relay-models-source"
+                                          href="https://models.dev"
+                                          target="_blank"
+                                          rel="noreferrer"
+                                        >
+                                          来源：models.dev <ExternalLink size={11} />
+                                        </a>
+                                      </div>
+                                      {key.models.map((m, index) => {
+                                        const lookupToken = `${relay.id}:${key.id}:${index}`
+                                        const isLookingUp = !!lookingUpModel[lookupToken]
+                                        return (
+                                          <div className="pi-relay-model-item" key={index}>
+                                            <div className="pi-relay-model-grid">
+                                              <label className="pi-relay-mini-field">
+                                                <span>模型 ID</span>
+                                                <input
+                                                  className="field-input mono-input"
+                                                  aria-label="模型 ID"
+                                                  value={m.id}
+                                                  placeholder="例如 gpt-6-sol"
+                                                  onChange={(e) => updateModel(relay.id, key.id, index, { id: e.target.value })}
+                                                />
+                                              </label>
+                                              <label className="pi-relay-mini-field">
+                                                <span>显示名</span>
+                                                <input
+                                                  className="field-input"
+                                                  aria-label="显示名"
+                                                  value={m.name ?? ''}
+                                                  placeholder="可选，默认同 ID"
+                                                  onChange={(e) => updateModel(relay.id, key.id, index, { name: e.target.value })}
+                                                />
+                                              </label>
+                                              <div className="pi-relay-model-side-actions">
+                                                <Tooltip content="从 models.dev 自动填入显示名、上下文窗口、最大输出与能力"><button
+                                                  type="button"
+                                                  className="button-secondary pi-relay-lookup-btn"
+                                                  disabled={!m.id.trim() || isLookingUp}
+                                                  onClick={() => void handleLookupModel(relay.id, key.id, index, m.id)}
+                                                >
+                                                  {isLookingUp ? <Loader2 size={12} className="spin" /> : <Wand2 size={12} />}
+                                                  {isLookingUp ? '查询中…' : '填入信息'}
+                                                </button></Tooltip>
+                                                <Tooltip content="删除模型"><button
+                                                  type="button"
+                                                  className="remote-host-icon-btn is-danger pi-relay-model-del"
+                                                  aria-label="删除模型"
+                                                  onClick={() =>
+                                                    updateKey(relay.id, key.id, {
+                                                      models: key.models.filter((_, idx) => idx !== index),
+                                                    })
+                                                  }
+                                                >
+                                                  <Trash2 size={13} />
+                                                </button></Tooltip>
+                                              </div>
+                                            </div>
+
+                                            <div className="pi-relay-model-grid">
+                                              <label className="pi-relay-mini-field">
+                                                <span>上下文窗口</span>
+                                                <input
+                                                  className="field-input mono-input"
+                                                  aria-label="上下文窗口"
+                                                  inputMode="numeric"
+                                                  placeholder="默认 128000"
+                                                  value={m.contextWindow}
+                                                  onChange={(e) =>
+                                                    updateModel(relay.id, key.id, index, { contextWindow: e.target.value })
+                                                  }
+                                                />
+                                              </label>
+                                              <label className="pi-relay-mini-field">
+                                                <span>最大输出</span>
+                                                <input
+                                                  className="field-input mono-input"
+                                                  aria-label="最大输出"
+                                                  inputMode="numeric"
+                                                  placeholder="默认 16384"
+                                                  value={m.maxTokens}
+                                                  onChange={(e) =>
+                                                    updateModel(relay.id, key.id, index, { maxTokens: e.target.value })
+                                                  }
+                                                />
+                                              </label>
+                                              <div className="pi-relay-mini-field">
+                                                <span>能力</span>
+                                                <div className="pi-relay-cap-group" role="group" aria-label="模型能力">
+                                                  <Tooltip content="推理 / 思考" description={m.reasoning ? '已开启' : '未开启'}><button
+                                                    type="button"
+                                                    role="checkbox"
+                                                    aria-checked={m.reasoning}
+                                                    aria-label="推理 / 思考"
+                                                    className={`pi-relay-cap-icon-btn ${m.reasoning ? 'is-on' : ''}`}
+                                                    onClick={() => updateModel(relay.id, key.id, index, { reasoning: !m.reasoning })}
+                                                  >
+                                                    <Brain size={14} />
+                                                  </button></Tooltip>
+                                                  <Tooltip content="图片输入" description={m.imageInput ? '已开启' : '未开启'}><button
+                                                    type="button"
+                                                    role="checkbox"
+                                                    aria-checked={!!m.imageInput}
+                                                    aria-label="图片输入"
+                                                    className={`pi-relay-cap-icon-btn ${m.imageInput ? 'is-on' : ''}`}
+                                                    onClick={() => updateModel(relay.id, key.id, index, { imageInput: !m.imageInput })}
+                                                  >
+                                                    <ImageIcon size={14} />
+                                                  </button></Tooltip>
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        )
+                                      })}
+                                      <button
+                                        type="button"
+                                        className="text-button pi-relay-add-model-btn"
+                                        onClick={() =>
+                                          updateKey(relay.id, key.id, { models: [...key.models, createEmptyPiModel()] })
+                                        }
+                                      >
+                                        <Plus size={13} /> 添加模型
+                                      </button>
+                                    </div>
+                                  </section>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </section>
+                    ))}
                   </div>
                 )}
               </section>
@@ -749,10 +883,8 @@ export function PiRelaySettings({
                     <strong>{host?.name}</strong>
                   </div>
                   <div className="pi-relay-review-item">
-                    <span>中转站 / 协议</span>
-                    <strong>
-                      {draft.name} · {draft.api}
-                    </strong>
+                    <span>中转站</span>
+                    <strong>{draft.relays.length} 个</strong>
                   </div>
                   <div className="pi-relay-review-item">
                     <span>写入路径</span>
@@ -761,10 +893,20 @@ export function PiRelaySettings({
                   <div className="pi-relay-review-item">
                     <span>覆盖规模</span>
                     <strong>
-                      {draft.keys.length} 把 Key · {totalModels} 个模型
+                      {totalKeys} 把 Key · {totalModels} 个模型
                     </strong>
                   </div>
                 </div>
+                <ul className="pi-relay-review-relays">
+                  {draft.relays.map((relay) => (
+                    <li key={relay.id}>
+                      <strong>{relayLabel(relay)}</strong>
+                      <span>{relay.api}</span>
+                      <code>{relay.baseUrl}</code>
+                      <span>{relay.keys.length} 把 Key</span>
+                    </li>
+                  ))}
+                </ul>
                 <p className="pi-relay-review-note">
                   {draft.removedProviderIds?.length
                     ? `将从目标主机删除 Provider：${draft.removedProviderIds.join('、')}。其余已有 Provider 保留。`
@@ -775,7 +917,7 @@ export function PiRelaySettings({
               <div className="pi-relay-banner is-warning">
                 <AlertTriangle size={14} />
                 <span>
-                  目标主机 Pi 配置含明文密钥；更改后现有 Pi 会话可能需要重启才能加载新模型。待删除的 Key 和 Provider 将从目标主机 Pi 配置中移除。
+                  目标主机 Pi 配置含明文密钥；更改后现有 Pi 会话可能需要重启才能加载新模型。待删除的中转站、Key 和 Provider 将从目标主机 Pi 配置中移除。
                 </span>
               </div>
 
