@@ -304,6 +304,7 @@ function formatClaudeApprovalCommand(toolName: string, input: Record<string, unk
 export class ClaudeCodeAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'claude-code'
   private replyThisTurn = new WeakMap<ManagedSession, { runId: string; text: string; sawProgress: boolean }>()
+  private authFailureThisTurn = new WeakMap<ManagedSession, string>()
   private startedTools = new Map<string, Set<string>>()
   private pendingControls = new Map<string, Map<string, PendingClaudeControlRequest>>()
   private readonly cliRelayStore?: CliRelayStore
@@ -652,6 +653,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
     this.replyThisTurn.delete(session)
+    this.authFailureThisTurn.delete(session)
     this.startedTools.set(session.sessionKey, new Set())
     session.emit({ type: 'turn_start', runId })
 
@@ -992,6 +994,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
 
     if (type === 'assistant' && msg.message && typeof msg.message === 'object') {
       const isApiError = Boolean(msg.is_api_error_message) || Boolean(msg.error)
+      if (msg.error === 'authentication_failed') this.authFailureThisTurn.set(session, runId)
       const message = msg.message as Record<string, unknown>
       const content = Array.isArray(message.content) ? message.content : []
       if (!isApiError) {
@@ -1065,7 +1068,16 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
         session.emit({ type: 'session_ready', externalSessionId: sid })
       }
       const subtype = String(msg.subtype ?? '')
-      if (msg.is_error || subtype.startsWith('error')) {
+      const failed = Boolean(msg.is_error) || subtype.startsWith('error')
+      const resultText = typeof msg.result === 'string' ? msg.result : ''
+      const authFailed = this.authFailureThisTurn.get(session) === runId ||
+        (failed && /not logged in|please run \/login/i.test(resultText))
+      if (authFailed) {
+        const message = session.routeKey?.startsWith('relay-')
+          ? 'Claude Code 中转线路认证失败。请在执行主机对应的中转设置中检查 API Key、认证头类型和中转地址，然后重试。'
+          : 'Claude Code 官方线路认证失败。请在 Bot 执行主机上用同一系统账号运行 `claude auth status` 检查，必要时运行 `claude auth login`，然后重试。'
+        session.emit({ type: 'error', runId, message })
+      } else if (failed) {
         const errorsArr = Array.isArray(msg.errors)
           ? msg.errors.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).filter(Boolean)
           : []
@@ -1078,13 +1090,13 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       } else {
         const state = this.replyThisTurn.get(session)
         const reply = state?.runId === runId ? state : undefined
-        const resultText = typeof msg.result === 'string' ? msg.result : ''
         // Without a confirmed reply, the result can simply repeat tool narration.
         const text = reply?.text || (reply?.sawProgress ? '' : resultText)
         if (text.trim()) session.emit({ type: 'text_delta', runId, delta: text })
       }
       this.cancelPendingControls(session)
       this.replyThisTurn.delete(session)
+      this.authFailureThisTurn.delete(session)
       this.startedTools.delete(session.sessionKey)
       session.busy = false
       session.activeRunId = null

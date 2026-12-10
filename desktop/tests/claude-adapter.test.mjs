@@ -156,9 +156,10 @@ test('handleProtocolLine handles streaming text, tools, api error deduplication,
       { type: 'turn_end', runId: 'run-1' },
     ])
 
-    // API error messages should not be emitted as normal assistant text before the error result
+    // Official auth errors should tell the user where to log in, not appear as reply text.
     events.length = 0
     session.activeRunId = 'run-2'
+    session.routeKey = 'official'
     session.busy = true
     adapter.feed(session, {
       type: 'assistant',
@@ -173,9 +174,22 @@ test('handleProtocolLine handles streaming text, tools, api error deduplication,
       result: 'Not logged in · Please run /login',
     })
     assert.deepEqual(events, [
-      { type: 'error', runId: 'run-2', message: 'Not logged in · Please run /login' },
+      { type: 'error', runId: 'run-2', message: 'Claude Code 官方线路认证失败。请在 Bot 执行主机上用同一系统账号运行 `claude auth status` 检查，必要时运行 `claude auth login`，然后重试。' },
       { type: 'turn_end', runId: 'run-2' },
     ])
+
+    // A relay auth failure must not ask the user to sign in to an official account.
+    events.length = 0
+    session.activeRunId = 'run-relay'
+    session.routeKey = 'relay-micu'
+    session.busy = true
+    adapter.feed(session, {
+      type: 'assistant', error: 'authentication_failed', message: { content: [] },
+    })
+    adapter.feed(session, { type: 'result', subtype: 'success', is_error: true })
+    assert.deepEqual(events.map((ev) => ev.type), ['error', 'turn_end'])
+    assert.match(events[0].message, /中转.*API Key.*认证头/)
+    assert.doesNotMatch(events[0].message, /claude auth login|\/login/)
 
     // Non-streamed result text fallback
     events.length = 0
