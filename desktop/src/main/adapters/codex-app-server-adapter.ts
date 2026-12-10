@@ -9,7 +9,7 @@ import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore } from '../storage/cli-relay-store'
 import type { InteractionQuestion, ToolPermissionPolicy } from '../../shared/types'
 import { expandTilde, resolveExecutable } from '../runtime/path-resolver'
-import { CodexAdapter } from './codex-adapter'
+import { CodexBaseAdapter } from './codex-base'
 import {
   getAdapterClientVersion,
   needsRemoteHomeExpansion,
@@ -38,7 +38,7 @@ const record = (value: unknown): Record<string, unknown> =>
 const str = (value: unknown): string => typeof value === 'string' ? value : ''
 
 /** Interactive Codex CLI protocol (`codex app-server` over JSONL JSON-RPC). */
-export class CodexAppServerAdapter extends CodexAdapter {
+export class CodexAppServerAdapter extends CodexBaseAdapter {
   private states = new Map<string, State>()
 
   constructor(sshPool?: SshPool, private readonly cliRelayStore?: CliRelayStore) {
