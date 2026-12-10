@@ -98,6 +98,8 @@ export interface UpsertHostInput {
   keyPath?: string
   passphrase?: string
   proxyJump?: string
+  proxyUrl?: string
+  proxyNoProxy?: string
   keepAliveSec?: string
 }
 
@@ -342,6 +344,7 @@ export const IPC_CHANNELS = {
   HOSTS_BROWSE_DIR: 'hosts:browseDir',
   HOSTS_CREATE_DIR: 'hosts:createDir',
   HOSTS_PICK_KEY_FILE: 'hosts:pickKeyFile',
+  HOSTS_TEST_PROXY: 'hosts:testProxy',
   PI_RELAY_GET: 'piRelay:get',
   PI_RELAY_APPLY: 'piRelay:apply',
   PI_RELAY_LOOKUP_MODEL: 'piRelay:lookupModel',
@@ -460,6 +463,7 @@ export interface DesktopApi {
     browseDir(hostId: string, dirPath?: string): Promise<RemoteDirListResult>
     createDir(hostId: string, parentDir: string, name: string): Promise<RemoteCreateDirResult>
     pickKeyFile(currentPath?: string): Promise<string | null>
+    testProxy(hostId: string, proxyUrl?: string): Promise<{ ok: boolean; detail: string }>
   }
   piRelay: {
     get(hostId: string): Promise<PiRelayConfig | null>

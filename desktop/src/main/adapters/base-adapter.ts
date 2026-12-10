@@ -16,6 +16,7 @@ import {
   type RelayBalanceClient,
   type RelayFetchLike,
 } from '../runtime/relay-balance'
+import { buildRemoteEnvPrefix } from '../runtime/remote-env'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import { SshProcessTransport } from './ssh-transport'
@@ -148,7 +149,7 @@ export abstract class BaseAgentAdapter {
     if (!this.sshPool.isConnected(host.id)) {
       return undefined
     }
-    return createRemoteSshRelayFetch(this.sshPool, host.id)
+    return createRemoteSshRelayFetch(this.sshPool, host.id, host.proxyUrl, host.proxyNoProxy)
   }
 
   protected async queryCliRelayBalance(
@@ -186,12 +187,7 @@ export abstract class BaseAgentAdapter {
         throw new Error('SSH 连接池未初始化')
       }
       const pathPrefix = await this.buildRemotePathPrefix(host.id)
-      const envPrefix = spec.env
-        ? Object.entries(spec.env)
-            .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && v !== undefined)
-            .map(([k, v]) => `export ${k}=${shellQuote(v)}; `)
-            .join('')
-        : ''
+      const envPrefix = buildRemoteEnvPrefix(host, spec.env)
       const cwdExpr = spec.cwd && spec.cwd !== '~' ? `cd ${shellQuote(spec.cwd)} 2>/dev/null || cd ~` : 'cd ~'
       const cmdLine = [spec.command, ...spec.args].map(shellQuote).join(' ')
       const remoteCmd = `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cwdExpr} && exec ${cmdLine}`)}`

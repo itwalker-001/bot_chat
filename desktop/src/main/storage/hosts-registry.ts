@@ -12,6 +12,7 @@ export interface SecretCipher {
 interface StoredHostRecord extends HostConfig {
   encryptedPassword?: string
   encryptedPassphrase?: string
+  encryptedProxyUrl?: string
 }
 
 interface HostsRegistryFile {
@@ -31,9 +32,8 @@ const DEFAULT_HOSTS: StoredHostRecord[] = [
   },
 ]
 
-function sanitizeHost(record: StoredHostRecord): HostConfig {
-  const { encryptedPassword: _p, encryptedPassphrase: _k, ...publicHost } = record
-  return publicHost
+function proxyUrlHasCredentials(url: string): boolean {
+  return /^[a-z0-9+.-]+:\/\/[^/@\s]+@/i.test(url)
 }
 
 export class HostsRegistry {
@@ -45,6 +45,25 @@ export class HostsRegistry {
     this.dataDir = dataDir
     this.cipher = cipher
     this.state = this.load()
+  }
+
+  private toPublicHost(record: StoredHostRecord): HostConfig {
+    const {
+      encryptedPassword: _p,
+      encryptedPassphrase: _k,
+      encryptedProxyUrl,
+      proxyUrl,
+      ...publicHost
+    } = record
+    let resolvedProxyUrl = proxyUrl
+    if (encryptedProxyUrl) {
+      try {
+        resolvedProxyUrl = this.cipher.decrypt(encryptedProxyUrl)
+      } catch {
+        resolvedProxyUrl = undefined
+      }
+    }
+    return resolvedProxyUrl ? { ...publicHost, proxyUrl: resolvedProxyUrl } : publicHost
   }
 
   private get filePath(): string {
@@ -93,14 +112,14 @@ export class HostsRegistry {
 
   list(): { hosts: HostConfig[]; activeHostId: string } {
     return {
-      hosts: this.state.hosts.map(sanitizeHost),
+      hosts: this.state.hosts.map((h) => this.toPublicHost(h)),
       activeHostId: this.state.activeHostId,
     }
   }
 
   getLocalHost(): HostConfig {
     const found = this.state.hosts.find((h) => h.id === 'local') ?? this.state.hosts[0]
-    return sanitizeHost(found)
+    return this.toPublicHost(found)
   }
 
   getActiveHost(): HostConfig {
@@ -110,7 +129,7 @@ export class HostsRegistry {
 
   getHost(hostId: string): HostConfig | undefined {
     const found = this.state.hosts.find((h) => h.id === hostId)
-    return found ? sanitizeHost(found) : undefined
+    return found ? this.toPublicHost(found) : undefined
   }
 
   getDecryptedCredentials(hostId: string): { password?: string; passphrase?: string } {
@@ -129,14 +148,24 @@ export class HostsRegistry {
     }
     this.state.activeHostId = target.id
     this.persist()
-    return sanitizeHost(target)
+    return this.toPublicHost(target)
   }
 
   setStatus(hostId: string, status: HostStatus): HostConfig | undefined {
     const target = this.state.hosts.find((h) => h.id === hostId)
     if (!target) return undefined
     target.status = target.kind === 'local' ? 'connected' : status
-    return sanitizeHost(target)
+    return this.toPublicHost(target)
+  }
+
+  private proxyFields(raw?: string): Pick<StoredHostRecord, 'proxyUrl' | 'encryptedProxyUrl'> {
+    const url = raw?.trim() || ''
+    if (!url) return { proxyUrl: undefined, encryptedProxyUrl: undefined }
+    // Proxy credentials are encrypted at rest like SSH passwords.
+    if (proxyUrlHasCredentials(url)) {
+      return { proxyUrl: undefined, encryptedProxyUrl: this.cipher.encrypt(url) }
+    }
+    return { proxyUrl: url, encryptedProxyUrl: undefined }
   }
 
   upsert(input: UpsertHostInput): { host: HostConfig; created: boolean } {
@@ -176,11 +205,13 @@ export class HostsRegistry {
                 : prev.encryptedPassphrase
               : undefined,
           proxyJump: input.proxyJump?.trim() || undefined,
+          ...this.proxyFields(input.proxyUrl),
+          proxyNoProxy: input.proxyNoProxy?.trim() || undefined,
           keepAliveSec: input.keepAliveSec?.trim() || undefined,
         }
         this.state.hosts[idx] = updated
         this.persist()
-        return { host: sanitizeHost(updated), created: false }
+        return { host: this.toPublicHost(updated), created: false }
       }
     }
 
@@ -205,6 +236,8 @@ export class HostsRegistry {
           ? this.cipher.encrypt(input.passphrase.trim())
           : undefined,
       proxyJump: input.proxyJump?.trim() || undefined,
+      ...this.proxyFields(input.proxyUrl),
+      proxyNoProxy: input.proxyNoProxy?.trim() || undefined,
       keepAliveSec: input.keepAliveSec?.trim() || undefined,
       status: 'disconnected',
       profileName: name,
@@ -213,7 +246,7 @@ export class HostsRegistry {
     }
     this.state.hosts.push(created)
     this.persist()
-    return { host: sanitizeHost(created), created: true }
+    return { host: this.toPublicHost(created), created: true }
   }
 
   updateProfile(hostId: string, patch: HostProfilePatch): HostConfig {
@@ -221,7 +254,7 @@ export class HostsRegistry {
     if (!target) throw new Error(`Host not found: ${hostId}`)
     Object.assign(target, patch)
     this.persist()
-    return sanitizeHost(target)
+    return this.toPublicHost(target)
   }
 
   remove(hostId: string): { nextActiveHostId: string } {

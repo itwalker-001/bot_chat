@@ -13,6 +13,7 @@ import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import { buildRemoteEnvPrefix } from '../runtime/remote-env'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore } from '../storage/cli-relay-store'
 import {
@@ -294,10 +295,8 @@ export class GeminiAdapter extends BaseAgentAdapter {
         if (!this.sshPool?.isConnected(host.id)) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         const prefix = await this.buildRemotePathPrefix(host.id)
         const envPrefix = isolateOfficial
-          ? Object.entries(OFFICIAL_GEMINI_ENV)
-              .map(([k, v]) => `export ${k}=${shellQuote(v)}; `)
-              .join('')
-          : ''
+          ? buildRemoteEnvPrefix(host, OFFICIAL_GEMINI_ENV)
+          : buildRemoteEnvPrefix(host)
         const result = await this.sshPool.execCommand(
           host.id,
           `bash -lc ${shellQuote(`${prefix}${envPrefix}gemini --list-models`)}`,

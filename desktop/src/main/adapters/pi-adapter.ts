@@ -7,6 +7,7 @@ import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, InteractionOption } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import { buildRemoteEnvPrefix } from '../runtime/remote-env'
 import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -410,11 +411,12 @@ export class PiAdapter extends BaseAgentAdapter {
         const missing = findMissingDefaultPiPackages(settingsRaw)
         if (missing.length === 0) return
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
+        const envPrefix = buildRemoteEnvPrefix(host)
         for (const pkg of missing) {
           try {
             await this.sshPool.execCommand(
               host.id,
-              `bash -lc ${shellQuote(`${pathPrefix}pi install ${shellQuote(pkg)}`)}`,
+              `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}pi install ${shellQuote(pkg)}`)}`,
               60_000,
             )
           } catch {

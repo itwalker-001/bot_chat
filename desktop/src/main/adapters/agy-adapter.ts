@@ -12,6 +12,7 @@ import { buildQuotaBucketsSegments, parseAgyUsageJson, type EngineQuotaSnapshot 
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import { buildRemoteEnvPrefix } from '../runtime/remote-env'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import {
@@ -343,9 +344,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
       try {
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = Object.entries(env)
-          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `)
-          .join('')
+        const envPrefix = buildRemoteEnvPrefix(host, env)
         const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
         const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`, 12_000)
         if (res.code !== 0) return []
@@ -392,9 +391,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       }
       try {
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = Object.entries(mergedEnv)
-          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `)
-          .join('')
+        const envPrefix = buildRemoteEnvPrefix(host, mergedEnv)
         const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
         const res = await this.sshPool.execCommand(
           host.id,
