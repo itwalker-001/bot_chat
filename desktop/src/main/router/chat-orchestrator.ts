@@ -34,6 +34,7 @@ import {
   selectDirectHandoffWindow,
   type DirectProgressItem,
 } from './prompt-assembly'
+import { selectGroupDirectProgress } from './group-progress'
 import { resolveTargetHosts } from './host-mention'
 import {
   formatSkillMentionPromptHint,
@@ -45,6 +46,10 @@ import { resolveGroupRouteModel } from './group-route-model'
 import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
 
 export { decodeExternalSessionId, encodeExternalSessionId }
+
+const GROUP_PROGRESS_LIMIT = 4
+/** Over-fetch because user-authored and foreign-group messages are filtered out afterwards. */
+const GROUP_PROGRESS_SCAN_LIMIT = 16
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -353,20 +358,19 @@ export class ChatOrchestrator {
           storageHost,
           directCid,
           groupHandoffTabIds,
-          4,
+          GROUP_PROGRESS_SCAN_LIMIT,
         )
-        const tabById = new Map(botDirectTabs.map((t) => [t.id, t]))
-        recentDirectProgress = recentMsgs.map((m) => {
-          const tabObj = m.tabId ? tabById.get(m.tabId) : undefined
-          const senderName = m.sender === 'me' ? '我' : (people[m.sender]?.name ?? bot.name)
-          const compactText = m.text.replace(/\s+/g, ' ').trim().slice(0, 320)
-          return {
-            senderName,
-            time: m.time,
-            tabTitle: tabObj?.title,
-            text: compactText,
-          }
-        })
+        const tabById = new Map(
+          botDirectTabs.map((t) => [t.id, { title: t.title, handoffGroupId: t.handoff?.sourceGroupId }]),
+        )
+        recentDirectProgress = selectGroupDirectProgress({
+          messages: recentMsgs,
+          botId: route.botId,
+          botName: bot.name,
+          groupId,
+          tabById,
+          limit: GROUP_PROGRESS_LIMIT,
+        }).items
       }
 
       this.launchTurn({

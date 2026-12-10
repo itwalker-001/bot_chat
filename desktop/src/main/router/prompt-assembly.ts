@@ -1,11 +1,7 @@
 import type { Message, MessageAttachment, RoutePreview } from '../../shared/types'
+import type { DirectProgressItem } from './group-progress'
 
-export interface DirectProgressItem {
-  senderName: string
-  time: string
-  tabTitle?: string
-  text: string
-}
+export type { DirectProgressItem } from './group-progress'
 
 const DIRECT_HANDOFF_MAX_MESSAGES = 16
 const DIRECT_HANDOFF_MAX_MSG_CHARS = 1200
@@ -127,6 +123,9 @@ export function formatGroupHandoffPrompt(
       const tabLabel = item.tabTitle ? ` · ${item.tabTitle}` : ''
       lines.push(`- [${item.senderName}${tabLabel} · ${item.time}] ${item.text}`)
     }
+    lines.push(
+      '- 以上私聊进展只用于你理解背景：群内回复不得逐字引用或复述私聊原文与用户原话，只给结论、改动摘要与产物路径。',
+    )
   }
   if (route.artifacts?.length) {
     lines.push('\n## 上游产物引用（请按需直接读取文件或查看 Git diff）')
