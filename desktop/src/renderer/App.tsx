@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
@@ -9,6 +10,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Code2,
   Columns2,
   Copy,
@@ -238,6 +241,8 @@ export default function App() {
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
   const [editingTabId, setEditingTabId] = useState<string | null>(null)
   const [editingTabTitle, setEditingTabTitle] = useState('')
+  const [tabMenu, setTabMenu] = useState<{ botId: string; tabId: string; x: number; y: number } | null>(null)
+  const tabMenuRef = useRef<HTMLDivElement | null>(null)
   const [contextScope, setContextScope] = useState<ContextScope>('recent1')
   const [selectedContextMessageIds, setSelectedContextMessageIds] = useState<Record<string, string[]>>({})
   const [mentionOpen, setMentionOpen] = useState(false)
@@ -1022,6 +1027,29 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activeStreams, conversation, focusedPane, isSplit, primaryTab?.id, secondaryTab?.id, sessionHistoryOpen, store])
 
+  useEffect(() => {
+    if (!tabMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (tabMenuRef.current && !tabMenuRef.current.contains(e.target as Node)) setTabMenu(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabMenu(null)
+    }
+    const closeMenu = () => setTabMenu(null)
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', closeMenu)
+    window.addEventListener('blur', closeMenu)
+    document.addEventListener('scroll', closeMenu, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', closeMenu)
+      window.removeEventListener('blur', closeMenu)
+      document.removeEventListener('scroll', closeMenu, true)
+    }
+  }, [tabMenu])
+
   const isMac = winPlatform === 'darwin'
   const renderTitlebar = (projectLabel?: string) => (
     <div
@@ -1200,6 +1228,38 @@ export default function App() {
     })
     resetInputHistory(tabId)
     await store.closeTab(botId, tabId, pKey, { activeTabId: nextActive, splitTabId: nextSplit })
+  }
+
+  async function handleCloseTabBatch(botId: string, tabId: string, mode: 'left' | 'right' | 'others') {
+    const visibleTabs = getBotTabs(botId, effectiveProjectId)
+    const index = visibleTabs.findIndex((t) => t.id === tabId)
+    if (index < 0) return
+    const closing =
+      mode === 'left'
+        ? visibleTabs.slice(0, index)
+        : mode === 'right'
+          ? visibleTabs.slice(index + 1)
+          : visibleTabs.filter((t) => t.id !== tabId)
+    if (!closing.length) return
+    const closingIds = closing.map((t) => t.id)
+    const closingSet = new Set(closingIds)
+    const remaining = visibleTabs.filter((t) => !closingSet.has(t.id))
+    if (!remaining.length) return
+    const pKey = directPaneKey(effectiveProjectId, botId)
+    const cur = paneState[pKey] ?? { activeTabId: remaining[0].id, splitTabId: null }
+    const nextActive = remaining.some((t) => t.id === cur.activeTabId) ? cur.activeTabId : tabId
+    const nextSplit =
+      cur.splitTabId && cur.splitTabId !== nextActive && remaining.some((t) => t.id === cur.splitTabId)
+        ? cur.splitTabId
+        : null
+    if (!nextSplit) setFocusedPane('primary')
+    setDrafts((ds) => {
+      const next = { ...ds }
+      for (const id of closingIds) delete next[id]
+      return next
+    })
+    for (const id of closingIds) resetInputHistory(id)
+    await store.closeTabs(botId, closingIds, pKey, { activeTabId: nextActive, splitTabId: nextSplit })
   }
 
   async function toggleSplit(botId: string) {
@@ -2720,6 +2780,11 @@ export default function App() {
                             setEditingTabId(tab.id)
                             setEditingTabTitle(tab.title)
                           }}
+                          onContextMenu={(e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            setTabMenu({ botId: directBotId, tabId: tab.id, x: e.clientX, y: e.clientY })
+                          }}
 
                         >
                           {isTabBusy ? (
@@ -2825,6 +2890,69 @@ export default function App() {
                   </div>
                 </div>
               )}
+
+              {tabMenu &&
+                (() => {
+                  const menuIndex = currentBotTabs.findIndex((t) => t.id === tabMenu.tabId)
+                  if (menuIndex < 0) return null
+                  const leftCount = menuIndex
+                  const rightCount = currentBotTabs.length - menuIndex - 1
+                  const otherCount = currentBotTabs.length - 1
+                  const run = (mode: 'left' | 'right' | 'others') => {
+                    const target = tabMenu
+                    setTabMenu(null)
+                    void handleCloseTabBatch(target.botId, target.tabId, mode)
+                  }
+                  return createPortal(
+                    <div
+                      ref={tabMenuRef}
+                      className="popup tab-context-menu"
+                      role="menu"
+                      aria-label="标签页操作"
+                      style={{
+                        left: Math.min(tabMenu.x, Math.max(8, window.innerWidth - 172)),
+                        top: Math.min(tabMenu.y, Math.max(8, window.innerHeight - 112)),
+                      }}
+                      onContextMenu={(e) => e.preventDefault()}
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="popup-item tab-context-item"
+                        disabled={leftCount === 0}
+                        onClick={() => run('left')}
+                      >
+                        <ChevronsLeft size={12} />
+                        <span>关闭左侧标签页</span>
+                        <span className="tab-context-count">{leftCount}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="popup-item tab-context-item"
+                        disabled={rightCount === 0}
+                        onClick={() => run('right')}
+                      >
+                        <ChevronsRight size={12} />
+                        <span>关闭右侧标签页</span>
+                        <span className="tab-context-count">{rightCount}</span>
+                      </button>
+                      <div className="popup-separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="popup-item tab-context-item"
+                        disabled={otherCount === 0}
+                        onClick={() => run('others')}
+                      >
+                        <X size={12} />
+                        <span>关闭其他标签页</span>
+                        <span className="tab-context-count">{otherCount}</span>
+                      </button>
+                    </div>,
+                    document.body,
+                  )
+                })()}
 
               <div className="chat-body">
                 {conversation.kind === 'direct' && directBotId && sessionHistoryOpen ? (

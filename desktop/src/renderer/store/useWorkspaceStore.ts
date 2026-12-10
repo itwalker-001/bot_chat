@@ -129,6 +129,7 @@ interface WorkspaceState {
   deleteArtifact(artifactId: string): Promise<void>
   upsertTab(tab: DirectTab): Promise<void>
   closeTab(botId: string, tabId: string, paneKey: string, nextPane: BotPaneState): Promise<void>
+  closeTabs(botId: string, tabIds: string[], paneKey: string, nextPane: BotPaneState): Promise<void>
   listSessionHistory(projectId: string, botId: string, query?: string): Promise<SessionHistoryItem[]>
   restoreSession(botId: string, tabId: string, paneKey: string): Promise<boolean>
   deleteSession(botId: string, tabId: string): Promise<void>
@@ -1112,6 +1113,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ...removeTabBucket(pickBucketState(s), tabId),
       paneState: { ...s.paneState, [paneKey]: nextPane },
     }))
+  },
+
+  async closeTabs(botId, tabIds, paneKey, nextPane) {
+    if (!tabIds.length) return
+    const closing = new Set(tabIds)
+    await Promise.all([
+      ...tabIds.map((tabId) => window.desktopApi.workspace.closeTab(botId, tabId)),
+      window.desktopApi.workspace.updatePaneState(paneKey, nextPane),
+    ])
+    set((s) => {
+      let buckets = pickBucketState(s)
+      for (const tabId of tabIds) buckets = removeTabBucket(buckets, tabId)
+      return {
+        directTabs: s.directTabs.filter((t) => !closing.has(t.id)),
+        ...buckets,
+        paneState: { ...s.paneState, [paneKey]: nextPane },
+      }
+    })
   },
 
   async listSessionHistory(projectId, botId, query) {
