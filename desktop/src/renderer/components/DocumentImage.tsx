@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useMemo, useState } from 'react'
 import { Image as ImageIcon, Loader2 } from 'lucide-react'
 import type { FilePreviewInput } from '@shared/ipc'
 import { isFileLink } from '@shared/file-links'
@@ -18,7 +17,6 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
   const [result, setResult] = useState<{ key: symbol; url?: string; error?: string } | null>(null)
   const [retry, setRetry] = useState(0)
   const [expanded, setExpanded] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
   const local = isFileLink(src)
   const cacheKey = local && projectId ? buildDocumentImageCacheKey(projectId, src, basePath) : ''
   const cachedUrl = !dataUrl && cacheKey ? documentImageCache.get(cacheKey) : undefined
@@ -69,7 +67,7 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
     ) : !url ? (
       <span className="document-image-status" role="status"><Loader2 size={16} className="spin-icon" />正在读取图片…</span>
     ) : (
-      <Tooltip content={`点击查看大图：${name}`}><button ref={triggerRef} type="button" className="document-image-trigger"
+      <Tooltip content={`点击查看大图：${name}`}><button type="button" className="document-image-trigger"
         onClick={(event) => { event.preventDefault(); event.stopPropagation(); setExpanded(true) }}>
         <img
           src={url}
@@ -84,7 +82,6 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
         />
       </button></Tooltip>
     )}
-    {expanded && url && createPortal(<ImageLightbox src={url} name={name} onClose={() => setExpanded(false)} />,
-      triggerRef.current?.closest('.dialog') ?? document.body)}
+    {expanded && url && <ImageLightbox src={url} name={name} onClose={() => setExpanded(false)} />}
   </>
 }

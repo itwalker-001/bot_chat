@@ -3925,32 +3925,41 @@ body.is-dragging-project * {
   font-size: 10px;
   flex: none;
 }
+.image-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(9, 9, 11, 0.82);
+  backdrop-filter: blur(4px);
+}
 .image-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 200;
-  background: rgba(9, 9, 11, 0.82);
-  backdrop-filter: blur(4px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding: 28px;
+  z-index: 301;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  place-items: center;
+  gap: 12px;
+  padding: 56px 16px 16px;
   cursor: zoom-out;
+  -webkit-app-region: no-drag;
 }
-.image-lightbox img {
-  max-width: 92vw;
-  max-height: calc(90vh - 64px);
-  border-radius: 10px;
+.image-lightbox-img {
+  grid-area: 1 / 1;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
   cursor: default;
 }
 .image-lightbox-close {
-  position: fixed;
-  top: 20px;
-  right: 24px;
-  z-index: 201;
+  position: absolute;
+  top: 12px;
+  right: 16px;
   width: 36px;
   height: 36px;
   border-radius: 999px;

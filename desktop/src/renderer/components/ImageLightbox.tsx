@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { Check, Copy, X } from 'lucide-react'
 import { Tooltip } from './Tooltip'
 
@@ -35,6 +36,7 @@ async function copyImageToClipboard(dataUrl: string): Promise<boolean> {
 export function ImageLightbox({ src, name, onClose }: { src: string; name?: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
+  const previousFocus = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     return () => {
@@ -50,50 +52,53 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name?: stri
     copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
   }
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onClose()
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        e.preventDefault()
-        void handleCopyImage()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [src, onClose])
-
   return (
-    <div
-      className="image-lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-label={name || '图片预览'}
-      onClick={onClose}
-    >
-      <Tooltip content="关闭 (Esc)"><button
-        type="button"
-        className="image-lightbox-close"
-        aria-label="关闭预览"
-        onClick={(e) => {
-          e.stopPropagation()
-          onClose()
-        }}
-      >
-        <X size={18} />
-      </button></Tooltip>
-      <img src={src} alt={name || '图片预览'} onClick={(e) => e.stopPropagation()} />
-      <div className="image-lightbox-bar" onClick={(e) => e.stopPropagation()}>
-        <Tooltip content="复制图片 (Ctrl/Cmd+C)"><button
-          type="button"
-          className={`image-lightbox-copy-btn${copied ? ' copied' : ''}`}
-          onClick={() => void handleCopyImage()}
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
+      {/* Keep the overlay outside message-row containment and scroll clipping. */}
+      <Dialog.Portal>
+        <Dialog.Overlay className="image-lightbox-backdrop" />
+        <Dialog.Content
+          className="image-lightbox"
+          aria-modal="true"
+          aria-describedby={undefined}
+          onOpenAutoFocus={() => {
+            previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            previousFocus.current?.focus({ preventScroll: true })
+          }}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (e.target === e.currentTarget) onClose()
+          }}
+          onKeyDown={(e) => {
+            e.stopPropagation()
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+              e.preventDefault()
+              void handleCopyImage()
+            }
+          }}
         >
-          {copied ? <Check size={15} /> : <Copy size={15} />}
-          <span>{copied ? '已复制到剪贴板' : '复制图片'}</span>
-        </button></Tooltip>
-      </div>
-    </div>
+          <Dialog.Title className="visually-hidden">{name || '图片预览'}</Dialog.Title>
+          <Tooltip content="关闭 (Esc)" side="bottom">
+            <Dialog.Close className="image-lightbox-close" aria-label="关闭预览">
+              <X size={18} />
+            </Dialog.Close>
+          </Tooltip>
+          <img className="image-lightbox-img" src={src} alt={name || '图片预览'} />
+          <div className="image-lightbox-bar">
+            <Tooltip content="复制图片 (Ctrl/Cmd+C)"><button
+              type="button"
+              className={`image-lightbox-copy-btn${copied ? ' copied' : ''}`}
+              onClick={() => void handleCopyImage()}
+            >
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+              <span>{copied ? '已复制到剪贴板' : '复制图片'}</span>
+            </button></Tooltip>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
