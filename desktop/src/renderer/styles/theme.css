@@ -4302,19 +4302,30 @@ body.is-dragging-project * {
   position: absolute;
   bottom: calc(100% + 6px);
   left: 12px;
-  min-width: 230px;
-  max-width: min(520px, calc(100% - 24px));
+  min-width: 260px;
+  max-width: min(460px, calc(100% - 24px));
   max-height: min(440px, 55vh);
   overflow-y: auto;
-  padding: 5px;
+  padding: 6px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   box-shadow: var(--shadow-md);
   z-index: 15;
 }
 
-.mention-title { padding: 6px 8px; font-size: 10px; font-weight: 600; color: var(--text-faint); }
+.mention-title {
+  padding: 5px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+.mention-title:not(:first-child) {
+  margin-top: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
 .mention-menu button {
   display: flex;
   align-items: center;
@@ -4323,14 +4334,15 @@ body.is-dragging-project * {
   min-width: 0;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 6px 8px;
   text-align: left;
   font-size: 12px;
   color: var(--text-primary);
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .mention-menu button > svg { flex-shrink: 0; }
-.mention-menu button > span:not(.mention-role) { flex-shrink: 0; white-space: nowrap; }
+.mention-menu button:not(.mention-skill-item) > span:not(.mention-role) { flex-shrink: 0; white-space: nowrap; }
 .mention-menu button:hover,
 .mention-menu button.mention-active { background: var(--accent-soft); color: var(--accent-text); }
 .mention-role {
@@ -4342,6 +4354,69 @@ body.is-dragging-project * {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+
+/* Skill Mention Item */
+.mention-menu button.mention-skill-item {
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+}
+.mention-menu button.mention-skill-item + button.mention-skill-item {
+  margin-top: 2px;
+}
+.mention-skill-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.mention-menu button.mention-skill-item:hover .mention-skill-icon,
+.mention-menu button.mention-skill-item.mention-active .mention-skill-icon {
+  background: var(--accent-soft-hover);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+.mention-skill-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-menu button.mention-skill-item:hover .mention-skill-name,
+.mention-menu button.mention-skill-item.mention-active .mention-skill-name {
+  color: var(--accent-text);
+}
+.mention-skill-owner {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-menu button.mention-skill-item:hover .mention-skill-owner,
+.mention-menu button.mention-skill-item.mention-active .mention-skill-owner {
+  background: var(--accent-soft-hover);
+  color: var(--accent-text);
 }
 
 /* Right Details Panel */

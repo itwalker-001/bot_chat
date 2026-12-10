@@ -2223,14 +2223,16 @@ export default function App() {
                               type="button"
                               role="option"
                               aria-selected={active}
-                              className={active ? 'mention-active' : ''}
+                              title={skill.description ? `${skill.name}\n${skill.description}` : skill.name}
+                              className={`mention-skill-item${active ? ' mention-active' : ''}`}
                               onMouseEnter={() => setDirectMentionIndex(sIndex)}
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => insertSkillMention(tab.id, skill.name, false)}
                             >
-                              <Sparkles size={15} />
-                              <span>@skill:{skill.name}</span>
-                              <span className="mention-role">{skill.description || '专属技能'}</span>
+                              <span className="mention-skill-icon" aria-hidden="true">
+                                <Sparkles size={14} />
+                              </span>
+                              <span className="mention-skill-name">{skill.name}</span>
                             </button>
                           )
                         })}
@@ -3303,21 +3305,24 @@ export default function App() {
                                     <div className="mention-title">专属技能</div>
                                     {groupSkillCandidates.map(({ skill, ownerLabel }, sIdx) => {
                                       const flatIdx = mentionCandidates.length + sIdx
-                                      const detail = ownerLabel
-                                        ? (skill.description ? `${ownerLabel} · ${skill.description}` : ownerLabel)
-                                        : (skill.description || '专属技能')
+                                      const active = flatIdx === Math.min(mentionIndex, groupMentionItems.length - 1)
                                       return (
                                         <button
                                           key={`skill:${skill.name}`}
                                           type="button"
-                                          className={flatIdx === Math.min(mentionIndex, groupMentionItems.length - 1) ? 'mention-active' : ''}
+                                          role="option"
+                                          aria-selected={active}
+                                          title={skill.description ? `${skill.name}\n${skill.description}` : skill.name}
+                                          className={`mention-skill-item${active ? ' mention-active' : ''}`}
                                           onMouseEnter={() => setMentionIndex(flatIdx)}
                                           onMouseDown={(e) => e.preventDefault()}
                                           onClick={() => insertSkillMention(conversation.id, skill.name, true)}
                                         >
-                                          <Sparkles size={15} />
-                                          <span>@skill:{skill.name}</span>
-                                          <span className="mention-role">{detail}</span>
+                                          <span className="mention-skill-icon" aria-hidden="true">
+                                            <Sparkles size={14} />
+                                          </span>
+                                          <span className="mention-skill-name">{skill.name}</span>
+                                          {ownerLabel && <span className="mention-skill-owner">{ownerLabel}</span>}
                                         </button>
                                       )
                                     })}
