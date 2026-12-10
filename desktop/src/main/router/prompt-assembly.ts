@@ -1,7 +1,4 @@
 import type { Message, MessageAttachment, RoutePreview } from '../../shared/types'
-import type { DirectProgressItem } from './group-progress'
-
-export type { DirectProgressItem } from './group-progress'
 
 const DIRECT_HANDOFF_MAX_MESSAGES = 16
 const DIRECT_HANDOFF_MAX_MSG_CHARS = 1200
@@ -111,22 +108,11 @@ export function formatGroupHandoffPrompt(
   groupName: string,
   route: RoutePreview,
   triggerText: string,
-  recentDirectProgress?: DirectProgressItem[],
 ): string {
   const lines: string[] = [
     `[群聊协作交接信封 · ${groupName}]`,
-    '你在群聊中被 @ 提及，请结合以下前情、上游产物以及你刚刚在私聊中的最新进展完成任务，并给出简洁清晰的群内结论：',
+    '你在群聊中被 @ 提及，请结合以下群聊前情和上游产物完成任务，并给出简洁清晰的群内结论：',
   ]
-  if (recentDirectProgress?.length) {
-    lines.push('\n## 你刚刚在私聊中的最新进展（仅你可见，供接续参考）')
-    for (const item of recentDirectProgress) {
-      const tabLabel = item.tabTitle ? ` · ${item.tabTitle}` : ''
-      lines.push(`- [${item.senderName}${tabLabel} · ${item.time}] ${item.text}`)
-    }
-    lines.push(
-      '- 以上私聊进展只用于你理解背景：群内回复不得逐字引用或复述私聊原文与用户原话，只给结论、改动摘要与产物路径。',
-    )
-  }
   if (route.artifacts?.length) {
     lines.push('\n## 上游产物引用（请按需直接读取文件或查看 Git diff）')
     for (const art of route.artifacts) {

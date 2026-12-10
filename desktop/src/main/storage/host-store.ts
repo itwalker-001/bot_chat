@@ -45,16 +45,9 @@ export interface HostStore {
   listBotIds(host: HostConfig): Promise<string[]>
   getConversation(host: HostConfig, conversationId: string): Promise<Conversation | undefined>
   getDirectTab(host: HostConfig, tabId: string): Promise<DirectTab | undefined>
-  listBotDirectTabs(host: HostConfig, botId: string): Promise<DirectTab[]>
   getMessageById(host: HostConfig, messageId: string): Promise<Message | undefined>
   getLatestGroupReply(host: HostConfig, sourceMessageId: string, botId: string): Promise<Message | undefined>
   getDirectTabMessages(host: HostConfig, conversationId: string, tabId: string, defaultTid: string): Promise<Message[]>
-  getRecentDirectProgressMessages(
-    host: HostConfig,
-    conversationId: string,
-    preferredTabIds: string[],
-    limit: number,
-  ): Promise<Message[]>
   createProject(host: HostConfig, input: CreateProjectInput): Promise<{
     project: Project
     group?: Conversation
@@ -182,10 +175,6 @@ export class LocalSqliteHostStore implements HostStore {
     return tabsRepo.getDirectTab(this.openDb(host), tabId)
   }
 
-  async listBotDirectTabs(host: HostConfig, botId: string): Promise<DirectTab[]> {
-    return tabsRepo.listBotDirectTabs(this.openDb(host), botId)
-  }
-
   async getMessageById(host: HostConfig, messageId: string): Promise<Message | undefined> {
     return messagesRepo.getMessageById(this.openDb(host), this.fileStore, messageId)
   }
@@ -196,21 +185,6 @@ export class LocalSqliteHostStore implements HostStore {
 
   async getDirectTabMessages(host: HostConfig, conversationId: string, tabId: string, defaultTid: string): Promise<Message[]> {
     return messagesRepo.getDirectTabMessages(this.openDb(host), this.fileStore, conversationId, tabId, defaultTid)
-  }
-
-  async getRecentDirectProgressMessages(
-    host: HostConfig,
-    conversationId: string,
-    preferredTabIds: string[],
-    limit: number,
-  ): Promise<Message[]> {
-    return messagesRepo.getRecentDirectProgressMessages(
-      this.openDb(host),
-      this.fileStore,
-      conversationId,
-      preferredTabIds,
-      limit,
-    )
   }
 
   async loadOlderMessages(host: HostConfig, input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult> {

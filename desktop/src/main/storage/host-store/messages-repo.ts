@@ -83,45 +83,6 @@ export function getDirectTabMessages(
   return rows.map((r) => mapMessageRow(fileStore, r))
 }
 
-export function getRecentDirectProgressMessages(
-  db: Database.Database,
-  fileStore: BotFileStore,
-  conversationId: string,
-  preferredTabIds: string[],
-  limit: number,
-): Message[] {
-  if (preferredTabIds.length > 0) {
-    const placeholders = preferredTabIds.map(() => '?').join(', ')
-    const handoffRows = db
-      .prepare(`
-        SELECT m.* FROM messages m
-        LEFT JOIN direct_tabs t ON m.tab_id = t.id
-        WHERE m.conversation_id = ?
-          AND m.tab_id IN (${placeholders})
-          AND COALESCE(t.archived, 0) = 0
-          AND TRIM(m.text) <> ''
-        ORDER BY m.created_at DESC
-        LIMIT ?
-      `)
-      .all(conversationId, ...preferredTabIds, limit) as Array<Record<string, unknown>>
-    if (handoffRows.length > 0) {
-      return handoffRows.reverse().map((r) => mapMessageRow(fileStore, r))
-    }
-  }
-  const fallbackRows = db
-    .prepare(`
-      SELECT m.* FROM messages m
-      LEFT JOIN direct_tabs t ON m.tab_id = t.id
-      WHERE m.conversation_id = ?
-        AND (m.tab_id IS NULL OR COALESCE(t.archived, 0) = 0)
-        AND TRIM(m.text) <> ''
-      ORDER BY m.created_at DESC
-      LIMIT ?
-    `)
-    .all(conversationId, limit) as Array<Record<string, unknown>>
-  return fallbackRows.reverse().map((r) => mapMessageRow(fileStore, r))
-}
-
 export function loadOlderMessages(
   db: Database.Database,
   fileStore: BotFileStore,

@@ -205,7 +205,6 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
         routes: [route],
         attachments: original.attachments,
         sourceMessageId: original.id,
-        retry: true,
       })
       const assistantMessage = assistantMessages[0]
       if (!assistantMessage) throw new Error('目标 Bot 不可用')

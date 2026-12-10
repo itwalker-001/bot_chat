@@ -7,10 +7,8 @@ import {
   isRejectOption,
 } from '../../shared/interactions'
 import {
-  DEFAULT_PROJECT_ID,
   SKILL_CURATOR_BOT_ID,
   defaultTabId,
-  directConvId,
   type ApprovalCard,
   type GroupHandoff,
   type HostConfig,
@@ -32,9 +30,7 @@ import {
   buildDirectAdapterHandoffPrompt,
   formatGroupHandoffPrompt,
   selectDirectHandoffWindow,
-  type DirectProgressItem,
 } from './prompt-assembly'
-import { selectGroupDirectProgress } from './group-progress'
 import { resolveTargetHosts } from './host-mention'
 import {
   formatSkillMentionPromptHint,
@@ -46,10 +42,6 @@ import { resolveGroupRouteModel } from './group-route-model'
 import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
 
 export { decodeExternalSessionId, encodeExternalSessionId }
-
-const GROUP_PROGRESS_LIMIT = 4
-/** Over-fetch because user-authored and foreign-group messages are filtered out afterwards. */
-const GROUP_PROGRESS_SCAN_LIMIT = 16
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -288,9 +280,8 @@ export class ChatOrchestrator {
     attachments?: MessageAttachment[]
     targetHostIds?: string[]
     sourceMessageId?: string
-    retry?: boolean
   }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
-    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, targetHostIds, sourceMessageId, retry } = input
+    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, targetHostIds, sourceMessageId } = input
     const groupConv = await this.hostStore.getConversation(storageHost, groupId)
     const effectiveProjectId = groupConv?.projectId ?? (await this.hostStore.getActiveProjectId(storageHost))
     const project = await this.hostStore.getProject(storageHost, effectiveProjectId)
@@ -346,33 +337,6 @@ export class ChatOrchestrator {
         .filter((id) => id !== 'me' && Boolean(people[id]))
         .map((id) => ({ name: people[id].name, role: people[id].role }))
 
-      // Bounded Context Handoff (Direct -> Group): pull the target Bot's latest direct progress in this project
-      let recentDirectProgress: DirectProgressItem[] = []
-      if (!retry) {
-        const directCid = directConvId(effectiveProjectId ?? DEFAULT_PROJECT_ID, route.botId)
-        const botDirectTabs = await this.hostStore.listBotDirectTabs(storageHost, route.botId)
-        const groupHandoffTabIds = botDirectTabs
-          .filter((tab) => tab.handoff?.sourceGroupId === groupId)
-          .map((tab) => tab.id)
-        const recentMsgs = await this.hostStore.getRecentDirectProgressMessages(
-          storageHost,
-          directCid,
-          groupHandoffTabIds,
-          GROUP_PROGRESS_SCAN_LIMIT,
-        )
-        const tabById = new Map(
-          botDirectTabs.map((t) => [t.id, { title: t.title, handoffGroupId: t.handoff?.sourceGroupId }]),
-        )
-        recentDirectProgress = selectGroupDirectProgress({
-          messages: recentMsgs,
-          botId: route.botId,
-          botName: bot.name,
-          groupId,
-          tabById,
-          limit: GROUP_PROGRESS_LIMIT,
-        }).items
-      }
-
       this.launchTurn({
         storageHost,
         execHost,
@@ -406,7 +370,7 @@ export class ChatOrchestrator {
           installedSkills,
         }),
         wikiIndexPaths: [memoryFilePath, projectMemoryFilePath].filter((p): p is string => Boolean(p)),
-        promptText: formatGroupHandoffPrompt(groupName, route, triggerText, recentDirectProgress),
+        promptText: formatGroupHandoffPrompt(groupName, route, triggerText),
         rawUserText: triggerText,
         targetHostIds,
         attachments,

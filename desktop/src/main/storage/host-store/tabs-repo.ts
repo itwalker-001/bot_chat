@@ -28,13 +28,6 @@ export function getDirectTab(db: Database.Database, tabId: string): DirectTab | 
   return r ? mapTabRow(r) : undefined
 }
 
-export function listBotDirectTabs(db: Database.Database, botId: string): DirectTab[] {
-  const rows = db
-    .prepare('SELECT * FROM direct_tabs WHERE bot_id = ? AND COALESCE(archived, 0) = 0 ORDER BY sort_order ASC, created_at ASC')
-    .all(botId) as Array<Record<string, unknown>>
-  return rows.map((r) => mapTabRow(r))
-}
-
 export function upsertTab(db: Database.Database, tab: DirectTab): DirectTab {
   const existing = db
     .prepare('SELECT id, engine, external_session_id FROM direct_tabs WHERE id = ?')
