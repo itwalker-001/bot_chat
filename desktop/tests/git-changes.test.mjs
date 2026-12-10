@@ -117,6 +117,70 @@ test('GitWorktreeService statusSummary, fileDiff, stage, unstage, and discard', 
 
     const afterDiscard = await svc.getStatusSummary(localHost, repoDir)
     assert.equal(afterDiscard.entries.length, 0)
+
+    // 6. Non-git directory file preview (relative & absolute paths)
+    const svgContent = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>\n'
+    const nonGitSvg = path.join(nonRepoDir, 'skills-library-logo-wand.svg')
+    fs.writeFileSync(nonGitSvg, svgContent, 'utf-8')
+
+    const nonGitRelDiff = await svc.getFileDiff(localHost, {
+      cwd: nonRepoDir,
+      path: 'skills-library-logo-wand.svg',
+      area: 'untracked',
+      status: 'untracked',
+    })
+    assert.equal(nonGitRelDiff.ok, true)
+    assert.equal(nonGitRelDiff.isGitRepo, false)
+    assert.equal(nonGitRelDiff.kind, 'text')
+    assert.equal(nonGitRelDiff.oldContent, undefined)
+    assert.equal(nonGitRelDiff.newContent, svgContent)
+
+    const nonGitAbsDiff = await svc.getFileDiff(localHost, {
+      cwd: nonRepoDir,
+      path: nonGitSvg,
+      area: 'untracked',
+      status: 'untracked',
+    })
+    assert.equal(nonGitAbsDiff.ok, true)
+    assert.equal(nonGitAbsDiff.isGitRepo, false)
+    assert.equal(nonGitAbsDiff.kind, 'text')
+    assert.equal(nonGitAbsDiff.newContent, svgContent)
+
+    // 7. Missing file in non-git directory returns friendly error (not git repo fatal)
+    const missingNonGit = await svc.getFileDiff(localHost, {
+      cwd: nonRepoDir,
+      path: 'does-not-exist.svg',
+      area: 'untracked',
+      status: 'untracked',
+    })
+    assert.equal(missingNonGit.ok, false)
+    assert.doesNotMatch(missingNonGit.error || '', /not a git repository/i)
+
+    // 8. File outside git repo opened from inside git repo cwd
+    const outsideRepoDiff = await svc.getFileDiff(localHost, {
+      cwd: repoDir,
+      path: nonGitSvg,
+      area: 'untracked',
+      status: 'untracked',
+    })
+    assert.equal(outsideRepoDiff.ok, true)
+    assert.equal(outsideRepoDiff.isGitRepo, false)
+    assert.equal(outsideRepoDiff.kind, 'text')
+    assert.equal(outsideRepoDiff.newContent, svgContent)
+
+    // 9. Absolute path inside git repo still resolves git HEAD diff
+    fs.writeFileSync(path.join(repoDir, 'app.ts'), 'const a = 1\nconst b = 9\n', 'utf-8')
+    const absInRepoDiff = await svc.getFileDiff(localHost, {
+      cwd: repoDir,
+      path: path.join(repoDir, 'app.ts'),
+      area: 'unstaged',
+      status: 'modified',
+    })
+    assert.equal(absInRepoDiff.ok, true)
+    assert.equal(absInRepoDiff.isGitRepo, true)
+    assert.equal(absInRepoDiff.kind, 'text')
+    assert.equal(absInRepoDiff.oldContent, 'const a = 1\nconst b = 2\n')
+    assert.equal(absInRepoDiff.newContent, 'const a = 1\nconst b = 9\n')
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true })
     fs.rmSync(nonRepoDir, { recursive: true, force: true })

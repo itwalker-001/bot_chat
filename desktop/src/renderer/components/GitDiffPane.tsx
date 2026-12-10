@@ -258,6 +258,8 @@ export function GitDiffPane({
 
   const entries = state.entries
   const singleEntry = state.mode === 'single' ? entries[0] : undefined
+  const singleLoaded = singleEntry ? loadedMap[getGitEntryKey(singleEntry)] : undefined
+  const singleIsNonGit = singleLoaded?.result?.isGitRepo === false
   const allCollapsed = entries.length > 0 && entries.every((e) => collapsedKeys.has(getGitEntryKey(e)))
 
   const handleCopyPath = async (pathText: string, key: string) => {
@@ -311,11 +313,13 @@ export function GitDiffPane({
           </span></Tooltip>
           {singleEntry && (
             <span className="git-diff-area-tag">
-              {singleEntry.area === 'staged'
-                ? '已暂存'
-                : singleEntry.area === 'untracked'
-                  ? '未跟踪'
-                  : '未暂存'}
+              {singleIsNonGit
+                ? '非 Git 文件'
+                : singleEntry.area === 'staged'
+                  ? '已暂存'
+                  : singleEntry.area === 'untracked'
+                    ? '未跟踪'
+                    : '未暂存'}
             </span>
           )}
         </div>
@@ -358,7 +362,7 @@ export function GitDiffPane({
             </button></Tooltip>
           )}
 
-          {singleEntry &&
+          {singleEntry && !singleIsNonGit &&
             (singleEntry.area === 'staged' ? (
               <Tooltip content="取消暂存 (Unstage)"><button
                 type="button"

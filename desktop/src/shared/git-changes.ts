@@ -37,6 +37,7 @@ export interface GitFileDiffRequest {
 
 export interface GitFileDiffResult {
   ok: boolean
+  isGitRepo?: boolean
   path: string
   oldPath?: string
   area: GitChangeArea

@@ -253,18 +253,73 @@ async function readGitObjectBuffer(
   return { ok: true, buffer: res.stdout, sizeBytes }
 }
 
+function isAbsoluteOrTildePath(filePath: string): boolean {
+  const trimmed = filePath.trim()
+  return (
+    trimmed.startsWith('~') ||
+    path.isAbsolute(trimmed) ||
+    /^[A-Za-z]:[\\/]/.test(trimmed)
+  )
+}
+
+function resolveLocalFilePath(baseDir: string, targetPath: string): string {
+  const trimmed = targetPath.trim()
+  if (trimmed.startsWith('~')) {
+    return expandTilde(trimmed)
+  }
+  if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return trimmed
+  }
+  return path.resolve(expandTilde(baseDir), trimmed)
+}
+
+function normalizeForCompare(p: string): string {
+  const normalized = p.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized
+}
+
+/**
+ * Resolves a target path against a git repo root.
+ * Returns a POSIX repo-relative path if inside the repo, or `null` if outside.
+ */
+function toRepoRelativePath(repoRoot: string, targetPath: string): string | null {
+  const trimmed = targetPath.trim()
+  if (!trimmed) return null
+  if (!isAbsoluteOrTildePath(trimmed)) {
+    return trimmed.replace(/\\/g, '/').replace(/^\.\//, '')
+  }
+  const resolvedTarget = trimmed.startsWith('~') ? expandTilde(trimmed) : trimmed
+  const resolvedRoot = repoRoot.startsWith('~') ? expandTilde(repoRoot) : repoRoot
+  const normRoot = normalizeForCompare(resolvedRoot)
+  const normTarget = normalizeForCompare(resolvedTarget)
+  if (normTarget === normRoot) return null
+  if (!normTarget.startsWith(`${normRoot}/`)) return null
+  const rawTarget = resolvedTarget.replace(/\\/g, '/')
+  const rawRoot = resolvedRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  return rawTarget.slice(rawRoot.length + 1)
+}
+
+function formatRemoteTarget(targetPath: string): string {
+  const trimmed = targetPath.trim()
+  if (trimmed === '~' || trimmed.startsWith('~/')) {
+    return formatRemoteDir(trimmed)
+  }
+  return shellQuote(trimmed)
+}
+
 async function readWorkingFileBuffer(
   host: HostConfig,
-  repoRoot: string,
-  relPath: string,
+  baseDir: string,
+  targetPath: string,
   sshPool?: SshPool,
 ): Promise<{ ok: boolean; buffer?: Buffer; tooLarge?: boolean; sizeBytes?: number }> {
   if (host.kind === 'remote') {
     if (!sshPool || !sshPool.isConnected(host.id)) return { ok: false }
-    const remoteDir = formatRemoteDir(repoRoot)
+    const remoteDir = formatRemoteDir(baseDir)
+    const remoteFile = formatRemoteTarget(targetPath)
     const sizeRes = await sshPool.execCommand(
       host.id,
-      `cd ${remoteDir} && [ -f ${shellQuote(relPath)} ] && wc -c < ${shellQuote(relPath)}`,
+      `cd ${remoteDir} && [ -f ${remoteFile} ] && wc -c < ${remoteFile}`,
       10_000,
     )
     if (sizeRes.code !== 0) return { ok: false }
@@ -274,14 +329,14 @@ async function readWorkingFileBuffer(
     }
     const res = await sshPool.execCommand(
       host.id,
-      `cd ${remoteDir} && base64 -w 0 ${shellQuote(relPath)}`,
+      `cd ${remoteDir} && base64 -w 0 ${remoteFile}`,
       20_000,
     )
     if (res.code !== 0) return { ok: false }
     return { ok: true, buffer: Buffer.from(res.stdout.trim(), 'base64'), sizeBytes }
   }
 
-  const fullPath = path.join(expandTilde(repoRoot), relPath)
+  const fullPath = resolveLocalFilePath(baseDir, targetPath)
   try {
     const stat = await fs.promises.stat(fullPath)
     if (!stat.isFile()) return { ok: false }
@@ -375,32 +430,41 @@ export async function getGitFileDiff(
   }
 
   const rootRes = await runGit(host, input.cwd, ['rev-parse', '--show-toplevel'])
-  if (rootRes.code !== 0 || !rootRes.stdout.trim()) {
-    return fail(rootRes.stderr.trim() || '当前目录不是 Git 仓库')
-  }
-  const repoRoot = rootRes.stdout.trim()
-  const oldTargetPath = input.oldPath || input.path
+  const hasGitRepo = rootRes.code === 0 && Boolean(rootRes.stdout.trim())
+  const repoRoot = hasGitRepo ? rootRes.stdout.trim() : ''
+  const repoRelPath = hasGitRepo ? toRepoRelativePath(repoRoot, input.path) : null
+  const repoOldRelPath = hasGitRepo ? toRepoRelativePath(repoRoot, input.oldPath || input.path) : null
+  const isGitTrackedContext = hasGitRepo && repoRelPath !== null
 
   let oldRes: { ok: boolean; buffer?: Buffer; tooLarge?: boolean; sizeBytes?: number } = { ok: false }
   let newRes: { ok: boolean; buffer?: Buffer; tooLarge?: boolean; sizeBytes?: number } = { ok: false }
 
-  if (input.area === 'staged') {
-    if (status !== 'added') {
-      oldRes = await readGitObjectBuffer(host, repoRoot, `HEAD:${oldTargetPath}`, sshPool)
+  if (!isGitTrackedContext) {
+    if (status !== 'deleted') {
+      newRes = await readWorkingFileBuffer(host, input.cwd, input.path, sshPool)
+      if (!newRes.ok) {
+        return fail('文件不存在或无法读取')
+      }
+    }
+  } else if (input.area === 'staged') {
+    if (status !== 'added' && repoOldRelPath) {
+      oldRes = await readGitObjectBuffer(host, repoRoot, `HEAD:${repoOldRelPath}`, sshPool)
     }
     if (status !== 'deleted') {
-      newRes = await readGitObjectBuffer(host, repoRoot, `:${input.path}`, sshPool)
+      newRes = await readGitObjectBuffer(host, repoRoot, `:${repoRelPath}`, sshPool)
     }
   } else if (input.area === 'untracked') {
-    newRes = await readWorkingFileBuffer(host, repoRoot, input.path, sshPool)
+    newRes = await readWorkingFileBuffer(host, repoRoot, repoRelPath, sshPool)
   } else {
     // unstaged
-    oldRes = await readGitObjectBuffer(host, repoRoot, `:${oldTargetPath}`, sshPool)
-    if (!oldRes.ok && status !== 'added') {
-      oldRes = await readGitObjectBuffer(host, repoRoot, `HEAD:${oldTargetPath}`, sshPool)
+    if (repoOldRelPath) {
+      oldRes = await readGitObjectBuffer(host, repoRoot, `:${repoOldRelPath}`, sshPool)
+      if (!oldRes.ok && status !== 'added') {
+        oldRes = await readGitObjectBuffer(host, repoRoot, `HEAD:${repoOldRelPath}`, sshPool)
+      }
     }
     if (status !== 'deleted') {
-      newRes = await readWorkingFileBuffer(host, repoRoot, input.path, sshPool)
+      newRes = await readWorkingFileBuffer(host, repoRoot, repoRelPath, sshPool)
     }
   }
 
@@ -408,6 +472,7 @@ export async function getGitFileDiff(
   if (oldRes.tooLarge || newRes.tooLarge) {
     return {
       ok: true,
+      isGitRepo: isGitTrackedContext,
       path: input.path,
       oldPath: input.oldPath,
       area: input.area,
@@ -420,6 +485,7 @@ export async function getGitFileDiff(
   if (imageMime && imageMime !== 'image/svg+xml') {
     return {
       ok: true,
+      isGitRepo: isGitTrackedContext,
       path: input.path,
       oldPath: input.oldPath,
       area: input.area,
@@ -436,6 +502,7 @@ export async function getGitFileDiff(
   if (maxLen > MAX_TEXT_DIFF_BYTES) {
     return {
       ok: true,
+      isGitRepo: isGitTrackedContext,
       path: input.path,
       oldPath: input.oldPath,
       area: input.area,
@@ -448,6 +515,7 @@ export async function getGitFileDiff(
   if ((oldRes.buffer && isLikelyBinary(oldRes.buffer)) || (newRes.buffer && isLikelyBinary(newRes.buffer))) {
     return {
       ok: true,
+      isGitRepo: isGitTrackedContext,
       path: input.path,
       oldPath: input.oldPath,
       area: input.area,
@@ -463,6 +531,7 @@ export async function getGitFileDiff(
   if (oldContent === undefined && newContent === undefined) {
     return {
       ok: true,
+      isGitRepo: isGitTrackedContext,
       path: input.path,
       oldPath: input.oldPath,
       area: input.area,
@@ -473,13 +542,14 @@ export async function getGitFileDiff(
 
   let added: number | undefined
   let removed: number | undefined
-  if (input.area === 'untracked' && newContent !== undefined) {
+  if ((input.area === 'untracked' || !isGitTrackedContext) && oldContent === undefined && newContent !== undefined) {
     added = newContent.length === 0 ? 0 : newContent.split('\n').length
     removed = 0
   }
 
   return {
     ok: true,
+    isGitRepo: isGitTrackedContext,
     path: input.path,
     oldPath: input.oldPath,
     area: input.area,
