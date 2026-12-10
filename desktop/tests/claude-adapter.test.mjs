@@ -123,13 +123,13 @@ test('handleProtocolLine handles streaming text, tools, api error deduplication,
     })
     adapter.feed(session, {
       type: 'stream_event',
-      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'hello' } },
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '我先检查文件' } },
     })
     adapter.feed(session, {
       type: 'assistant',
       message: {
         content: [
-          { type: 'text', text: 'hello' },
+          { type: 'text', text: '我先检查文件' },
           { type: 'tool_use', id: 'tool-1', name: 'Read', input: { file_path: 'README.md' } },
         ],
       },
@@ -140,14 +140,19 @@ test('handleProtocolLine handles streaming text, tools, api error deduplication,
         content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'ok', is_error: false }],
       },
     })
-    adapter.feed(session, { type: 'result', subtype: 'success', is_error: false, result: 'hello' })
+    assert.equal(events.some((ev) => ev.type === 'text_delta'), false)
+    adapter.feed(session, {
+      type: 'assistant',
+      message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '已检查文件' }] },
+    })
+    adapter.feed(session, { type: 'result', subtype: 'success', is_error: false, result: '已检查文件' })
 
     assert.deepEqual(events, [
       { type: 'session_ready', externalSessionId: 'sid-1' },
       { type: 'thinking_delta', runId: 'run-1', delta: 'plan' },
-      { type: 'text_delta', runId: 'run-1', delta: 'hello' },
       { type: 'tool_start', runId: 'run-1', toolId: 'tool-1', name: 'Read', target: 'README.md' },
       { type: 'tool_end', runId: 'run-1', toolId: 'tool-1', output: 'ok', ok: true },
+      { type: 'text_delta', runId: 'run-1', delta: '已检查文件' },
       { type: 'turn_end', runId: 'run-1' },
     ])
 

@@ -303,8 +303,7 @@ function formatClaudeApprovalCommand(toolName: string, input: Record<string, unk
  */
 export class ClaudeCodeAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'claude-code'
-  private streamedTextThisTurn = new Set<string>()
-  private emittedTextThisTurn = new Set<string>()
+  private replyThisTurn = new WeakMap<ManagedSession, { runId: string; text: string; sawProgress: boolean }>()
   private startedTools = new Map<string, Set<string>>()
   private pendingControls = new Map<string, Map<string, PendingClaudeControlRequest>>()
   private readonly cliRelayStore?: CliRelayStore
@@ -642,8 +641,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     session.transport.onExit(() => {
       if (this.sessions.get(session.sessionKey) !== session) return
       this.cancelPendingControls(session)
-      this.streamedTextThisTurn.delete(session.sessionKey)
-      this.emittedTextThisTurn.delete(session.sessionKey)
+      this.replyThisTurn.delete(session)
       this.startedTools.delete(session.sessionKey)
     })
   }
@@ -653,8 +651,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
   }
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
-    this.streamedTextThisTurn.delete(session.sessionKey)
-    this.emittedTextThisTurn.delete(session.sessionKey)
+    this.replyThisTurn.delete(session)
     this.startedTools.set(session.sessionKey, new Set())
     session.emit({ type: 'turn_start', runId })
 
@@ -756,8 +753,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       }
     }, 1500)
     termTimer.unref()
-    this.streamedTextThisTurn.delete(session.sessionKey)
-    this.emittedTextThisTurn.delete(session.sessionKey)
+    this.replyThisTurn.delete(session)
     this.startedTools.delete(session.sessionKey)
   }
 
@@ -986,11 +982,8 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       const ev = msg.event as Record<string, unknown>
       if (ev.type === 'content_block_delta' && ev.delta && typeof ev.delta === 'object') {
         const delta = ev.delta as Record<string, unknown>
-        if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text.length > 0) {
-          this.streamedTextThisTurn.add(session.sessionKey)
-          this.emittedTextThisTurn.add(session.sessionKey)
-          session.emit({ type: 'text_delta', runId, delta: delta.text })
-        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking.length > 0) {
+        // Text deltas have no stop reason; they may be narration before a tool call.
+        if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking.length > 0) {
           session.emit({ type: 'thinking_delta', runId, delta: delta.thinking })
         }
       }
@@ -1001,6 +994,26 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       const isApiError = Boolean(msg.is_api_error_message) || Boolean(msg.error)
       const message = msg.message as Record<string, unknown>
       const content = Array.isArray(message.content) ? message.content : []
+      if (!isApiError) {
+        const text = content
+          .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+          .map((block) => block.text as string)
+          .join('')
+        const usesTool = message.stop_reason === 'tool_use' || content.some((block) => block?.type === 'tool_use')
+        let reply = this.replyThisTurn.get(session)
+        if (!reply || reply.runId !== runId) {
+          reply = { runId, text: '', sawProgress: false }
+          this.replyThisTurn.set(session, reply)
+        }
+        if (usesTool) {
+          // Claude can emit one assistant envelope per block. Stop reason classifies
+          // a text-only envelope even when its tool block arrives separately.
+          reply.sawProgress ||= Boolean(text.trim() || reply.text.trim())
+          reply.text = ''
+        } else if (text.trim()) {
+          reply.text += text
+        }
+      }
       let seen = this.startedTools.get(session.sessionKey)
       if (!seen) {
         seen = new Set()
@@ -1020,12 +1033,6 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
               name: String(b.name ?? 'tool'),
               target: summarizeToolInput(b.input),
             })
-          }
-        } else if (!isApiError && b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) {
-          // Fallback only if partial stream_event deltas were not emitted
-          if (!this.streamedTextThisTurn.has(session.sessionKey)) {
-            this.emittedTextThisTurn.add(session.sessionKey)
-            session.emit({ type: 'text_delta', runId, delta: b.text })
           }
         }
       }
@@ -1068,16 +1075,16 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
           session.stderrTail.join('').trim().slice(-300) ||
           `Claude Code 执行失败 (${subtype || 'error'})`
         session.emit({ type: 'error', runId, message: errMsg })
-      } else if (
-        !this.emittedTextThisTurn.has(session.sessionKey) &&
-        typeof msg.result === 'string' &&
-        msg.result.trim()
-      ) {
-        session.emit({ type: 'text_delta', runId, delta: msg.result })
+      } else {
+        const state = this.replyThisTurn.get(session)
+        const reply = state?.runId === runId ? state : undefined
+        const resultText = typeof msg.result === 'string' ? msg.result : ''
+        // Without a confirmed reply, the result can simply repeat tool narration.
+        const text = reply?.text || (reply?.sawProgress ? '' : resultText)
+        if (text.trim()) session.emit({ type: 'text_delta', runId, delta: text })
       }
       this.cancelPendingControls(session)
-      this.streamedTextThisTurn.delete(session.sessionKey)
-      this.emittedTextThisTurn.delete(session.sessionKey)
+      this.replyThisTurn.delete(session)
       this.startedTools.delete(session.sessionKey)
       session.busy = false
       session.activeRunId = null
