@@ -65,24 +65,64 @@ export function buildRemoteProxyEnv(host: HostConfig): Record<string, string> {
 /**
  * Minimal NO_PROXY matching for requests the app itself makes from inside the
  * remote shell (e.g. relay balance probes). Mirrors curl's common semantics:
- * exact host, subdomain of `example.com` / `*.example.com`, or `*`.
+ * exact host, subdomain of `example.com` / `*.example.com`, or `*`. Entries may
+ * carry a port (`host:8080`, `[::1]:8080`), in which case the port must match.
  */
 export function isProxyBypassed(targetUrl: string, noProxy?: string): boolean {
   const list = (noProxy ?? '').trim() || DEFAULT_REMOTE_NO_PROXY
-  let hostname = ''
+  let target: URL
   try {
-    hostname = new URL(targetUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    target = new URL(targetUrl)
   } catch {
     return false
   }
+  const hostname = target.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const targetPort = target.port || defaultPortFor(target.protocol)
+
   for (const raw of list.split(',')) {
     const entry = raw.trim().toLowerCase()
     if (!entry) continue
     if (entry === '*') return true
-    const pattern = entry.replace(/^\*?\./, '').replace(/^\[|\]$/g, '')
-    if (hostname === pattern || hostname.endsWith(`.${pattern}`)) return true
+
+    const parsed = parseNoProxyEntry(entry)
+    if (!parsed) {
+      // Bracketless IPv6 and other entries URL cannot parse: compare hosts only.
+      const fallbackHost = stripNoProxyWildcard(entry.replace(/^\[|\]$/g, ''))
+      if (
+        fallbackHost &&
+        (hostname === fallbackHost || hostname.endsWith(`.${fallbackHost}`))
+      ) {
+        return true
+      }
+      continue
+    }
+    if (parsed.port && parsed.port !== targetPort) continue
+    if (hostname === parsed.host || hostname.endsWith(`.${parsed.host}`)) return true
   }
   return false
+}
+
+function defaultPortFor(protocol: string): string {
+  if (protocol === 'https:') return '443'
+  if (protocol === 'http:') return '80'
+  return ''
+}
+
+function stripNoProxyWildcard(value: string): string {
+  return value.replace(/^\*?\./, '')
+}
+
+function parseNoProxyEntry(entry: string): { host: string; port: string } | null {
+  try {
+    // A non-special scheme keeps an explicit default port (`host:80`) instead of
+    // normalising it away the way `http://` would.
+    const url = new URL(`no-proxy://${entry}`)
+    const host = stripNoProxyWildcard(url.hostname.toLowerCase().replace(/^\[|\]$/g, ''))
+    if (!host) return null
+    return { host, port: url.port }
+  } catch {
+    return null
+  }
 }
 
 /** Renders `export KEY='value'; ` fragments; empty strings are kept on purpose. */

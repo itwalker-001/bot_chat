@@ -124,3 +124,15 @@ test('isProxyBypassed matches localhost defaults, exact hosts and subdomains', (
   assert.equal(isProxyBypassed('https://anything.example', '*'), true)
   assert.equal(isProxyBypassed('not a url', 'localhost'), false)
 })
+
+test('isProxyBypassed honors NO_PROXY entries that carry a port', () => {
+  assert.equal(isProxyBypassed('http://127.0.0.1:8080/x', '127.0.0.1:8080'), true)
+  assert.equal(isProxyBypassed('http://127.0.0.1:9090/x', '127.0.0.1:8080'), false)
+  assert.equal(isProxyBypassed('http://intranet:8080/x', '*.intranet:8080'), true)
+  assert.equal(isProxyBypassed('http://[::1]:8080/x', '[::1]:8080'), true)
+  assert.equal(isProxyBypassed('http://[::1]:9090/x', '[::1]:8080'), false)
+  // Entries may spell out the protocol default port explicitly.
+  assert.equal(isProxyBypassed('http://relay.internal/x', 'relay.internal:80'), true)
+  assert.equal(isProxyBypassed('https://relay.internal/x', 'relay.internal:443'), true)
+  assert.equal(isProxyBypassed('https://relay.internal/x', 'relay.internal:80'), false)
+})
