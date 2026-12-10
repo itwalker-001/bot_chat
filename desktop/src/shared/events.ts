@@ -37,7 +37,7 @@ export type AgentEvent =
   | { type: 'thinking_delta'; runId: string; delta: string }
   | { type: 'tool_start'; runId: string; toolId: string; name: string; target: string }
   | { type: 'tool_update'; runId: string; toolId: string; output: string }
-  | { type: 'tool_end'; runId: string; toolId: string; output: string; ok: boolean }
+  | { type: 'tool_end'; runId: string; toolId: string; output: string; ok: boolean; status?: 'done' | 'error' | 'notice' }
   | {
       type: 'interaction_request'
       runId: string

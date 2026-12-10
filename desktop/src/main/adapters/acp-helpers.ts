@@ -142,6 +142,26 @@ export function mapAcpOptionIntent(kind: unknown): InteractionOptionIntent | und
   }
 }
 
+/** ACP `session/prompt` 的正常结束原因；其余取值视为非正常结束。 */
+const ACP_NORMAL_STOP_REASONS = new Set(['', 'end_turn'])
+
+const ACP_STOP_REASON_LABELS: Record<string, string> = {
+  max_tokens: '回复达到模型输出上限，内容可能被截断',
+  max_turn_requests: '本轮工具调用次数已达上限，任务可能未完成',
+  refusal: '模型拒绝了本次请求，回复可能不完整',
+}
+
+/**
+ * 把 ACP 的异常 stopReason 转成给用户看的一句话。
+ * 未在已知表里的取值也返回提示（带上原始取值），避免新增结束原因时静默丢信息。
+ */
+export function describeAbnormalAcpStopReason(stopReason: unknown): string | undefined {
+  const reason = typeof stopReason === 'string' ? stopReason.trim() : ''
+  if (ACP_NORMAL_STOP_REASONS.has(reason) || reason === 'cancelled') return undefined
+  const label = ACP_STOP_REASON_LABELS[reason]
+  return label ? `${label}（stopReason: ${reason}）` : `本轮以非正常原因结束，回复可能不完整（stopReason: ${reason}）`
+}
+
 export function extractAgySecurityWarning(options: Array<Record<string, unknown>>): string | undefined {
   for (const opt of options) {
     const meta = opt._meta

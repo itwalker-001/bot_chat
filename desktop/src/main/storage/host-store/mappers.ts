@@ -130,7 +130,7 @@ export function mapBotRow(r: Record<string, unknown>): Person {
     }
   }
   const ownerProjectId = r.owner_project_id ? String(r.owner_project_id) : undefined
-  const isTemplate = !id.startsWith('ga-') && !ownerProjectId && (r.scope === 'global' || !r.scope)
+  const isTemplate = !id.startsWith('ga-') && !id.startsWith('sys-') && !ownerProjectId && (r.scope === 'global' || !r.scope)
   return {
     id,
     name: String(r.name),

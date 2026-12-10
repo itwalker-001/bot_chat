@@ -137,7 +137,8 @@ export interface ToolCallItem {
   id: string
   name: string
   target: string
-  status: 'done' | 'running' | 'error'
+  /** `notice` 用于重试、截断等提示，归入执行过程而不是回复正文。 */
+  status: 'done' | 'running' | 'error' | 'notice'
   output: string
 }
 
@@ -322,6 +323,8 @@ export const messageBucketKey = (conversationId: string, tabId?: string): string
 
 export const DEFAULT_PROJECT_ID = 'guardian'
 export const GENERAL_PROJECT_ID = 'general'
+export const SKILL_CURATOR_BOT_ID = 'sys-skill-curator'
+export const SKILL_CURATOR_PROJECT_ID = 'system-skills'
 
 export const directConvId = (projectId: string, botId: string): string =>
   projectId === DEFAULT_PROJECT_ID ? botId : `${projectId}::${botId}`

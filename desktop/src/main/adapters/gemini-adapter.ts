@@ -17,6 +17,7 @@ import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore } from '../storage/cli-relay-store'
 import {
   cancelPendingAcpInteractions,
+  describeAbnormalAcpStopReason,
   handleAcpIncomingRequest,
   handleAcpSessionUpdateNotification,
   replyToAcpInteraction,
@@ -657,10 +658,12 @@ export class GeminiAdapter extends BaseAgentAdapter {
         if (session.activeRunId !== runId) return
         const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
         const stopReason = typeof rec?.stopReason === 'string' ? rec.stopReason : ''
+        const stopNotice = describeAbnormalAcpStopReason(stopReason)
         cancelPendingAcpInteractions(session, this.pendingInteractions)
         this.startedTools.delete(session.sessionKey)
         session.busy = false
         session.activeRunId = null
+        if (stopNotice) session.emit({ type: 'status_notice', runId, text: stopNotice })
         session.emit({
           type: 'turn_end',
           runId,

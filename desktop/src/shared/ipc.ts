@@ -210,12 +210,45 @@ export interface BotSkillInfo {
   name: string
   description: string
   path: string
+  displayName?: string
+  category?: string
+  author?: string
+  icon?: string
+  color?: string
+  sourceUrl?: string
+  updatedAt?: number
+}
+
+export interface SkillMetaPatch {
+  displayName?: string
+  description?: string
+  category?: string
+  author?: string
+  icon?: string
+  color?: string
+  sourceUrl?: string
+}
+
+export interface EnsureSkillCuratorResult {
+  bot: Person
+  conversation: Conversation
+  tab: DirectTab
 }
 
 export interface BotSkillsResult {
   skillsDir: string
   remoteSkillsDir?: string
   skills: BotSkillInfo[]
+}
+
+export interface GlobalSkillsResult {
+  skillsDir: string
+  skills: BotSkillInfo[]
+}
+
+export interface ImportGlobalSkillResult extends GlobalSkillsResult {
+  imported?: BotSkillInfo
+  canceled?: boolean
 }
 
 export interface GitWorktreeEntry {
@@ -339,6 +372,13 @@ export const IPC_CHANNELS = {
   WORKSPACE_LIST_SKILLS: 'workspace:listSkills',
   WORKSPACE_REMOVE_SKILL: 'workspace:removeSkill',
   WORKSPACE_OPEN_SKILLS_DIR: 'workspace:openSkillsDir',
+  WORKSPACE_LIST_GLOBAL_SKILLS: 'workspace:listGlobalSkills',
+  WORKSPACE_IMPORT_GLOBAL_SKILL: 'workspace:importGlobalSkill',
+  WORKSPACE_REMOVE_GLOBAL_SKILL: 'workspace:removeGlobalSkill',
+  WORKSPACE_OPEN_GLOBAL_SKILLS_DIR: 'workspace:openGlobalSkillsDir',
+  WORKSPACE_INSTALL_GLOBAL_SKILL_TO_BOT: 'workspace:installGlobalSkillToBot',
+  WORKSPACE_UPDATE_GLOBAL_SKILL_META: 'workspace:updateGlobalSkillMeta',
+  WORKSPACE_ENSURE_SKILL_CURATOR: 'workspace:ensureSkillCurator',
   WORKSPACE_CREATE_PROJECT: 'workspace:createProject',
   WORKSPACE_UPDATE_PROJECT: 'workspace:updateProject',
   WORKSPACE_DELETE_PROJECT: 'workspace:deleteProject',
@@ -465,6 +505,13 @@ export interface DesktopApi {
     listBotSkills(botId: string): Promise<BotSkillsResult>
     removeBotSkill(botId: string, skillPath: string): Promise<BotSkillsResult>
     openBotSkillsDir(botId: string): Promise<void>
+    listGlobalSkills(): Promise<GlobalSkillsResult>
+    importGlobalSkill(sourcePath?: string): Promise<ImportGlobalSkillResult>
+    removeGlobalSkill(skillPath: string): Promise<GlobalSkillsResult>
+    openGlobalSkillsDir(): Promise<void>
+    installGlobalSkillToBot(botId: string, globalSkillPath: string): Promise<BotSkillsResult>
+    updateGlobalSkillMeta(skillPath: string, patch: SkillMetaPatch): Promise<GlobalSkillsResult>
+    ensureSkillCurator(): Promise<EnsureSkillCuratorResult>
     createProject(input: CreateProjectInput): Promise<{
       project: Project
       group?: Conversation

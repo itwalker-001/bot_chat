@@ -8,6 +8,7 @@ import {
   type CreateProjectInput,
   type SaveAttachmentInput,
   type SendMessageInput,
+  type SkillMetaPatch,
   type UpdateProjectPatch,
 } from '../../shared/ipc'
 import type { BotPaneState, DirectTab, GroupDraft, HostConfig, Person } from '../../shared/types'
@@ -317,6 +318,92 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
     const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
     await shell.openPath(skillsDir)
   })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_GLOBAL_SKILLS, async () => {
+    const skillsDir = fileStore.getGlobalSkillsDir()
+    const skills = fileStore.listGlobalSkills()
+    return { skillsDir, skills }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_IMPORT_GLOBAL_SKILL, async (_ev, sourcePath?: string) => {
+    const skillsDir = fileStore.getGlobalSkillsDir()
+    let chosenPath = sourcePath?.trim()
+    if (!chosenPath) {
+      const win = getMainWindow()
+      const res = win
+        ? await dialog.showOpenDialog(win, {
+            title: '选择要导入的 Skill 目录（需包含 SKILL.md）',
+            properties: ['openDirectory'],
+          })
+        : await dialog.showOpenDialog({
+            title: '选择要导入的 Skill 目录（需包含 SKILL.md）',
+            properties: ['openDirectory'],
+          })
+      if (res.canceled || !res.filePaths[0]) {
+        return { skillsDir, skills: fileStore.listGlobalSkills(), canceled: true }
+      }
+      chosenPath = res.filePaths[0]
+    }
+    const imported = fileStore.importGlobalSkillFromPath(chosenPath)
+    const skills = fileStore.listGlobalSkills()
+    return { skillsDir, skills, imported }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_REMOVE_GLOBAL_SKILL, async (_ev, skillPath: string) => {
+    fileStore.removeGlobalSkill(skillPath)
+    const skillsDir = fileStore.getGlobalSkillsDir()
+    const skills = fileStore.listGlobalSkills()
+    return { skillsDir, skills }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_OPEN_GLOBAL_SKILLS_DIR, async () => {
+    const skillsDir = fileStore.getGlobalSkillsDir()
+    await shell.openPath(skillsDir)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_UPDATE_GLOBAL_SKILL_META,
+    async (_ev, skillPath: string, patch: SkillMetaPatch) => {
+      fileStore.updateGlobalSkillMeta(skillPath, patch)
+      const skillsDir = fileStore.getGlobalSkillsDir()
+      const skills = fileStore.listGlobalSkills()
+      return { skillsDir, skills }
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_ENSURE_SKILL_CURATOR, async () => {
+    const host = getStorageHost()
+    return hostStore.ensureSkillCurator(host)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_INSTALL_GLOBAL_SKILL_TO_BOT,
+    async (_ev, botId: string, globalSkillPath: string) => {
+      const host = getStorageHost()
+      fileStore.installGlobalSkillToBot(host.id, botId, globalSkillPath)
+      const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
+      const remoteHosts = await resolveBotRemoteHosts(host, botId)
+      let remoteSkillsDirLabel: string | undefined
+      for (const remoteHost of remoteHosts) {
+        remoteSkillsDirLabel = remoteSkillsDirLabel ?? `~/.bot_chat_remote/bots/${botId}/skills`
+        try {
+          if (!sshPool.isConnected(remoteHost.id)) {
+            await sshPool.connect(remoteHost.id)
+          }
+          const remoteHome = await sshPool.resolveRemoteHome(remoteHost.id)
+          const remoteSkillsDir = path.posix.join(remoteHome, '.bot_chat_remote', 'bots', botId, 'skills')
+          remoteSkillsDirLabel = remoteSkillsDir
+          await sshPool.syncDirectory(remoteHost.id, skillsDir, remoteSkillsDir)
+        } catch {
+          // Non-fatal: will sync on next chat run if remote host is offline
+        }
+        await adapterRegistry.disposeBot(remoteHost.id, botId)
+      }
+      await adapterRegistry.disposeBot(host.id, botId)
+      const skills = fileStore.listBotSkills(host.id, botId)
+      return { skillsDir, remoteSkillsDir: remoteSkillsDirLabel, skills }
+    },
+  )
 
   // Projects & Bot Templates
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, async (_ev, input: CreateProjectInput) => {

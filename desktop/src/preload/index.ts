@@ -90,6 +90,15 @@ const desktopApi: DesktopApi = {
     listBotSkills: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, botId),
     removeBotSkill: (botId, skillPath) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_SKILL, botId, skillPath),
     openBotSkillsDir: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN_SKILLS_DIR, botId),
+    listGlobalSkills: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_GLOBAL_SKILLS),
+    importGlobalSkill: (sourcePath) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_IMPORT_GLOBAL_SKILL, sourcePath),
+    removeGlobalSkill: (skillPath) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_GLOBAL_SKILL, skillPath),
+    openGlobalSkillsDir: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN_GLOBAL_SKILLS_DIR),
+    installGlobalSkillToBot: (botId, globalSkillPath) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_INSTALL_GLOBAL_SKILL_TO_BOT, botId, globalSkillPath),
+    updateGlobalSkillMeta: (skillPath, patch) =>
+      ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_GLOBAL_SKILL_META, skillPath, patch),
+    ensureSkillCurator: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_ENSURE_SKILL_CURATOR),
     createProject: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CREATE_PROJECT, input),
     updateProject: (projectId, patch) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_PROJECT, projectId, patch),
     deleteProject: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_PROJECT, projectId),

@@ -28,6 +28,7 @@ import {
   FolderOpen,
   GitCommitHorizontal,
   HelpCircle,
+  Info,
   Loader2,
   Paperclip,
   Pencil,
@@ -537,9 +538,10 @@ export const MessageToolTrace = memo(function MessageToolTrace({
             const isOpen = Boolean(expandedToolIds[tool.id])
             const stepRunning = isRunning && tool.status === 'running'
             const stepError = tool.status === 'error'
+            const stepNotice = tool.status === 'notice'
             return (
               <div
-                className={`trace-step ${stepRunning ? 'is-running' : ''} ${stepError ? 'is-error' : ''} ${isOpen ? 'is-open' : ''}`}
+                className={`trace-step ${stepRunning ? 'is-running' : ''} ${stepError ? 'is-error' : ''} ${stepNotice ? 'is-notice' : ''} ${isOpen ? 'is-open' : ''}`}
                 key={tool.id}
               >
                 <button type="button" className="trace-step-head" onClick={() => onToggleTool(tool.id)}>
@@ -548,6 +550,8 @@ export const MessageToolTrace = memo(function MessageToolTrace({
                       <Loader2 size={11} className="spin-icon" />
                     ) : stepError ? (
                       <AlertCircle size={11} />
+                    ) : stepNotice ? (
+                      <Info size={11} />
                     ) : (
                       <ToolSemanticIcon name={tool.name} />
                     )}

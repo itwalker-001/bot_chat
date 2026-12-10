@@ -52,6 +52,8 @@ import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
 import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
 import {
   DEFAULT_PROJECT_ID,
+  SKILL_CURATOR_BOT_ID,
+  SKILL_CURATOR_PROJECT_ID,
   defaultTabId,
   directConvId,
   directPaneKey,
@@ -114,6 +116,7 @@ import { BotProfileTextField } from './components/BotProfileTextField'
 import { ComposerStatusBar } from './components/ComposerStatusBar'
 import { AppSettingsDialog } from './components/AppSettingsDialog'
 import { BotSkillsDialog, ConfirmDialog, type ConfirmDialogState } from './components/BotSkillsDialog'
+import { SkillLibraryView } from './components/SkillLibraryView'
 import { ConversationSidebar } from './components/ConversationSidebar'
 import { DetailsSidebar } from './components/DetailsSidebar'
 import { GitChangesSidebar, getGitEntryKey } from './components/GitChangesSidebar'
@@ -265,6 +268,7 @@ export default function App() {
   const [filePreview, setFilePreview] = useState<FilePreviewInput | null>(null)
   const [docModalKind, setDocModalKind] = useState<'soul' | 'memory'>('soul')
   const [skillsModalOpen, setSkillsModalOpen] = useState(false)
+  const [skillLibraryOpen, setSkillLibraryOpen] = useState(false)
   const [toolPolicyModalOpen, setToolPolicyModalOpen] = useState(false)
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
@@ -2401,7 +2405,7 @@ export default function App() {
   return (
     <PeopleContext.Provider value={people}>
       <div className="app-shell">
-        {renderTitlebar(activeProject?.name)}
+        {renderTitlebar(skillLibraryOpen ? '技能库' : activeProject?.name)}
         <div className="app">
         <aside className="rail">
           {projects
@@ -2411,21 +2415,35 @@ export default function App() {
               return (
                 <Tooltip key={p.id} content={p.name} description="新建项目时可复制的基础 Bot 模板" side="right"><button
                   type="button"
-                  className={`rail-project-btn has-logo is-general ${activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
+                  className={`rail-project-btn has-logo is-general ${!skillLibraryOpen && activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
                   aria-label={p.name}
-                  onClick={() => void store.switchProject(p.id)}
+                  onClick={() => {
+                    setSkillLibraryOpen(false)
+                    void store.switchProject(p.id)
+                  }}
                 >
                   <img src="./bot-library.svg" alt="" draggable={false} />
                   {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
                 </button></Tooltip>
               )
             })}
+          <Tooltip content="技能库" description="全局可复用技能库与内置技能助手" side="right"><button
+            type="button"
+            className={`rail-project-btn has-logo is-skill-library ${skillLibraryOpen ? 'active' : ''}`}
+            aria-label="技能库"
+            onClick={() => setSkillLibraryOpen(true)}
+          >
+            <img src="./skills-library.png" alt="" draggable={false} />
+          </button></Tooltip>
           <div className="rail-divider" />
           <ProjectRailList
             projects={projects.filter((p) => p.kind === 'project')}
-            activeProjectId={activeProject?.id}
+            activeProjectId={skillLibraryOpen ? undefined : activeProject?.id}
             streamingProjectIds={streamingProjectIds}
-            onSelectProject={(projectId) => void store.switchProject(projectId)}
+            onSelectProject={(projectId) => {
+              setSkillLibraryOpen(false)
+              void store.switchProject(projectId)
+            }}
             onReorderProjects={(projectIds) => void store.reorderProjects(projectIds)}
             onCreateProject={() => setCreateProjectOpen(true)}
           />
@@ -2462,6 +2480,68 @@ export default function App() {
           </button></Tooltip>
         </aside>
 
+        {skillLibraryOpen ? (
+          (() => {
+            const curatorConvId = directConvId(SKILL_CURATOR_PROJECT_ID, SKILL_CURATOR_BOT_ID)
+            const curatorTabId = defaultTabId(SKILL_CURATOR_BOT_ID, SKILL_CURATOR_PROJECT_ID)
+            const curatorBucketKey = messageBucketKey(curatorConvId, curatorTabId)
+            const curatorConversation = conversations.find((c) => c.id === curatorConvId)
+            const curatorTab = directTabs.find((t) => t.id === curatorTabId)
+            const curatorMessages = messagesByBucket[curatorBucketKey] ?? EMPTY_MESSAGES
+            const curatorStreamEntry = Object.entries(activeStreams).find(
+              ([, s]) => s.conversationId === curatorConvId && (!s.tabId || s.tabId === curatorTabId),
+            )
+            return (
+              <SkillLibraryView
+                people={people}
+                curatorConversation={curatorConversation}
+                curatorTab={curatorTab}
+                curatorMessages={curatorMessages}
+                curatorStreamKey={curatorStreamEntry?.[0]}
+                availableEngines={availableEngines}
+                modelsByEngine={modelsByEngine}
+                onRequestConfirm={setConfirmDialog}
+                onEnsureCurator={async () => {
+                  const res = await store.ensureSkillCurator()
+                  return {
+                    bot: res.bot,
+                    conversationId: res.conversation.id,
+                    tabId: res.tab.id,
+                  }
+                }}
+                onSendCuratorMessage={async (conversationId, tabId, text, attachments) => {
+                  await store.sendMessage({
+                    conversationId,
+                    projectId: SKILL_CURATOR_PROJECT_ID,
+                    tabId,
+                    text,
+                    attachments,
+                  })
+                }}
+                onStopCurator={async (streamKey) => {
+                  await store.abortStream(streamKey)
+                }}
+                onUpdateCuratorConfig={async (botId, tabId, patch) => {
+                  await store.updateBot(botId, patch)
+                  const existingTab = useWorkspaceStore.getState().directTabs.find((t) => t.id === tabId)
+                  if (existingTab) {
+                    await store.upsertTab({ ...existingTab, ...patch })
+                  }
+                }}
+                onRefreshModels={async (eng) => {
+                  await store.refreshAvailableEngines()
+                  await store.refreshModels(eng)
+                }}
+                onPickAttachments={() => store.pickAttachments()}
+                onResolveApproval={async (messageId, decision) => {
+                  await store.resolveApproval(messageId, decision)
+                }}
+                onOpenUrl={openUrlInPreview}
+              />
+            )
+          })()
+        ) : (
+        <>
         <ConversationSidebar
           activeProject={activeProject}
           hosts={hosts}
@@ -3576,6 +3656,8 @@ export default function App() {
           onOpenToolPolicyModal={() => setToolPolicyModalOpen(true)}
           onRequestConfirm={setConfirmDialog}
         />
+        </>
+        )}
 
         <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
 
@@ -3613,6 +3695,12 @@ export default function App() {
             botSkills={botSkills}
             skillsLoading={skillsLoading}
             onRefresh={refreshBotSkills}
+            onBotSkillsChange={(targetBotId, next) => {
+              if (targetBotId === activeBotId) {
+                setBotSkills(next)
+              }
+              setBotSkillsById((prev) => ({ ...prev, [targetBotId]: next.skills }))
+            }}
             onRequestRemoveSkill={(skill) => {
               setConfirmDialog({
                 title: `卸载技能「${skill.name}」`,
@@ -3827,6 +3915,7 @@ export default function App() {
           onSaveProxy={(next) => store.saveProxy(next)}
           onPickDataDir={() => store.pickDataDir()}
           onChangeDataDir={(nextDir, mode) => store.changeDataDir(nextDir, mode)}
+          onRequestConfirm={setConfirmDialog}
         />
 
         {composerLightbox && (

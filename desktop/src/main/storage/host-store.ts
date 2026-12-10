@@ -40,6 +40,7 @@ export interface HostStore {
   getProject(host: HostConfig, projectId?: string): Promise<ProjectMeta | undefined>
   listProjectMetas(host: HostConfig): Promise<{ activeProjectId: string; projects: ProjectMeta[] }>
   getBot(host: HostConfig, botId: string): Promise<Person | undefined>
+  ensureSkillCurator(host: HostConfig): Promise<{ bot: Person; conversation: Conversation; tab: DirectTab }>
   getPeopleByIds(host: HostConfig, ids: string[]): Promise<Record<string, Person>>
   listBotIds(host: HostConfig): Promise<string[]>
   getConversation(host: HostConfig, conversationId: string): Promise<Conversation | undefined>
@@ -159,6 +160,10 @@ export class LocalSqliteHostStore implements HostStore {
 
   async getBot(host: HostConfig, botId: string): Promise<Person | undefined> {
     return entitiesRepo.getBot(this.openDb(host), host, botId)
+  }
+
+  async ensureSkillCurator(host: HostConfig): Promise<{ bot: Person; conversation: Conversation; tab: DirectTab }> {
+    return entitiesRepo.ensureSkillCurator(this.openDb(host), host, this.fileStore)
   }
 
   async getPeopleByIds(host: HostConfig, ids: string[]): Promise<Record<string, Person>> {

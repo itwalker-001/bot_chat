@@ -8,6 +8,7 @@ import {
 } from '../../shared/interactions'
 import {
   DEFAULT_PROJECT_ID,
+  SKILL_CURATOR_BOT_ID,
   defaultTabId,
   directConvId,
   type ApprovalCard,
@@ -152,12 +153,15 @@ export class ChatOrchestrator {
     const tab = await this.hostStore.getDirectTab(storageHost, tabId)
     const effectiveProjectId = projectId ?? tab?.projectId ?? (await this.hostStore.getActiveProjectId(storageHost))
     const project = await this.hostStore.getProject(storageHost, effectiveProjectId)
-    const execHost = this.resolveHost(project?.hostId)
-    const resolvedCwd = resolveBotWorkingDir({
-      tabCwd: tab?.cwd,
-      botCwd: bot.cwd,
-      projectRootPath: project?.rootPath,
-    })
+    const isSkillCurator = botId === SKILL_CURATOR_BOT_ID
+    const execHost = isSkillCurator ? storageHost : this.resolveHost(project?.hostId)
+    const resolvedCwd = isSkillCurator
+      ? { cwd: this.fileStore.getGlobalSkillsDir(), hasBoundRoot: true, source: 'bot' as const }
+      : resolveBotWorkingDir({
+          tabCwd: tab?.cwd,
+          botCwd: bot.cwd,
+          projectRootPath: project?.rootPath,
+        })
     const effectiveCwd = resolvedCwd.cwd
     const engineId = tab?.engine ?? bot.engine ?? 'pi'
     const effectiveModel = tab?.model !== undefined ? tab.model : bot.model
@@ -562,11 +566,35 @@ export class ChatOrchestrator {
           }
           break
         }
+        case 'status_notice': {
+          // 重试、截断等提示归入执行过程，不写进回复正文
+          const noticeText = event.text.trim()
+          if (!noticeText) break
+          const lastNotice = tracker.tools[tracker.tools.length - 1]
+          if (lastNotice?.status === 'notice' && lastNotice.target === noticeText) break
+          const toolId = `notice-${tracker.tools.length + 1}-${Date.now()}`
+          const target = noticeText.split('\n')[0].slice(0, 120)
+          tracker.tools.push({ id: toolId, name: '提示', target, status: 'notice', output: noticeText })
+          this.emitScoped({
+            hostId: storageHost.id,
+            conversationId,
+            tabId,
+            botId,
+            messageId: assistantMessage.id,
+            sessionKey,
+            event: { type: 'tool_start', runId: event.runId ?? '', toolId, name: '提示', target },
+          })
+          emittedEvent = {
+            type: 'tool_end',
+            runId: event.runId ?? '',
+            toolId,
+            output: noticeText,
+            ok: true,
+            status: 'notice',
+          }
+          break
+        }
         case 'error': {
-          tracker.failed = true
-          const formatted = `⚠️ ${event.message}`
-          if (!tracker.text.trim()) {
-            tracker.text = formatted
           // 仅「取消 / 终止」类错误写入回复正文，其余错误记录为步骤，避免污染回复内容
           if (!/取消|终止|中断|退出|cancel|abort|terminat|interrupt/i.test(event.message)) {
             const toolId = `error-${tracker.tools.length + 1}-${Date.now()}`
@@ -584,6 +612,10 @@ export class ChatOrchestrator {
             emittedEvent = { type: 'tool_end', runId: event.runId ?? '', toolId, output: event.message, ok: false }
             break
           }
+          tracker.failed = true
+          const formatted = `⚠️ ${event.message}`
+          if (!tracker.text.trim()) {
+            tracker.text = formatted
           } else if (!tracker.text.includes(event.message)) {
             tracker.text += `\n\n${formatted}`
           }

@@ -11,7 +11,7 @@ export interface BootstrapConfig {
 }
 
 const MIGRATE_FILES = ['hosts.json', 'cli-relays.json'] as const
-const MIGRATE_DIRS = ['hosts', 'claude-relay-configs', 'pi-backups', 'attachments', 'runtime', 'logs'] as const
+const MIGRATE_DIRS = ['hosts', 'skills', 'claude-relay-configs', 'pi-backups', 'attachments', 'runtime', 'logs'] as const
 
 function resolveDefaultDataDir(): string {
   const home = process.platform === 'win32' ? (process.env.USERPROFILE || os.homedir()) : os.homedir()

@@ -120,6 +120,7 @@ interface WorkspaceState {
 
   selectConversation(id: string): void
   createBot(input: CreateBotInput): Promise<void>
+  ensureSkillCurator(): Promise<{ bot: Person; conversation: Conversation; tab: DirectTab }>
   updateBot(botId: string, patch: Partial<Person>): Promise<void>
   deleteBot(botId: string): Promise<void>
   createGroup(input: CreateGroupInput): Promise<void>
@@ -503,7 +504,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 ...m,
                 tools: (m.tools ?? []).map((t) =>
                   t.id === event.toolId
-                    ? { ...t, status: event.ok === false ? 'error' : 'done', output: event.output }
+                    ? { ...t, status: event.status ?? (event.ok === false ? 'error' : 'done'), output: event.output }
                     : t,
                 ),
               }))
@@ -905,6 +906,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeBotId: bot.id,
       }
     })
+  },
+
+  async ensureSkillCurator() {
+    const res = await window.desktopApi.workspace.ensureSkillCurator()
+    set((s) => ({
+      people: { ...s.people, [res.bot.id]: res.bot },
+      conversations: s.conversations.some((c) => c.id === res.conversation.id)
+        ? s.conversations.map((c) => (c.id === res.conversation.id ? res.conversation : c))
+        : [...s.conversations, res.conversation],
+      directTabs: s.directTabs.some((t) => t.id === res.tab.id)
+        ? s.directTabs.map((t) => (t.id === res.tab.id ? res.tab : t))
+        : [...s.directTabs, res.tab],
+    }))
+    return res
   },
 
   async updateBot(botId, patch) {

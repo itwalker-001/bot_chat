@@ -2,7 +2,10 @@ import crypto from 'crypto'
 import type Database from 'better-sqlite3'
 import {
   DEFAULT_PROJECT_ID,
+  DEFAULT_TOOL_POLICY,
   GENERAL_PROJECT_ID,
+  SKILL_CURATOR_BOT_ID,
+  SKILL_CURATOR_PROJECT_ID,
   defaultTabId,
   directConvId,
   type Conversation,
@@ -20,9 +23,110 @@ import {
   hostMePerson,
   loadProjectMetaRow,
   mapBotRow,
+  mapTabRow,
   pruneUnreferencedAttachments,
   type ProjectMeta,
 } from './mappers'
+
+export function ensureSkillCurator(
+  db: Database.Database,
+  host: HostConfig,
+  fileStore: BotFileStore,
+): { bot: Person; conversation: Conversation; tab: DirectTab } {
+  const now = new Date().toISOString()
+  const botId = SKILL_CURATOR_BOT_ID
+  const convId = directConvId(SKILL_CURATOR_PROJECT_ID, botId)
+  const tabId = defaultTabId(botId, SKILL_CURATOR_PROJECT_ID)
+
+  // Older builds reversed directConvId's arguments. Preserve their history under
+  // the canonical project::bot ID before the IPC router resolves the recipient.
+  const legacyConvId = `${botId}::${SKILL_CURATOR_PROJECT_ID}`
+  if (getConversation(db, legacyConvId)) {
+    db.transaction(() => {
+      db.prepare(`
+        INSERT OR IGNORE INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+        SELECT ?, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at
+        FROM conversations WHERE id = ?
+      `).run(convId, legacyConvId)
+      db.prepare(`
+        INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order)
+        SELECT ?, member_id, sort_order FROM conversation_members WHERE conversation_id = ?
+      `).run(convId, legacyConvId)
+      db.prepare('UPDATE messages SET conversation_id = ? WHERE conversation_id = ?').run(convId, legacyConvId)
+      db.prepare('UPDATE artifacts SET conversation_id = ? WHERE conversation_id = ?').run(convId, legacyConvId)
+      db.prepare('DELETE FROM conversations WHERE id = ?').run(legacyConvId)
+    })()
+  }
+
+  let bot = getBot(db, host, botId)
+  if (!bot) {
+    const defaultPolicy: ToolPermissionPolicy = { ...DEFAULT_TOOL_POLICY }
+    db.prepare(
+      `INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, thinking_level, cwd, tool_policy_json, scope, owner_project_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, '', '', NULL, ?, 'system', NULL, ?, ?)`,
+    ).run(
+      botId,
+      '技能助手',
+      '协助搜索、安装、编写与智能整理全局技能库',
+      'purple',
+      '技',
+      './skills-library.png',
+      'beam:purple',
+      'sparkle',
+      'pi',
+      JSON.stringify(defaultPolicy),
+      now,
+      now,
+    )
+    const existingSoul = fileStore.readDoc(host.id, botId, 'soul').trim()
+    if (!existingSoul) {
+      fileStore.writeDoc(
+        host.id,
+        botId,
+        'soul',
+        '# 技能助手\n\n我是 Bot Chat 全局技能库的内置助手，负责协助搜索并安装开源 Skill、编写与优化 `SKILL.md`，以及智能补全每个技能的中文显示名、Logo 图标、配色、分类、原始 Git 地址与简介。',
+      )
+    }
+    bot = getBot(db, host, botId)!
+  } else if (bot.name === '技能管家' || !bot.logo) {
+    db.prepare(
+      `UPDATE bots SET name = '技能助手', logo = COALESCE(NULLIF(logo, ''), './skills-library.png'), accessory = COALESCE(NULLIF(accessory, 'none'), 'sparkle'), updated_at = ? WHERE id = ?`,
+    ).run(now, botId)
+    db.prepare(`UPDATE conversations SET name = '技能助手', updated_at = ? WHERE id = ? AND name = '技能管家'`).run(
+      now,
+      convId,
+    )
+    bot = getBot(db, host, botId)!
+  }
+
+  let conversation = getConversation(db, convId)
+  if (!conversation) {
+    db.prepare(
+      `INSERT INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+       VALUES (?, ?, 'direct', ?, ?, NULL, 0, 0, ?, ?)`,
+    ).run(convId, SKILL_CURATOR_PROJECT_ID, bot.name, bot.role, now, now)
+    db.prepare(
+      'INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)',
+    ).run(convId, 'me', 0)
+    db.prepare(
+      'INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, ?)',
+    ).run(convId, botId, 1)
+    conversation = getConversation(db, convId)!
+  }
+
+  let tabRow = db.prepare('SELECT * FROM direct_tabs WHERE id = ?').get(tabId) as Record<string, unknown> | undefined
+  if (!tabRow) {
+    db.prepare(
+      `INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at)
+       VALUES (?, ?, ?, '技能库助手', 'chat', ?, '', '', 0, ?)`,
+    ).run(tabId, botId, SKILL_CURATOR_PROJECT_ID, bot.engine || 'pi', now)
+    tabRow = db.prepare('SELECT * FROM direct_tabs WHERE id = ?').get(tabId) as Record<string, unknown>
+  }
+
+  const tab: DirectTab = mapTabRow(tabRow!)
+
+  return { bot, conversation, tab }
+}
 
 export function getActiveProjectId(db: Database.Database): string {
   const active = db.prepare('SELECT id FROM projects WHERE is_active = 1 LIMIT 1').get() as { id: string } | undefined
