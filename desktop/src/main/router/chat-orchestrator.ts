@@ -567,6 +567,23 @@ export class ChatOrchestrator {
           const formatted = `⚠️ ${event.message}`
           if (!tracker.text.trim()) {
             tracker.text = formatted
+          // 仅「取消 / 终止」类错误写入回复正文，其余错误记录为步骤，避免污染回复内容
+          if (!/取消|终止|中断|退出|cancel|abort|terminat|interrupt/i.test(event.message)) {
+            const toolId = `error-${tracker.tools.length + 1}-${Date.now()}`
+            const target = event.message.split('\n')[0].slice(0, 120)
+            tracker.tools.push({ id: toolId, name: '错误', target, status: 'error', output: event.message })
+            this.emitScoped({
+              hostId: storageHost.id,
+              conversationId,
+              tabId,
+              botId,
+              messageId: assistantMessage.id,
+              sessionKey,
+              event: { type: 'tool_start', runId: event.runId ?? '', toolId, name: '错误', target },
+            })
+            emittedEvent = { type: 'tool_end', runId: event.runId ?? '', toolId, output: event.message, ok: false }
+            break
+          }
           } else if (!tracker.text.includes(event.message)) {
             tracker.text += `\n\n${formatted}`
           }

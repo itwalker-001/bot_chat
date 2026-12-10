@@ -452,7 +452,10 @@ export class CodexAppServerAdapter extends CodexAdapter {
       if (kind === 'agentMessage' || kind === 'reasoning') {
         if (method === 'item/completed' && !state.textItems.has(itemId)) {
           const text = str(item.text) || str(item.summary)
-          if (text) session.emit(kind === 'reasoning' ? { type: 'thinking_delta', runId, delta: text } : { type: 'text_delta', runId, delta: text })
+          if (text) {
+            if (kind !== 'reasoning') state.textItems.add(itemId)
+            session.emit(kind === 'reasoning' ? { type: 'thinking_delta', runId, delta: text } : { type: 'text_delta', runId, delta: text })
+          }
         }
         return
       }
@@ -467,7 +470,13 @@ export class CodexAppServerAdapter extends CodexAdapter {
         session.emit({ type: 'tool_end', runId, toolId, output: str(item.aggregatedOutput).slice(0, 800), ok: status !== 'failed' && status !== 'declined' })
       }
     } else if (method === 'error') {
-      session.emit({ type: 'error', runId, message: str(params.message) || 'Codex 执行失败' })
+      const errField = params.error
+      const errMessage = (typeof errField === 'string' ? errField : str(record(errField).message)) || str(params.message)
+      if (params.willRetry === true) {
+        session.emit({ type: 'status_notice', runId, text: errMessage ? `请求异常，准备自动重试：${errMessage}` : '请求异常，准备自动重试…' })
+      } else {
+        session.emit({ type: 'error', runId, message: errMessage || 'Codex 执行失败' })
+      }
     }
   }
 
