@@ -252,8 +252,13 @@ export abstract class BaseAgentAdapter {
       existing.emit = emit
       existing.lastUsedAt = Date.now()
       if (input.model !== undefined && input.model !== existing.model) {
-        await this.dispatchSetModel(existing, input.model)
-        existing.model = input.model
+        try {
+          await this.dispatchSetModel(existing, input.model)
+          existing.model = input.model
+        } catch (err) {
+          await this.disposeSession(input.sessionKey)
+          throw err
+        }
       }
       return existing
     }
@@ -316,7 +321,16 @@ export abstract class BaseAgentAdapter {
     })
 
     this.sessions.set(input.sessionKey, session)
-    await this.onSessionStarted(session, input)
+    try {
+      await this.onSessionStarted(session, input)
+    } catch (err) {
+      // Never reuse a session whose initialization/model selection was not confirmed.
+      if (this.sessions.get(input.sessionKey) === session) {
+        this.sessions.delete(input.sessionKey)
+      }
+      session.transport.kill('SIGTERM')
+      throw err
+    }
     return session
   }
 

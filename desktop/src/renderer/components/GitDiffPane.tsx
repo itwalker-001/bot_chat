@@ -23,6 +23,7 @@ import { DiffLineStats, getGitEntryKey } from './GitChangesSidebar'
 import { Tooltip } from './Tooltip'
 
 export interface GitDiffPaneState {
+  scopeKey?: string
   open: boolean
   mode: 'single' | 'all'
   title: string

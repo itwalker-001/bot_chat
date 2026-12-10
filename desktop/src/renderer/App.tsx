@@ -215,6 +215,7 @@ export default function App() {
   const [gitDiffRefreshTick, setGitDiffRefreshTick] = useState(0)
   const [gitDiffPane, setGitDiffPane] = useState<GitDiffPaneState>({
     open: false,
+    scopeKey: '',
     mode: 'single',
     title: '',
     entries: [],
@@ -677,6 +678,15 @@ export default function App() {
   ])
 
   const gitHostId = projectExecHost?.id
+  // Git data belongs to the current workspace context, not just the directory.
+  const gitScopeKey = JSON.stringify([effectiveProjectId, conversation?.id, activeBotId, gitHostId, activeGitCwd])
+  const gitScopeRef = useRef(gitScopeKey)
+  gitScopeRef.current = gitScopeKey
+  const [gitStatusScope, setGitStatusScope] = useState('')
+  const visibleGitStatus = gitStatusScope === gitScopeKey ? gitStatusSummary : null
+  const visibleGitDiffPane = gitDiffPane.scopeKey === gitScopeKey
+    ? gitDiffPane
+    : { ...gitDiffPane, open: false }
   const gitHostReady =
     Boolean(projectExecHost) &&
     (projectExecHost.kind === 'local' || projectExecHost.status === 'connected')
@@ -685,18 +695,22 @@ export default function App() {
     async (opts?: { silent?: boolean }) => {
       if (!activeGitCwd || !projectExecHost) {
         setGitStatusSummary(null)
+        setGitStatusScope(gitScopeKey)
         return
       }
       if (!gitHostReady) {
         setGitStatusSummary({ isGitRepo: false, entries: [], error: '远程主机未连接' })
+        setGitStatusScope(gitScopeKey)
         return
       }
       if (!opts?.silent) setGitStatusLoading(true)
       try {
         const res = await window.desktopApi.git.statusSummary(activeGitCwd, gitHostId)
+        if (gitScopeRef.current !== gitScopeKey) return
+        setGitStatusScope(gitScopeKey)
         setGitStatusSummary(res)
         setGitDiffPane((prev) => {
-          if (!prev.open) return prev
+          if (!prev.open || prev.scopeKey !== gitScopeKey) return prev
           if (prev.mode === 'single' && prev.activeKey) {
             const matched = res.entries.find((e) => getGitEntryKey(e) === prev.activeKey)
             return matched ? { ...prev, entries: [matched] } : { ...prev, entries: [] }
@@ -710,21 +724,25 @@ export default function App() {
         })
         setGitDiffRefreshTick((n) => n + 1)
       } catch (err) {
+        if (gitScopeRef.current !== gitScopeKey) return
+        setGitStatusScope(gitScopeKey)
         setGitStatusSummary({
           isGitRepo: false,
           entries: [],
           error: err instanceof Error ? err.message : '读取 Git 状态失败',
         })
       } finally {
-        if (!opts?.silent) setGitStatusLoading(false)
+        if (!opts?.silent && gitScopeRef.current === gitScopeKey) setGitStatusLoading(false)
       }
     },
-    [activeGitCwd, gitHostReady, gitHostId, projectExecHost],
+    [activeGitCwd, gitHostReady, gitHostId, projectExecHost, gitScopeKey],
   )
 
   useEffect(() => {
+    setGitStatusLoading(false)
+    setGitDiffPane((prev) => prev.open && prev.scopeKey !== gitScopeKey ? { ...prev, open: false } : prev)
     void refreshGitChanges({ silent: true })
-  }, [refreshGitChanges])
+  }, [gitScopeKey, refreshGitChanges])
 
   // Auto-refresh git status when any streaming turn completes
   const prevStreamCountRef = useRef(0)
@@ -740,23 +758,25 @@ export default function App() {
     setBrowserState((b) => (b.open ? { ...b, open: false } : b))
     setGitDiffPane({
       open: true,
+      scopeKey: gitScopeKey,
       mode: 'single',
       title: entry.path,
       entries: [entry],
       activeKey: getGitEntryKey(entry),
     })
-  }, [])
+  }, [gitScopeKey])
 
   const handleOpenAllDiffs = useCallback((entries: GitChangeEntry[], title: string) => {
     setBrowserState((b) => (b.open ? { ...b, open: false } : b))
     setGitDiffPane({
       open: true,
+      scopeKey: gitScopeKey,
       mode: 'all',
       title,
       entries,
       activeKey: null,
     })
-  }, [])
+  }, [gitScopeKey])
 
   const handleStageGitPaths = useCallback(
     async (paths: string[]) => {
@@ -800,7 +820,7 @@ export default function App() {
     [activeGitCwd, gitHostId, refreshGitChanges],
   )
 
-  const gitChangeCount = gitStatusSummary?.entries.length ?? 0
+  const gitChangeCount = visibleGitStatus?.entries.length ?? 0
 
   const resolveGroupModel = (bot: Person) => ({
     engine: bot.engine ?? 'pi', model: bot.model ?? '', thinkingLevel: bot.thinkingLevel ?? '',
@@ -2069,7 +2089,7 @@ export default function App() {
                           onUnpinArtifact={handleNoopUnpinArtifact}
                           onResolveApproval={handleResolveApproval}
                           gitCwd={activeGitCwd}
-                          gitEntries={gitStatusSummary?.entries}
+                          gitEntries={visibleGitStatus?.entries}
                           onOpenFileDiff={handleOpenFileDiff}
                           onOpenAllDiffs={handleOpenAllDiffs}
                         />
@@ -2494,7 +2514,7 @@ export default function App() {
                 <div className="header-actions">
                   <Tooltip content={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}><button
                     type="button"
-                    className={`icon-btn git-header-btn ${showGitChanges || gitDiffPane.open ? 'selected-tool' : ''}`}
+                    className={`icon-btn git-header-btn ${showGitChanges || visibleGitDiffPane.open ? 'selected-tool' : ''}`}
                     aria-label={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}
                     aria-pressed={showGitChanges}
                     onClick={() => {
@@ -2998,7 +3018,7 @@ export default function App() {
                                     onUnpinArtifact={handleUnpinCurrentGroupArtifact}
                                     onResolveApproval={handleResolveApproval}
                                     gitCwd={activeGitCwd}
-                                    gitEntries={gitStatusSummary?.entries}
+                                    gitEntries={visibleGitStatus?.entries}
                                     onOpenFileDiff={handleOpenFileDiff}
                                     onOpenAllDiffs={handleOpenAllDiffs}
                                   />
@@ -3457,7 +3477,8 @@ export default function App() {
 
         {/* Right Git Diff Split Pane (@pierre/diffs) */}
         <GitDiffPane
-          state={gitDiffPane}
+          key={gitScopeKey}
+          state={visibleGitDiffPane}
           cwd={activeGitCwd}
           hostId={gitHostId}
           themeMode={theme}
@@ -3494,10 +3515,10 @@ export default function App() {
         <GitChangesSidebar
           open={showGitChanges}
           cwd={activeGitCwd}
-          summary={gitStatusSummary}
-          loading={gitStatusLoading}
+          summary={visibleGitStatus}
+          loading={gitStatusLoading && gitStatusScope === gitScopeKey}
           busy={gitActionBusy}
-          activeEntryKey={gitDiffPane.open ? gitDiffPane.activeKey : null}
+          activeEntryKey={visibleGitDiffPane.open ? visibleGitDiffPane.activeKey : null}
           onClose={() => setShowGitChanges(false)}
           onRefresh={() => void refreshGitChanges()}
           onOpenFileDiff={handleOpenFileDiff}

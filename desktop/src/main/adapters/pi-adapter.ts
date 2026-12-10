@@ -546,20 +546,18 @@ export class PiAdapter extends BaseAgentAdapter {
   }
 
   protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
+    // Wait for Pi's first RPC response before starting the model-selection deadline.
+    // CLI/extension startup can take longer than a single RPC request.
+    const state = (await this.sendRpcRequest(session, { type: 'get_state' }, 30_000)) as
+      | { sessionFile?: string; sessionId?: string }
+      | undefined
     if (input.model?.trim()) {
       await this.dispatchSetModel(session, input.model)
     }
-    try {
-      const state = (await this.sendRpcRequest(session, { type: 'get_state' }, 8000)) as
-        | { sessionFile?: string; sessionId?: string }
-        | undefined
-      const sessionHandle = state?.sessionFile || state?.sessionId
-      if (sessionHandle) {
-        session.externalSessionId = sessionHandle
-        session.emit({ type: 'session_ready', externalSessionId: sessionHandle })
-      }
-    } catch {
-      // Non-fatal: session can still run without session_ready metadata
+    const sessionHandle = state?.sessionFile || state?.sessionId
+    if (sessionHandle) {
+      session.externalSessionId = sessionHandle
+      session.emit({ type: 'session_ready', externalSessionId: sessionHandle })
     }
   }
 
@@ -576,13 +574,25 @@ export class PiAdapter extends BaseAgentAdapter {
       if (!provider) {
         try {
           await this.sendRpcRequest(session, { type: 'set_model', model: modelId }, 10_000)
-          return
         } catch {
-          // Report the original failure below rather than silently using a different model.
+          const reason = err instanceof Error ? err.message : String(err)
+          throw new Error(`Pi 无法选中模型「${trimmed}」：${reason}`)
         }
+      } else {
+        const reason = err instanceof Error ? err.message : String(err)
+        throw new Error(`Pi 无法选中模型「${trimmed}」：${reason}`)
       }
+    }
+    try {
+      const state = (await this.sendRpcRequest(session, { type: 'get_state' }, 10_000)) as
+        | { model?: { provider?: string; id?: string } }
+        | undefined
+      if (state?.model?.id !== modelId || (provider && state.model.provider !== provider)) {
+        throw new Error(`当前模型为 ${state?.model?.provider ?? '未知'}:${state?.model?.id ?? '未知'}`)
+      }
+    } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
-      throw new Error(`Pi 无法选中模型「${trimmed}」：${reason}`)
+      throw new Error(`Pi 模型切换后验证失败「${trimmed}」：${reason}`)
     }
   }
 
