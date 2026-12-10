@@ -119,6 +119,7 @@ interface AgySessionConfig {
   permissionMode: 'allow-all' | 'allow-read-ask-write' | 'ask'
   systemPrompt?: string
   externalSessionId?: string
+  useGeminiApiKeyAuth?: boolean
 }
 
 interface AcpSessionState {
@@ -690,6 +691,7 @@ export class AgyAdapter extends BaseAgentAdapter {
         safeSessionId && !/[\\/]/.test(safeSessionId) && !safeSessionId.endsWith('.jsonl')
           ? safeSessionId
           : undefined,
+      useGeminiApiKeyAuth: Boolean(env.GEMINI_API_KEY?.trim()),
     })
 
     if (input.host.kind === 'remote') {
@@ -833,6 +835,17 @@ export class AgyAdapter extends BaseAgentAdapter {
         ? (agyMeta.systemPrompt as Record<string, unknown>)
         : undefined
     state.supportsSystemPromptAppend = sysPromptCap?.append === true
+
+    if (config?.useGeminiApiKeyAuth) {
+      const authMethods = Array.isArray(initRes?.authMethods)
+        ? (initRes.authMethods as Array<{ id?: unknown }>)
+        : undefined
+      const supportsGeminiApiKey =
+        !authMethods || authMethods.some((m) => typeof m?.id === 'string' && m.id === 'gemini-api-key')
+      if (supportsGeminiApiKey) {
+        await this.sendAcpRequest(session, 'authenticate', { methodId: 'gemini-api-key' }, 15_000)
+      }
+    }
 
     const sessionCwd = await resolveSessionCwd(input.host, session.cwd, this.sshPool)
 
