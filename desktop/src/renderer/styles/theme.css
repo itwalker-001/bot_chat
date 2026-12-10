@@ -2070,11 +2070,19 @@ body.is-dragging-project * {
 .workspace-popover .choose-label { margin-top: 14px; }
 
 /* Terminal Surface */
+.terminal-slot {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .terminal-surface {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   background: var(--terminal-bg);
   color: var(--terminal-fg);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

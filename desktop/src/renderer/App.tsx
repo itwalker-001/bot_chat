@@ -111,7 +111,7 @@ import {
 } from './components/BrowserPreviewPane'
 import { formatPickedWebElement, type PickedWebElement } from './components/browser-element-picker'
 import { SessionHistoryView } from './components/SessionHistoryView'
-import { TerminalView } from './components/TerminalView'
+import { TerminalSlot, TerminalTab } from './components/TerminalTab'
 import { PiRelaySettings } from './components/PiRelaySettings'
 import { BotProfileTextField } from './components/BotProfileTextField'
 import { ComposerStatusBar } from './components/ComposerStatusBar'
@@ -520,6 +520,16 @@ export default function App() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const groupScrollRef = useRef<HTMLDivElement>(null)
   const directScrollRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const [terminalSlots, setTerminalSlots] = useState<Record<string, HTMLDivElement>>({})
+  const updateTerminalSlot = useCallback((tabId: string, element: HTMLDivElement | null) => {
+    setTerminalSlots((slots) => {
+      if (element) return slots[tabId] === element ? slots : { ...slots, [tabId]: element }
+      if (!slots[tabId]) return slots
+      const next = { ...slots }
+      delete next[tabId]
+      return next
+    })
+  }, [])
   const groupInputRef = useRef<HTMLTextAreaElement>(null)
   const groupLogoInputRef = useRef<HTMLInputElement>(null)
 
@@ -1885,16 +1895,7 @@ export default function App() {
           </div>
         )}
         {tab.kind === 'terminal' ? (
-          <TerminalView
-            host={activeHost}
-            botId={botId}
-            botName={bot.name}
-            tabId={tab.id}
-            tabTitle={tab.title}
-            engineLabel={engineNames[bot.engine ?? 'pi'] ?? (bot.engine ?? 'pi')}
-            cwd={effectiveCwd}
-            branch={tab.branch}
-          />
+          <TerminalSlot tabId={tab.id} onSlotChange={updateTerminalSlot} />
         ) : (
           <>
             <div
@@ -3919,6 +3920,35 @@ export default function App() {
           onRequestConfirm={setConfirmDialog}
         />
 
+        {directTabs.map((tab) => {
+          if (tab.kind !== 'terminal') return null
+          const bot = people[tab.botId]
+          if (!bot) return null
+          const project = projects.find((item) => item.id === (tab.projectId ?? DEFAULT_PROJECT_ID))
+          const host = hosts.find((item) => item.id === project?.hostId) ?? activeHost
+          const { cwd } = resolveBotWorkingDir({
+            tabCwd: tab.cwd,
+            botCwd: bot.cwd,
+            projectRootPath: project?.rootPath,
+          })
+          return (
+            <TerminalTab
+              key={tab.id}
+              slot={terminalSlots[tab.id]}
+              onFocusPane={() => {
+                if (isSplit) setFocusedPane(tab.id === secondaryTab?.id ? 'secondary' : 'primary')
+              }}
+              host={host}
+              botId={tab.botId}
+              botName={bot.name}
+              tabId={tab.id}
+              tabTitle={tab.title}
+              engineLabel={engineNames[bot.engine ?? 'pi'] ?? (bot.engine ?? 'pi')}
+              cwd={cwd}
+              branch={tab.branch}
+            />
+          )
+        })}
         {composerLightbox && (
           <ImageLightbox
             src={composerLightbox.src}

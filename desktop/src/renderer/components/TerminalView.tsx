@@ -26,6 +26,7 @@ export function TerminalView({
   branch?: string
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const termRef = useRef<Terminal | null>(null)
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
   const [errorMsg, setErrorMsg] = useState('')
   const [pasteNotice, setPasteNotice] = useState<{ text: string; title?: string; isError?: boolean } | null>(null)
@@ -47,7 +48,7 @@ export function TerminalView({
     setStatus('connecting')
     setErrorMsg('')
 
-    const showPasteNotice = (text: string, options?: { title?: string; isError?: boolean }) => {
+    const showNotice = (text: string, options?: { title?: string; isError?: boolean }) => {
       if (disposed) return
       setPasteNotice({ text, title: options?.title, isError: options?.isError })
       if (pasteTimerRef.current) window.clearTimeout(pasteTimerRef.current)
@@ -72,6 +73,7 @@ export function TerminalView({
     term.loadAddon(fitAddon)
     term.open(el)
     fitAddon.fit()
+    termRef.current = term
 
     const handleClipboardPaste = async () => {
       if (disposed || pasting) return
@@ -82,26 +84,57 @@ export function TerminalView({
         if (res.kind === 'image') {
           const formatted = /\s/.test(res.path) ? `"${res.path}"` : res.path
           term.paste(formatted)
-          showPasteNotice(`已上传截图：${res.fileName}`, {
+          showNotice(`已上传截图：${res.fileName}`, {
             title: `已填入并复制路径：${res.path}`,
           })
         } else if (res.kind === 'text') {
           term.paste(res.text)
         } else if (res.kind === 'error') {
-          showPasteNotice(`截图上传失败：${res.error}`, { isError: true })
+          showNotice(`截图上传失败：${res.error}`, { isError: true })
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        showPasteNotice(`截图上传失败：${msg}`, { isError: true })
+        showNotice(`截图上传失败：${msg}`, { isError: true })
       } finally {
         pasting = false
       }
     }
 
+    const copySelection = async () => {
+      const text = term.getSelection()
+      if (!text) return
+      try {
+        await navigator.clipboard.writeText(text)
+        if (disposed) return
+        term.clearSelection()
+        showNotice(`已复制 ${text.length} 个字符`)
+      } catch (err) {
+        if (disposed) return
+        const msg = err instanceof Error ? err.message : String(err)
+        showNotice(`复制失败：${msg}`, { isError: true })
+      }
+    }
+
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true
+      const key = ev.key.toLowerCase()
+
+      // 桌面端约定：Ctrl+C / Cmd+C 只用于复制选区，绝不把 ^C 发给远端；
+      // 需要中断远端命令时用标题栏的「发送 ^C」按钮。
+      const isCopyShortcut =
+        key === 'c' &&
+        ((ev.metaKey && !ev.ctrlKey && !ev.altKey) ||
+          (ev.ctrlKey && !ev.altKey && !ev.metaKey))
+      if (isCopyShortcut) {
+        ev.preventDefault()
+        if (!ev.repeat) {
+          void copySelection()
+        }
+        return false
+      }
+
       const isPasteShortcut =
-        ev.type === 'keydown' &&
-        ev.key.toLowerCase() === 'v' &&
+        key === 'v' &&
         ((ev.ctrlKey && !ev.altKey && !ev.metaKey) || (ev.metaKey && !ev.ctrlKey && !ev.altKey))
       if (!isPasteShortcut) return true
       ev.preventDefault()
@@ -127,8 +160,10 @@ export function TerminalView({
       }
     })
 
+    let connected = false
     const unsubExit = window.desktopApi.terminal.onExit((ev) => {
       if (!disposed && ev.tabId === tabId) {
+        connected = false
         setStatus('disconnected')
         term.writeln(`\r\n\x1b[90m[终端进程已退出 code=${ev.code ?? 0}]\x1b[0m`)
       }
@@ -138,24 +173,35 @@ export function TerminalView({
       window.desktopApi.terminal.write({ tabId, data })
     })
 
-    const ro = new ResizeObserver(() => {
-      if (disposed) return
-      try {
-        fitAddon.fit()
-        window.desktopApi.terminal.resize({ tabId, cols: term.cols, rows: term.rows })
-      } catch {
-        // ignore resize during unmount
+    let sentCols = term.cols
+    let sentRows = term.rows
+    const fit = () => {
+      if (disposed || !el.isConnected || !el.clientWidth || !el.clientHeight) return
+      fitAddon.fit()
+      if (connected && (sentCols !== term.cols || sentRows !== term.rows)) {
+        sentCols = term.cols
+        sentRows = term.rows
+        window.desktopApi.terminal.resize({ tabId, cols: sentCols, rows: sentRows })
       }
-    })
+    }
+    const ro = new ResizeObserver(fit)
     ro.observe(el)
 
-    void window.desktopApi.terminal
-      .attach({ botId, tabId, cwd, cols: term.cols, rows: term.rows })
-      .then((res) => {
+    // Skip the discarded setup pass under React StrictMode.
+    void Promise.resolve()
+      .then(() => {
         if (disposed) return
+        sentCols = term.cols
+        sentRows = term.rows
+        return window.desktopApi.terminal.attach({ botId, tabId, cwd, cols: sentCols, rows: sentRows })
+      })
+      .then((res) => {
+        if (disposed || !res) return
         if (res.connected) {
+          connected = true
           setStatus('connected')
-          term.focus()
+          fit()
+          if (el.isConnected && el.clientWidth && el.clientHeight) term.focus()
         } else {
           setStatus('error')
           setErrorMsg(res.error || '无法连接终端')
@@ -177,6 +223,7 @@ export function TerminalView({
       dataDisp.dispose()
       unsubData()
       unsubExit()
+      termRef.current = null
       term.dispose()
     }
   }, [host.id, botId, tabId, cwd, retrySeq])
@@ -211,6 +258,19 @@ export function TerminalView({
                 ? errorMsg || '连接失败'
                 : '已断开'}
         </span>
+        {status === 'connected' && (
+          <Tooltip content="向终端发送 Ctrl+C，中断远端当前命令"><button
+            type="button"
+            className="terminal-reconnect-btn"
+            onClick={() => {
+              window.desktopApi.terminal.write({ tabId, data: '\x03' })
+              termRef.current?.focus()
+            }}
+
+          >
+            发送 ^C
+          </button></Tooltip>
+        )}
         {(status === 'disconnected' || status === 'error') && (
           <Tooltip content="重新连接终端"><button
             type="button"
