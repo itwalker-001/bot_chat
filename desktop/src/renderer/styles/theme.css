@@ -46,6 +46,10 @@
   --accent-hover: #4f5bc2;
   --accent-soft: #eef0fc;
   --accent-soft-hover: #e3e6fa;
+  /* 「Bot 库」「技能库」选中底色（设计稿淡紫） */
+  --library-active-bg: #f1eeff;
+  --library-active-fg: #7c5cf6;
+  --library-idle-fg: #8b909a;
   --accent-border: #c9cef5;
   --accent-text: #4753ba;
   --selection-glow: 0 0 12px -2px color-mix(in srgb, var(--accent) 42%, transparent);
@@ -130,6 +134,10 @@
   --accent-hover: #8996f6;
   --accent-soft: rgba(118, 132, 240, 0.16);
   --accent-soft-hover: rgba(118, 132, 240, 0.24);
+  /* 「Bot 库」「技能库」选中底色（深色下取 #7C5CF6 的透明叠加） */
+  --library-active-bg: rgba(124, 92, 246, 0.22);
+  --library-active-fg: #a78bfa;
+  --library-idle-fg: #8c90a0;
   --accent-border: rgba(118, 132, 240, 0.38);
   --accent-text: #a9b4ff;
   --selection-glow: 0 0 14px -2px rgba(118, 132, 240, 0.45);
@@ -10065,13 +10073,32 @@ body.is-dragging-project * {
    Global Skill Library Page & Built-in Skill Curator Assistant
    ========================================================================== */
 
-.rail-project-btn.is-skill-library {
-  color: var(--text-secondary);
+/* 「Bot 库」「技能库」入口：单色线稿图标，默认灰、选中紫 + 淡紫底 */
+.rail-project-btn.is-library {
+  background: transparent;
+  box-shadow: none;
+  color: var(--library-idle-fg);
 }
-.rail-project-btn.is-skill-library:hover,
-.rail-project-btn.is-skill-library.active {
-  color: var(--accent-text);
-  background: var(--accent-soft);
+.rail-project-btn.is-library.is-skill-library {
+  color: var(--library-idle-fg);
+}
+.rail-project-btn.is-library:hover {
+  background: color-mix(in srgb, #7c5cf6 12%, transparent);
+  color: var(--library-active-fg);
+  box-shadow: none;
+  transform: translateY(-1px);
+}
+.rail-project-btn.is-library.active,
+.rail-project-btn.is-library.is-skill-library.active,
+.rail-project-btn.is-library.is-general.active {
+  background: var(--library-active-bg);
+  color: var(--library-active-fg);
+  box-shadow: none;
+}
+.rail-project-btn.is-library.active::before,
+.rail-project-btn.is-library:hover::before {
+  height: 0;
+  opacity: 0;
 }
 
 .skill-item-title-wrap {

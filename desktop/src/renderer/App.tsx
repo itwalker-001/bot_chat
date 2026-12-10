@@ -100,6 +100,7 @@ import { BotWorkingDirField } from './components/BotWorkingDirField'
 import { FilePreviewDialog } from './components/FilePreviewDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ProjectRailList } from './components/ProjectRailList'
+import { BotLibraryIcon, SkillsLibraryIcon } from './components/RailLibraryIcons'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
 import { ImageLightbox, MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
 import {
@@ -2415,25 +2416,25 @@ export default function App() {
               return (
                 <Tooltip key={p.id} content={p.name} description="新建项目时可复制的基础 Bot 模板" side="right"><button
                   type="button"
-                  className={`rail-project-btn has-logo is-general ${!skillLibraryOpen && activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
+                  className={`rail-project-btn is-library is-general ${!skillLibraryOpen && activeProject?.id === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''}`}
                   aria-label={p.name}
                   onClick={() => {
                     setSkillLibraryOpen(false)
                     void store.switchProject(p.id)
                   }}
                 >
-                  <img src="./bot-library.svg" alt="" draggable={false} />
+                  <BotLibraryIcon size={22} />
                   {isStreaming && <span className="rail-project-stream-dot" aria-hidden="true" />}
                 </button></Tooltip>
               )
             })}
           <Tooltip content="技能库" description="全局可复用技能库与内置技能助手" side="right"><button
             type="button"
-            className={`rail-project-btn has-logo is-skill-library ${skillLibraryOpen ? 'active' : ''}`}
+            className={`rail-project-btn is-library is-skill-library ${skillLibraryOpen ? 'active' : ''}`}
             aria-label="技能库"
             onClick={() => setSkillLibraryOpen(true)}
           >
-            <img src="./skills-library.png" alt="" draggable={false} />
+            <SkillsLibraryIcon size={22} />
           </button></Tooltip>
           <div className="rail-divider" />
           <ProjectRailList
