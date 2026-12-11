@@ -27,3 +27,6 @@ Thumbs.db
 # Editor
 .vscode/
 .idea/
+
+# Local reference sources (e.g. Orca zip), not part of the project
+/ref/
