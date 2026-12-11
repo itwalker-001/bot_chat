@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import { normalizeRemoteAgentProxyUrl } from '../../shared/network-proxy'
 import type { HostConfig, HostStatus } from '../../shared/types'
 import type { HostProfilePatch, UpsertHostInput } from '../../shared/ipc'
 
@@ -71,12 +72,16 @@ export class HostsRegistry {
         if (Array.isArray(parsed.hosts) && parsed.hosts.length > 0) {
           let strippedLegacyProxy = false
           const hosts = parsed.hosts.map((h) => {
-            const { proxyUrl, proxyNoProxy, encryptedProxyUrl, ...rest } = h as StoredHostRecord & LegacyProxyFields
+            const { proxyUrl, proxyNoProxy, encryptedProxyUrl, agentProxyUrl, ...rest } = h as StoredHostRecord & LegacyProxyFields
+            const agentProxy = h.kind === 'remote' && typeof agentProxyUrl === 'string'
+              ? normalizeRemoteAgentProxyUrl(agentProxyUrl)
+              : undefined
             if (proxyUrl !== undefined || proxyNoProxy !== undefined || encryptedProxyUrl !== undefined) {
               strippedLegacyProxy = true
             }
             return {
               ...rest,
+              agentProxyUrl: agentProxy?.ok ? agentProxy.value || undefined : undefined,
               status: h.kind === 'local' ? ('connected' as HostStatus) : ('disconnected' as HostStatus),
             }
           })
@@ -156,6 +161,8 @@ export class HostsRegistry {
   }
 
   upsert(input: UpsertHostInput): { host: HostConfig; created: boolean } {
+    const agentProxy = normalizeRemoteAgentProxyUrl(input.agentProxyUrl ?? '')
+    if (!agentProxy.ok) throw new Error(agentProxy.message)
     const port = input.port.trim() || '22'
     const hostAddr = input.host.trim()
     const username = input.username.trim()
@@ -192,6 +199,9 @@ export class HostsRegistry {
                 : prev.encryptedPassphrase
               : undefined,
           proxyJump: input.proxyJump?.trim() || undefined,
+          agentProxyUrl: prev.kind === 'remote'
+            ? input.agentProxyUrl === undefined ? prev.agentProxyUrl : agentProxy.value || undefined
+            : undefined,
           keepAliveSec: input.keepAliveSec?.trim() || undefined,
         }
         this.state.hosts[idx] = updated
@@ -221,6 +231,7 @@ export class HostsRegistry {
           ? this.cipher.encrypt(input.passphrase.trim())
           : undefined,
       proxyJump: input.proxyJump?.trim() || undefined,
+      agentProxyUrl: agentProxy.value || undefined,
       keepAliveSec: input.keepAliveSec?.trim() || undefined,
       status: 'disconnected',
       profileName: name,

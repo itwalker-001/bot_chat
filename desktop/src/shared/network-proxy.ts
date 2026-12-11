@@ -47,6 +47,24 @@ export function normalizeProxyUrl(raw: unknown): ProxyUrlResult {
   return { ok: true, value: `${parsed.protocol}//${auth}${parsed.host}` }
 }
 
+/** Remote Agent endpoints are exported via SSH exec; do not accept credentials in them. */
+export function normalizeRemoteAgentProxyUrl(raw: unknown): ProxyUrlResult {
+  if (typeof raw !== 'string') return { ok: false, message: '远程 Agent 代理地址格式无效' }
+  const result = normalizeProxyUrl(raw)
+  if (!result.ok || !result.value) return result
+  const parsed = new URL(raw.trim())
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, message: '远程 Agent 代理地址仅支持 HTTP 或 HTTPS' }
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, message: '远程 Agent 代理暂不支持在地址中填写用户名或密码' }
+  }
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    return { ok: false, message: '远程 Agent 代理地址只能包含协议、主机和端口' }
+  }
+  return result
+}
+
 export function proxyUrlHasCredentials(url: string): boolean {
   try {
     const parsed = new URL(url)

@@ -40,6 +40,8 @@ export interface HostConfig {
   keyPath?: string
   hasPassphrase?: boolean
   proxyJump?: string
+  /** HTTP(S) proxy reachable from this remote host, for Agent processes only. */
+  agentProxyUrl?: string
   keepAliveSec?: string
   status: HostStatus
   profileName?: string

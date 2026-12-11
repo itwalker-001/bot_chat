@@ -33,6 +33,7 @@ export interface ModelOption {
 export type AgentEvent =
   | { type: 'session_ready'; externalSessionId: string }
   | { type: 'turn_start'; runId: string }
+  | { type: 'remote_agent_proxy_applied'; runId: string; url: string }
   | { type: 'text_delta'; runId: string; delta: string }
   | { type: 'thinking_delta'; runId: string; delta: string }
   | { type: 'tool_start'; runId: string; toolId: string; name: string; target: string }

@@ -1,9 +1,4 @@
-/**
- * Env prefix for commands run on a remote SSH host.
- *
- * Proxy settings are intentionally absent: the desktop proxy applies to this machine only, and
- * remote CLIs use whatever network environment the remote host's own login shell provides.
- */
+/** Env prefixes for commands run on a remote SSH host. Never inherit the desktop proxy. */
 
 function quote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
@@ -21,4 +16,18 @@ export function renderRemoteEnvPrefix(env?: Record<string, string | undefined>):
 /** Adapter-specific env (e.g. a relay profile) exported before a remote command. */
 export function buildRemoteEnvPrefix(extraEnv?: Record<string, string>): string {
   return renderRemoteEnvPrefix(extraEnv)
+}
+
+/** Apply the explicit per-host proxy only to the Agent process and its children. */
+export function buildRemoteAgentEnvPrefix(extraEnv?: Record<string, string>, proxyUrl?: string): string {
+  if (!proxyUrl) return buildRemoteEnvPrefix(extraEnv)
+  return renderRemoteEnvPrefix({
+    ...extraEnv,
+    HTTP_PROXY: proxyUrl,
+    HTTPS_PROXY: proxyUrl,
+    ALL_PROXY: proxyUrl,
+    http_proxy: proxyUrl,
+    https_proxy: proxyUrl,
+    all_proxy: proxyUrl,
+  })
 }

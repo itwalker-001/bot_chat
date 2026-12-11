@@ -390,7 +390,7 @@ export function AppSettingsDialog({
           ) : profileTab === 'proxy' ? (
             <div className="proxy-panel">
               <p className="host-panel-desc">
-                启用后自动向本机 Electron 会话、<code>pi</code> / <code>agy</code> CLI 与本地终端注入代理环境变量。仅作用于本机；远程主机不使用该代理，请在远端自己的登录环境（如 <code>~/.profile</code>）中配置。
+                此设置仅作用于本机的 Electron 会话、本机 Agent 和本地终端。SSH 上运行的 Agent 请在「远程主机 → 编辑 → 远程 Agent 代理」中单独配置。
               </p>
               <button
                 type="button"

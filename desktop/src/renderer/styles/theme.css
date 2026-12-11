@@ -1787,6 +1787,47 @@ body.is-dragging-project * {
   color: var(--text-muted);
 }
 
+.chat-header-summary,
+.chat-header-host > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-header-host,
+.chat-header-proxy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  line-height: 16px;
+}
+
+.chat-header-host { max-width: 160px; }
+.chat-header-host > svg,
+.chat-header-proxy > svg { flex: none; }
+
+.chat-header-proxy {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.chat-header-proxy.is-configured {
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.chat-header-proxy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .status-dot {
   width: 6px;
   height: 6px;

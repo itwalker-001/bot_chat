@@ -90,6 +90,8 @@ interface WorkspaceState {
   statusRefreshTick: number
   /** Map<sessionKey, { messageId, conversationId, tabId?, botId }> */
   activeStreams: Record<string, { messageId: string; conversationId: string; tabId?: string; botId: string }>
+  /** Latest turn to receive explicit remote proxy settings, keyed by execution session. */
+  remoteProxyBySession: Record<string, { url: string; tabId: string }>
 
   init(): Promise<void>
   refreshAdapters(): Promise<void>
@@ -212,6 +214,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   quotaByKey: {},
   statusRefreshTick: 0,
   activeStreams: {},
+  remoteProxyBySession: {},
   sendQueue: [],
 
   async refreshAdapters() {
@@ -336,6 +339,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ...bucketed,
       hasMoreMessages: snapshot.hasMoreMessages ?? {},
       loadingOlderMessages: {},
+      remoteProxyBySession: {},
       soul: snapshot.soul,
       memory: snapshot.memory,
       directTabs: snapshot.directTabs,
@@ -478,6 +482,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             toolId: event.toolId,
             output: event.output,
           })
+          return
+        }
+        if (event.type === 'remote_agent_proxy_applied') {
+          if (tabId) {
+            set((s) => ({ remoteProxyBySession: { ...s.remoteProxyBySession, [sessionKey]: { url: event.url, tabId } } }))
+          }
           return
         }
         // Flush any buffered deltas before applying structural/terminal events to preserve ordering
@@ -1141,6 +1151,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((s) => ({
       directTabs: s.directTabs.filter((t) => t.id !== tabId),
       ...removeTabBucket(pickBucketState(s), tabId),
+      remoteProxyBySession: Object.fromEntries(Object.entries(s.remoteProxyBySession).filter(([, status]) => status.tabId !== tabId)),
       paneState: { ...s.paneState, [paneKey]: nextPane },
     }))
   },
@@ -1169,6 +1180,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         for (const tabId of closedIds) buckets = removeTabBucket(buckets, tabId)
         return {
           directTabs: s.directTabs.filter((t) => !closing.has(t.id)),
+          remoteProxyBySession: Object.fromEntries(Object.entries(s.remoteProxyBySession).filter(([, status]) => !closing.has(status.tabId))),
           ...buckets,
           paneState: { ...s.paneState, [paneKey]: pane },
         }
@@ -1296,11 +1308,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (get().activeHostId !== hostId) return res.userMessage
     set((s) => {
       const nextStreams = { ...s.activeStreams }
+      const remoteProxyBySession = { ...s.remoteProxyBySession }
       for (const assistantMsg of res.assistantMessages) {
         const matchedKey = Object.values(res.sessionKeys).find((k) =>
           assistantMsg.tabId ? k.endsWith(`:${assistantMsg.tabId}`) : k.endsWith(`:${assistantMsg.sender}`),
         )
         if (matchedKey) {
+          delete remoteProxyBySession[matchedKey]
           nextStreams[matchedKey] = {
             messageId: assistantMsg.id,
             conversationId: assistantMsg.conversationId,
@@ -1313,6 +1327,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         ...appendMessagesToBuckets(pickBucketState(s), [res.userMessage, ...streamingAssistants], s.conversations),
         activeStreams: nextStreams,
+        remoteProxyBySession,
       }
     })
     for (const message of res.assistantMessages) {

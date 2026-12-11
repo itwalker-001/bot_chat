@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import type { UpsertHostInput } from '../../shared/ipc'
+import { normalizeRemoteAgentProxyUrl } from '../../shared/network-proxy'
 import type { AuthMethod, HostConfig, Project } from '../../shared/types'
 import type { ConfirmDialogState } from './BotSkillsDialog'
 import { Tooltip } from './Tooltip'
@@ -62,12 +63,14 @@ export function RemoteHostDialogs({
   const [showConnPassphrase, setShowConnPassphrase] = useState(false)
   const [connAlias, setConnAlias] = useState('')
   const [connProxyJump, setConnProxyJump] = useState('')
+  const [agentProxyUrl, setAgentProxyUrl] = useState('')
   const [connKeepAlive, setConnKeepAlive] = useState('30')
   const [connError, setConnError] = useState('')
   const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
 
   useEffect(() => {
     if (!connectOpen) return
+    setAgentProxyUrl(editingHost?.agentProxyUrl ?? '')
     if (editingHost) {
       setConnHost(editingHost.host ?? '')
       setConnPort(editingHost.port ?? '22')
@@ -111,6 +114,11 @@ export function RemoteHostDialogs({
 
   async function submitConnection() {
     if (!canSubmitConnection) return
+    const proxy = normalizeRemoteAgentProxyUrl(agentProxyUrl)
+    if (!proxy.ok) {
+      setConnError(proxy.message)
+      return
+    }
     setConnError('')
     try {
       await onUpsertHost({
@@ -124,6 +132,7 @@ export function RemoteHostDialogs({
         keyPath: connAuth === 'key' ? connKeyPath.trim() : undefined,
         passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
         proxyJump: connProxyJump.trim() || undefined,
+        agentProxyUrl: proxy.value,
         keepAliveSec: connKeepAlive.trim() || undefined,
       })
       onConnectOpenChange(false)
@@ -423,6 +432,24 @@ export function RemoteHostDialogs({
                     </div>
                   </div>
                 )}
+              </div>
+              <div>
+                <label className="field-label" htmlFor="conn-agent-proxy">
+                  远程 Agent 代理<span className="field-optional">可选</span>
+                </label>
+                <input
+                  id="conn-agent-proxy"
+                  className="field-input mono-input"
+                  placeholder="http://proxy.example:8080"
+                  value={agentProxyUrl}
+                  onChange={(e) => { setAgentProxyUrl(e.target.value); setConnError('') }}
+                  aria-describedby="conn-agent-proxy-hint"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <p id="conn-agent-proxy-hint" className="field-hint">
+                  填写此主机能访问的 HTTP/HTTPS 代理。仅用于 AI 聊天的 Agent，不影响 SSH 或 CLI 终端；留空则沿用远端环境。
+                </p>
               </div>
             </div>
             <div className="connect-advanced">

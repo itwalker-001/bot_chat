@@ -160,6 +160,7 @@ export default function App() {
     modelsByEngine,
     availableEngines,
     activeStreams,
+    remoteProxyBySession,
     sendQueue,
   } = store
 
@@ -540,7 +541,7 @@ export default function App() {
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0]
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0]
-  const projectExecHost = hosts.find((h) => h.id === (activeProject?.hostId ?? 'local')) ?? activeHost
+  const projectExecHost = hosts.find((h) => h.id === activeProject?.hostId) ?? hosts.find((h) => h.id === 'local') ?? activeHost
   const effectiveProjectId = activeProject?.id ?? DEFAULT_PROJECT_ID
   const templateBots = useMemo(
     () => Object.values(people).filter((p) => p.id !== 'me' && Boolean(p.isTemplate)),
@@ -2647,10 +2648,49 @@ export default function App() {
                         const headerBot = people[conversation.members[1]]
                         const headerEngine = headerTab?.engine ?? headerBot?.engine ?? 'pi'
                         const headerModel = headerTab?.model !== undefined ? headerTab.model : headerBot?.model
+                        const isAiChat = headerTab?.kind === 'chat'
+                        const isRemote = projectExecHost.kind === 'remote'
+                        const localProxyConfigured = !isRemote && proxy.enabled && Boolean(proxy.url.trim())
+                        const remoteProxyUrl = isRemote ? projectExecHost.agentProxyUrl : undefined
+                        const proxySessionKey = headerTab ? `${projectExecHost.id}:${effectiveProjectId}:${headerTab.id}` : ''
+                        const appliedProxyUrl = isRemote ? remoteProxyBySession[proxySessionKey]?.url : undefined
+                        let proxyStatus = '未启用'
+                        let proxyDescription = '未启用 Bot Chat 的本机代理设置，不代表 Agent 一定直连。'
+                        if (appliedProxyUrl && (activeStreams[proxySessionKey] || appliedProxyUrl === remoteProxyUrl)) {
+                          const turn = activeStreams[proxySessionKey] ? '本轮' : '上轮'
+                          proxyStatus = `${turn}已传入 · 未验证`
+                          proxyDescription = `${turn}启动 Agent 时传入了 ${appliedProxyUrl}；尚未验证模型请求是否经过该代理。${appliedProxyUrl !== remoteProxyUrl ? '最新配置将在下次发送时使用。' : ''}`
+                        } else if (remoteProxyUrl) {
+                          proxyStatus = '已配置 · 待运行'
+                          proxyDescription = `下次发送时将向该远程 Agent 传入 ${remoteProxyUrl}，不会改变 SSH 或桌面端的代理。`
+                        } else if (isRemote) {
+                          proxyStatus = '远程未配置'
+                          proxyDescription = 'Bot Chat 未为此主机指定代理，Agent 沿用远端环境。可在「远程主机 → 编辑 → 远程 Agent 代理」中配置。'
+                        } else if (localProxyConfigured) {
+                          proxyStatus = '已配置 · 未验证'
+                          proxyDescription = '本机代理设置已启用，但未验证当前 Agent 的请求。修改设置后，已运行的 Agent 需重启才能读取新配置。'
+                        }
+                        const hasProxy = localProxyConfigured || Boolean(remoteProxyUrl || appliedProxyUrl)
                         return (
                           <>
-                            {displayModel(headerEngine, headerModel, modelsByEngine[headerEngine])} · {currentBotTabs.length} 个聊天
-                            {activeHost.status !== 'connected' ? ' · 主机未连接' : ''}
+                            <span className="chat-header-summary">
+                              {displayModel(headerEngine, headerModel, modelsByEngine[headerEngine])} · {currentBotTabs.length} 个聊天
+                              {!isAiChat && activeHost.status !== 'connected' ? ' · 主机未连接' : ''}
+                            </span>
+                            {isAiChat && (
+                              <>
+                                <span className="chat-header-host" title={`执行主机：${projectExecHost.name}`}>
+                                  {isRemote ? <Server size={12} aria-hidden="true" /> : <Laptop size={12} aria-hidden="true" />}
+                                  <span>{projectExecHost.name}{isRemote && projectExecHost.status !== 'connected' ? ' · 未连接' : ''}</span>
+                                </span>
+                                <Tooltip content={`代理：${proxyStatus}`} description={proxyDescription} side="bottom">
+                                  <span className={`chat-header-proxy${hasProxy ? ' is-configured' : ''}`} tabIndex={0}>
+                                    <Plug size={11} aria-hidden="true" />
+                                    <span>代理：{proxyStatus}</span>
+                                  </span>
+                                </Tooltip>
+                              </>
+                            )}
                           </>
                         )
                       })()

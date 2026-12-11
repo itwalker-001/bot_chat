@@ -106,6 +106,8 @@ export interface UpsertHostInput {
   keyPath?: string
   passphrase?: string
   proxyJump?: string
+  /** Omit to preserve the current value; pass an empty string to clear it. */
+  agentProxyUrl?: string
   keepAliveSec?: string
 }
 
