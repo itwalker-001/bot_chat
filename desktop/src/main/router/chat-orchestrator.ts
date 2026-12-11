@@ -46,16 +46,16 @@ export { decodeExternalSessionId, encodeExternalSessionId }
 interface ActiveRunTracker {
   host: HostConfig
   sessionKey: string
-  engineId: string
   messageId: string
   text: string
   tools: ToolCallItem[]
   failed?: boolean
-  abortedByUser?: boolean
   sessionReady?: boolean
   injectedHandoffScope?: string
   approval?: ApprovalCard
   cleanupHostHandles?: () => Promise<void>
+  abortController: AbortController
+  stopAdapter?: () => Promise<void>
   forceEndTurn?: () => void
   /** turn_end 已处理；之后到达的游离事件（如 CLI 后台重试）一律丢弃 */
   ended?: boolean
@@ -459,16 +459,18 @@ export class ChatOrchestrator {
     const tracker: ActiveRunTracker = {
       host: storageHost,
       sessionKey,
-      engineId,
       messageId: assistantMessage.id,
       text: '',
       tools: [],
       injectedHandoffScope,
+      abortController: new AbortController(),
     }
     this.activeRuns.set(sessionKey, tracker)
+    const { signal } = tracker.abortController
 
     const onEvent = (event: AgentEvent) => {
       if (tracker.ended) return
+      if (signal.aborted && event.type !== 'turn_end' && event.type !== 'interaction_cancelled') return
       if (event.type === 'turn_end') tracker.ended = true
       let emittedEvent = event
       switch (event.type) {
@@ -595,7 +597,7 @@ export class ChatOrchestrator {
           break
         }
         case 'turn_end': {
-          const isAborted = Boolean(tracker.abortedByUser || event.aborted)
+          const isAborted = Boolean(signal.aborted || event.aborted)
           if (isAborted) event.aborted = true
           if (isAborted || !tracker.text.trim()) tracker.failed = true
           const finalText = applyBotMemoryProtocolTags(tracker.text, {
@@ -642,7 +644,7 @@ export class ChatOrchestrator {
           ) {
             this.directHandoffInjected.delete(tabId)
           }
-          this.activeRuns.delete(sessionKey)
+          if (this.activeRuns.get(sessionKey) === tracker) this.activeRuns.delete(sessionKey)
           break
         }
         default:
@@ -683,10 +685,12 @@ export class ChatOrchestrator {
     void (async () => {
       if (execHost.kind === 'remote' && this.ensureHostConnected) {
         await this.ensureHostConnected(execHost.id)
+        if (signal.aborted) return
       }
       let effectiveAttachments = attachments
       if (execHost.kind === 'remote' && attachments?.length && this.uploadRemoteAttachments) {
         effectiveAttachments = await this.uploadRemoteAttachments(execHost.id, attachments)
+        if (signal.aborted) return
       }
 
       let basePromptText = promptText
@@ -699,6 +703,7 @@ export class ChatOrchestrator {
         let syncedHandoffAttachments = recentAttachments
         if (execHost.kind === 'remote' && recentAttachments.length && this.uploadRemoteAttachments) {
           syncedHandoffAttachments = await this.uploadRemoteAttachments(execHost.id, recentAttachments)
+          if (signal.aborted) return
         }
         const syncedByKey = new Map<string, MessageAttachment>()
         for (const att of syncedHandoffAttachments) {
@@ -757,6 +762,10 @@ export class ChatOrchestrator {
             turnId: assistantMessage.id,
             targets: resolvedTargets.remoteTargets,
           })
+          if (signal.aborted) {
+            await provisionedHandles.cleanup()
+            return
+          }
           tracker.cleanupHostHandles = provisionedHandles.cleanup
         }
         const hostHint = formatHostHandlesPromptHint({
@@ -783,6 +792,8 @@ export class ChatOrchestrator {
         finalPromptText = finalPromptText.trim() ? `${finalPromptText.trim()}\n\n${skillHint}` : skillHint
       }
 
+      if (signal.aborted) return
+      tracker.stopAdapter = () => adapter.abort(sessionKey)
       await adapter.sendMessage(
         {
           sessionKey,
@@ -800,10 +811,12 @@ export class ChatOrchestrator {
           skillsDir,
           toolPolicy,
           guardExtensionPath,
+          signal,
         },
         onEvent,
       )
     })().catch((err) => {
+      if (signal.aborted) return
       const msg = err instanceof Error ? err.message : String(err)
       onEvent({ type: 'error', message: msg })
       onEvent({ type: 'turn_end', runId: 'dispatch-error', aborted: true })
@@ -816,21 +829,10 @@ export class ChatOrchestrator {
 
   async abort(sessionKey: string): Promise<void> {
     const tracker = this.activeRuns.get(sessionKey)
-    if (!tracker) return
-    tracker.abortedByUser = true
-    // 先同步结束本轮让界面立刻复位，再异步通知适配器，不等待其响应
+    if (!tracker || tracker.abortController.signal.aborted) return
+    tracker.abortController.abort()
+    await tracker.stopAdapter?.()
     tracker.forceEndTurn?.()
-    const adapter = this.registry.get(tracker.engineId)
-    if (adapter) {
-      void Promise.race([
-        adapter.abort(sessionKey).then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
-      ])
-        .catch(() => false)
-        // 适配器未在宽限期内响应才销毁会话，避免多余的冷启动
-        .then((ok) => (ok ? undefined : adapter.disposeSession(sessionKey)))
-        .catch(() => {})
-    }
   }
 
   async replyApproval(

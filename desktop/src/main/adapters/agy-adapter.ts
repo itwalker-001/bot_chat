@@ -680,6 +680,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
 
     const safeSessionId = input.externalSessionId?.trim()
+    input.signal?.throwIfAborted()
     this.pendingSessionConfigs.set(input.sessionKey, {
       concreteModel,
       effort,

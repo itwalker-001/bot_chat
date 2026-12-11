@@ -668,6 +668,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       }
     }
 
+    input.signal?.throwIfAborted()
     const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
     const content: unknown =
       imageAtts.length > 0

@@ -44,6 +44,7 @@ export interface AdapterSendInput {
   toolPolicy?: ToolPermissionPolicy
   guardExtensionPath?: string
   streamingBehavior?: 'steer' | 'followUp'
+  signal?: AbortSignal
 }
 
 export interface InteractionReply {
@@ -75,6 +76,7 @@ export interface ManagedSession {
   transport: ProcessTransport
   activeRunId: string | null
   busy: boolean
+  turnEnded?: Promise<void>
   lastUsedAt: number
   emit: (event: AgentEvent) => void
   pendingRequests: Map<string, PendingRpcRequest>
@@ -84,6 +86,7 @@ export interface ManagedSession {
 
 const IDLE_TTL_MS = 15 * 60 * 1000
 const RPC_TIMEOUT_MS = 30_000
+const ABORT_GRACE_MS = 3000
 
 /**
  * Abstract Template-Method Base Class for all Agent Adapters (Pi, Claude Code, Codex, ...).
@@ -269,8 +272,14 @@ export abstract class BaseAgentAdapter {
       await this.disposeSession(input.sessionKey)
     }
 
+    input.signal?.throwIfAborted()
     const spec = await this.buildSpawnSpec(input)
+    input.signal?.throwIfAborted()
     const transport = await this.createTransport(spec, input.host)
+    if (input.signal?.aborted) {
+      transport.kill('SIGKILL')
+      input.signal.throwIfAborted()
+    }
     const session: ManagedSession = {
       sessionKey: input.sessionKey,
       hostId: input.host.id,
@@ -308,17 +317,18 @@ export abstract class BaseAgentAdapter {
         pending.reject(new Error(`Agent 进程已退出 (code=${code})`))
       }
       session.pendingRequests.clear()
-      if (session.busy && session.activeRunId) {
+      const runId = session.activeRunId
+      session.busy = false
+      session.activeRunId = null
+      if (runId) {
         const tail = session.stderrTail.join('').trim()
         session.emit({
           type: 'error',
-          runId: session.activeRunId,
+          runId,
           message: tail ? `进程异常退出 (code=${code}): ${tail.slice(-240)}` : `进程意外退出 (code=${code})`,
         })
-        session.emit({ type: 'turn_end', runId: session.activeRunId, aborted: true })
+        session.emit({ type: 'turn_end', runId, aborted: true })
       }
-      session.busy = false
-      session.activeRunId = null
       if (this.sessions.get(input.sessionKey) === session) {
         this.sessions.delete(input.sessionKey)
       }
@@ -339,12 +349,20 @@ export abstract class BaseAgentAdapter {
   }
 
   async sendMessage(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<string> {
+    input.signal?.throwIfAborted()
     const existing = this.sessions.get(input.sessionKey)
     if (existing && existing.transport.isAlive() && existing.busy) {
       throw new Error('当前会话仍在处理上一轮任务，请等待完成后再发送或先停止当前任务')
     }
     const session = await this.ensureSession(input, emit)
+    input.signal?.throwIfAborted()
     const runId = crypto.randomUUID()
+    let finishTurn!: () => void
+    session.turnEnded = new Promise<void>((resolve) => { finishTurn = resolve })
+    session.emit = (event) => {
+      if (event.type === 'turn_end' && event.runId === runId) finishTurn()
+      emit(event)
+    }
     session.activeRunId = runId
     session.busy = true
     session.lastUsedAt = Date.now()
@@ -355,9 +373,10 @@ export abstract class BaseAgentAdapter {
       await this.dispatchPrompt(session, input, runId)
       return runId
     } catch (err) {
-      if (session.activeRunId === runId) {
+      if (session.activeRunId === runId && !input.signal?.aborted) {
         session.busy = false
         session.activeRunId = null
+        finishTurn()
       }
       throw err
     }
@@ -366,7 +385,37 @@ export abstract class BaseAgentAdapter {
   async abort(sessionKey: string): Promise<void> {
     const session = this.sessions.get(sessionKey)
     if (!session || !session.transport.isAlive()) return
-    await this.dispatchAbort(session)
+    const { activeRunId, turnEnded } = session
+    if (activeRunId && turnEnded) {
+      let timer: NodeJS.Timeout | undefined
+      const deadline = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ABORT_GRACE_MS)
+      })
+      // Some engines only acknowledge receipt of the abort request.
+      const stopped = await Promise.race([
+        turnEnded.then(() => true),
+        this.dispatchAbort(session).then(() => turnEnded).then(() => true),
+        deadline,
+      ]).catch(() => false)
+      clearTimeout(timer)
+      if (stopped) return
+    }
+    if (this.sessions.get(sessionKey) !== session || session.activeRunId !== activeRunId) return
+
+    const transport = session.transport
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer)
+        unsubscribe()
+        if (this.sessions.get(sessionKey) === session) this.sessions.delete(sessionKey)
+        session.busy = false
+        session.activeRunId = null
+        resolve()
+      }
+      const unsubscribe = transport.onExit(finish)
+      const timer = setTimeout(finish, ABORT_GRACE_MS)
+      transport.kill('SIGKILL')
+    })
   }
 
   async replyInteraction(sessionKey: string, reply: InteractionReply): Promise<void> {

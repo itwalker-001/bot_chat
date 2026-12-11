@@ -598,10 +598,11 @@ export class PiAdapter extends BaseAgentAdapter {
     }
   }
 
-  private async waitForPiIdle(session: ManagedSession, timeoutMs = 15_000): Promise<boolean> {
+  private async waitForPiIdle(session: ManagedSession, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline && session.transport.isAlive()) {
       await new Promise((resolve) => setTimeout(resolve, 150))
+      signal?.throwIfAborted()
       if (!session.transport.isAlive()) return false
       try {
         const state = (await this.sendRpcRequest(session, { type: 'get_state' }, 3000)) as
@@ -627,6 +628,7 @@ export class PiAdapter extends BaseAgentAdapter {
         // Non-fatal: continue sending prompt
       }
     }
+    input.signal?.throwIfAborted()
     const payload: Record<string, unknown> = {
       type: 'prompt',
       message: input.promptText || '请查看附件内容。',
@@ -645,10 +647,12 @@ export class PiAdapter extends BaseAgentAdapter {
     try {
       await this.sendRpcRequest(session, payload, 15_000)
     } catch (err) {
+      input.signal?.throwIfAborted()
       const msg = err instanceof Error ? err.message : String(err)
       if (!input.streamingBehavior && /already processing|streamingBehavior/i.test(msg)) {
         // Give a brief window in case the previous turn is just finishing; otherwise queue as followUp
-        const idle = await this.waitForPiIdle(session, 1500)
+        const idle = await this.waitForPiIdle(session, 1500, input.signal)
+        input.signal?.throwIfAborted()
         if (idle) {
           await this.sendRpcRequest(session, payload, 15_000)
           return
@@ -659,7 +663,8 @@ export class PiAdapter extends BaseAgentAdapter {
       }
       if (!input.streamingBehavior && /compaction is in progress/i.test(msg)) {
         session.emit({ type: 'status_notice', runId: _runId, text: '正在等待上下文压缩完成…' })
-        const idle = await this.waitForPiIdle(session, 15_000)
+        const idle = await this.waitForPiIdle(session, 15_000, input.signal)
+        input.signal?.throwIfAborted()
         if (idle) {
           await this.sendRpcRequest(session, payload, 15_000)
           return
