@@ -104,6 +104,7 @@ interface WorkspaceState {
   removeHost(hostId: string): Promise<void>
   updateActiveHostProfile(patch: HostProfilePatch): Promise<void>
   toggleHostConnection(hostId: string): Promise<void>
+  ensureProjectHostConnected(projectId?: string): Promise<void>
   pickDataDir(): Promise<string | null>
   changeDataDir(nextDir: string, mode: 'move' | 'switch'): Promise<{ ok: boolean; dataDir: string; error?: string }>
   saveProxy(config: ProxyConfig): Promise<ProxyConfig>
@@ -426,6 +427,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }
       }),
     )
+    // Main may have finished (auto-)connecting before this listener existed; resync once.
+    void api.hosts.list().then((res) => {
+      set((s) => ({
+        hosts: s.hosts.map((h) => {
+          const fresh = res.hosts.find((x) => x.id === h.id)
+          return fresh ? { ...h, status: fresh.status } : h
+        }),
+      }))
+      // Startup auto-connect may have failed or still be pending; make sure the active project's host is retried.
+      void get().ensureProjectHostConnected()
+    })
     ipcCleanups.push(
       api.workspace.onBotDocChanged((ev) => {
         if (ev.hostId !== get().activeHostId) return
@@ -615,6 +627,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  async ensureProjectHostConnected(projectId) {
+    const s = get()
+    const project = s.projects.find((p) => p.id === (projectId ?? s.activeProjectId))
+    const hostId = project?.hostId ?? 'local'
+    if (hostId === 'local') return
+    const host = s.hosts.find((h) => h.id === hostId)
+    if (!host || host.kind !== 'remote' || !host.host?.trim()) return
+    if (host.status === 'connected' || host.status === 'connecting') return
+    try {
+      // Status updates arrive via onStatusChange, which also refreshes adapters.
+      await window.desktopApi.hosts.connect(hostId)
+    } catch {
+      // Connection failures are surfaced through host status; don't break project switching.
+    }
+  },
+
   async pickDataDir() {
     return window.desktopApi.storage.pickDirectory()
   },
@@ -676,6 +704,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ...clearAdapterDiscovery(s),
     })
     const scope = adapterScope(get())
+    void get().ensureProjectHostConnected(projectId)
     await window.desktopApi.workspace.setActiveProject(projectId)
     if (resolved.paneUpdate) {
       await window.desktopApi.workspace.updatePaneState(resolved.paneUpdate.paneKey, resolved.paneUpdate.pane)
@@ -728,6 +757,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         ...clearAdapterDiscovery(s),
       }
     })
+    void get().ensureProjectHostConnected(project.id)
     void get().refreshAdapters()
   },
 
