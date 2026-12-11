@@ -2655,22 +2655,22 @@ export default function App() {
                         const proxySessionKey = headerTab ? `${projectExecHost.id}:${effectiveProjectId}:${headerTab.id}` : ''
                         const appliedProxyUrl = isRemote ? remoteProxyBySession[proxySessionKey]?.url : undefined
                         let proxyStatus = '未启用'
-                        let proxyDescription = '未启用 Bot Chat 的本机代理设置，不代表 Agent 一定直连。'
+                        let proxyDescription = '本机代理设置未启用。'
                         if (appliedProxyUrl && (activeStreams[proxySessionKey] || appliedProxyUrl === remoteProxyUrl)) {
                           const turn = activeStreams[proxySessionKey] ? '本轮' : '上轮'
-                          proxyStatus = `${turn}已传入 · 未验证`
-                          proxyDescription = `${turn}启动 Agent 时传入了 ${appliedProxyUrl}；尚未验证模型请求是否经过该代理。${appliedProxyUrl !== remoteProxyUrl ? '最新配置将在下次发送时使用。' : ''}`
+                          proxyStatus = '已传入'
+                          proxyDescription = `${turn}使用的 Agent 已收到代理配置 ${appliedProxyUrl}。${appliedProxyUrl !== remoteProxyUrl ? '最新配置将在下次发送时使用。' : ''}`
                         } else if (remoteProxyUrl) {
-                          proxyStatus = '已配置 · 待运行'
-                          proxyDescription = `下次发送时将向该远程 Agent 传入 ${remoteProxyUrl}，不会改变 SSH 或桌面端的代理。`
+                          proxyStatus = '已配置'
+                          proxyDescription = `下次发送时将向远程 Agent 传入 ${remoteProxyUrl}。`
                         } else if (isRemote) {
                           proxyStatus = projectExecHost.remoteNoProxy ? '仅配置绕过列表' : '远程未配置'
                           proxyDescription = projectExecHost.remoteNoProxy
                             ? '代理地址沿用远端环境；下次发送时将使用此主机配置的 NO_PROXY。'
                             : 'Bot Chat 未为此主机指定代理，Agent 沿用远端环境。可在「远程主机 → 编辑 → 远程代理」中配置。'
                         } else if (localProxyConfigured) {
-                          proxyStatus = '已配置 · 未验证'
-                          proxyDescription = '本机代理设置已启用，但未验证当前 Agent 的请求。修改设置后，已运行的 Agent 需重启才能读取新配置。'
+                          proxyStatus = '已配置'
+                          proxyDescription = '本机代理设置已启用。已运行的 Agent 需重启才能读取新配置。'
                         }
                         const hasProxy = localProxyConfigured || Boolean(remoteProxyUrl || appliedProxyUrl)
                         return (
