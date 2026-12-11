@@ -16,7 +16,7 @@ import {
   type RelayBalanceClient,
   type RelayFetchLike,
 } from '../runtime/relay-balance'
-import { buildRemoteAgentEnvPrefix } from '../runtime/remote-env'
+import { buildRemoteProxyEnvPrefix } from '../runtime/remote-env'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import { SshProcessTransport } from './ssh-transport'
@@ -71,6 +71,7 @@ export interface ManagedSession {
   thinkingLevel?: ThinkingLevel
   policySignature: string
   agentProxyUrl?: string
+  remoteNoProxy?: string
   transport: ProcessTransport
   activeRunId: string | null
   busy: boolean
@@ -188,7 +189,7 @@ export abstract class BaseAgentAdapter {
         throw new Error('SSH 连接池未初始化')
       }
       const pathPrefix = await this.buildRemotePathPrefix(host.id)
-      const envPrefix = buildRemoteAgentEnvPrefix(spec.env, host.agentProxyUrl)
+      const envPrefix = buildRemoteProxyEnvPrefix(host, spec.env)
       const cwdExpr = spec.cwd && spec.cwd !== '~' ? `cd ${shellQuote(spec.cwd)} 2>/dev/null || cd ~` : 'cd ~'
       const cmdLine = [spec.command, ...spec.args].map(shellQuote).join(' ')
       const remoteCmd = `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cwdExpr} && exec ${cmdLine}`)}`
@@ -233,6 +234,7 @@ export abstract class BaseAgentAdapter {
     const existing = this.sessions.get(input.sessionKey)
     const policySignature = JSON.stringify(input.toolPolicy ?? null)
     const agentProxyUrl = input.host.kind === 'remote' ? input.host.agentProxyUrl : undefined
+    const remoteNoProxy = input.host.kind === 'remote' ? input.host.remoteNoProxy : undefined
     const routeKey = this.getSessionRouteKey(input.host.id, input.model)
     const modelMatches =
       this.getCapabilities().hotModelSwitch ||
@@ -244,6 +246,7 @@ export abstract class BaseAgentAdapter {
       existing.cwd === input.cwd &&
       existing.policySignature === policySignature &&
       existing.agentProxyUrl === agentProxyUrl &&
+      existing.remoteNoProxy === remoteNoProxy &&
       existing.routeKey === routeKey &&
       existing.thinkingLevel === (input.thinkingLevel ?? '') &&
       modelMatches
@@ -278,6 +281,7 @@ export abstract class BaseAgentAdapter {
       thinkingLevel: input.thinkingLevel ?? '',
       policySignature,
       agentProxyUrl,
+      remoteNoProxy,
       transport,
       activeRunId: null,
       busy: false,

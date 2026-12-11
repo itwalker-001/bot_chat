@@ -2200,7 +2200,7 @@ export default function App() {
                 }}
                 onOpenWorktreeInNewTab={async (worktreePath, branch) => {
                   await openNewTab(directBotId, 'chat', undefined, {
-                    title: branch,
+                    title: branch || worktreePath.split(/[\\/]/).filter(Boolean).at(-1),
                     cwd: worktreePath,
                     branch,
                   })
@@ -2664,8 +2664,10 @@ export default function App() {
                           proxyStatus = '已配置 · 待运行'
                           proxyDescription = `下次发送时将向该远程 Agent 传入 ${remoteProxyUrl}，不会改变 SSH 或桌面端的代理。`
                         } else if (isRemote) {
-                          proxyStatus = '远程未配置'
-                          proxyDescription = 'Bot Chat 未为此主机指定代理，Agent 沿用远端环境。可在「远程主机 → 编辑 → 远程 Agent 代理」中配置。'
+                          proxyStatus = projectExecHost.remoteNoProxy ? '仅配置绕过列表' : '远程未配置'
+                          proxyDescription = projectExecHost.remoteNoProxy
+                            ? '代理地址沿用远端环境；下次发送时将使用此主机配置的 NO_PROXY。'
+                            : 'Bot Chat 未为此主机指定代理，Agent 沿用远端环境。可在「远程主机 → 编辑 → 远程代理」中配置。'
                         } else if (localProxyConfigured) {
                           proxyStatus = '已配置 · 未验证'
                           proxyDescription = '本机代理设置已启用，但未验证当前 Agent 的请求。修改设置后，已运行的 Agent 需重启才能读取新配置。'

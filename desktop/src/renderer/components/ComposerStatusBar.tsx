@@ -3,8 +3,8 @@ import * as Popover from '@radix-ui/react-popover'
 import {
   Check,
   ChevronDown,
+  Folder,
   GitBranch,
-  GitFork,
   Loader2,
   Plus,
   RefreshCw,
@@ -93,12 +93,16 @@ function GitBranchSwitcher({
   execHostId,
   hostReady,
   onBranchChanged,
+  onClose,
+  inline = false,
 }: {
   branchName: string
   cwd: string
   execHostId: string
   hostReady: boolean
   onBranchChanged?: (branch: string) => void | Promise<void>
+  onClose?: () => void
+  inline?: boolean
 }) {
   const refreshGitBranch = useWorkspaceStore((s) => s.refreshGitBranch)
   const bumpStatusRefresh = useWorkspaceStore((s) => s.bumpStatusRefresh)
@@ -107,6 +111,7 @@ function GitBranchSwitcher({
   const [loading, setLoading] = useState(false)
   const [switchingBranch, setSwitchingBranch] = useState<string | null>(null)
   const [branches, setBranches] = useState<GitBranchEntry[]>([])
+  const [occupiedLocalBranches, setOccupiedLocalBranches] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
 
@@ -118,12 +123,15 @@ function GitBranchSwitcher({
       const res = await window.desktopApi.git.listBranches(cwd, execHostId)
       if (res.ok) {
         setBranches(res.branches)
+        setOccupiedLocalBranches(res.occupiedLocalBranches ?? [])
       } else {
         setBranches([])
+        setOccupiedLocalBranches([])
         setError(res.error ?? '读取分支列表失败')
       }
     } catch (err) {
       setBranches([])
+      setOccupiedLocalBranches([])
       setError(err instanceof Error ? err.message : '读取分支列表失败')
     } finally {
       setLoading(false)
@@ -131,12 +139,12 @@ function GitBranchSwitcher({
   }, [cwd, execHostId, hostReady])
 
   useEffect(() => {
-    if (open) {
+    if (open || inline) {
       setQuery('')
       setError('')
       void loadBranches()
     }
-  }, [open, loadBranches])
+  }, [open, inline, loadBranches])
 
   const trimmedQuery = query.trim()
   const lowerQuery = trimmedQuery.toLowerCase()
@@ -150,19 +158,19 @@ function GitBranchSwitcher({
     const filteredRemotes = lowerQuery
       ? remotes.filter((b) => b.name.toLowerCase().includes(lowerQuery))
       : remotes
-    const exactLocalExists = locals.some((b) => b.name === trimmedQuery)
-    const validNewName = Boolean(trimmedQuery) && !trimmedQuery.startsWith('-') && !/\s/.test(trimmedQuery) && !exactLocalExists
+    const exactLocalExists = locals.some((b) => b.name === trimmedQuery) || occupiedLocalBranches.includes(trimmedQuery)
+    const validNewName = !loading && !error && Boolean(trimmedQuery) && !trimmedQuery.startsWith('-') && !/\s/.test(trimmedQuery) && !exactLocalExists
     return {
       localBranches: filteredLocals,
       remoteBranches: filteredRemotes,
       canCreateNew: validNewName,
     }
-  }, [branches, lowerQuery, trimmedQuery])
+  }, [branches, occupiedLocalBranches, loading, error, lowerQuery, trimmedQuery])
 
   async function handleSelect(entry: { branch: string; isRemote?: boolean; create?: boolean }) {
     if (switchingBranch) return
     if (!entry.create && !entry.isRemote && entry.branch === branchName) {
-      setOpen(false)
+      close()
       return
     }
     setSwitchingBranch(entry.branch)
@@ -180,7 +188,7 @@ function GitBranchSwitcher({
         await onBranchChanged?.(nextBranch)
         await refreshGitBranch(cwd, execHostId)
         bumpStatusRefresh()
-        setOpen(false)
+        close()
       } else {
         setError(res.error ?? '切换分支失败')
       }
@@ -191,29 +199,12 @@ function GitBranchSwitcher({
     }
   }
 
-  return (
-    <Popover.Root open={open} onOpenChange={(next) => { if (!switchingBranch) setOpen(next) }}>
-      <Tooltip content={`Git 分支：${branchName}`} description="点击切换">
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className={`composer-status-branch is-clickable ${open ? 'is-open' : ''}`}
-            disabled={!hostReady}
-          >
-            <GitBranch size={11} />
-            <span>{branchName}</span>
-            <ChevronDown size={10} className="branch-chevron" />
-          </button>
-        </Popover.Trigger>
-      </Tooltip>
-      <Popover.Portal>
-        <Popover.Content
-          className="git-branch-popover"
-          side="top"
-          align="start"
-          sideOffset={6}
-          collisionPadding={12}
-        >
+  function close() {
+    if (inline) onClose?.()
+    else setOpen(false)
+  }
+
+  const controls = (<>
           <div className="git-branch-search-row">
             <Search size={12} className="git-branch-search-icon" />
             <input
@@ -221,7 +212,7 @@ function GitBranchSwitcher({
               className="git-branch-search-input"
               placeholder="搜索或新建分支…"
               value={query}
-              autoFocus
+              autoFocus={!inline}
               disabled={Boolean(switchingBranch)}
               onChange={(e) => {
                 setQuery(e.target.value)
@@ -230,6 +221,7 @@ function GitBranchSwitcher({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !switchingBranch) {
                   e.preventDefault()
+                  if (loading || occupiedLocalBranches.includes(trimmedQuery)) return
                   if (localBranches.length === 1 && !canCreateNew) {
                     void handleSelect({ branch: localBranches[0].name })
                   } else if (localBranches.length === 0 && remoteBranches.length === 1 && !canCreateNew) {
@@ -312,7 +304,7 @@ function GitBranchSwitcher({
                 )}
 
                 {localBranches.length === 0 && remoteBranches.length === 0 && !canCreateNew && !error && (
-                  <div className="git-branch-empty">未找到匹配的分支</div>
+                  <div className="git-branch-empty">未找到可切换的分支</div>
                 )}
 
                 {canCreateNew && (
@@ -333,28 +325,53 @@ function GitBranchSwitcher({
               </>
             )}
           </div>
+    </>
+  )
+
+  if (inline) return controls
+
+  return (
+    <Popover.Root open={open} onOpenChange={(next) => { if (!switchingBranch) setOpen(next) }}>
+      <Tooltip content={`Git 分支：${branchName}`} description="点击切换">
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={`composer-status-branch is-clickable ${open ? 'is-open' : ''}`}
+            disabled={!hostReady}
+          >
+            <GitBranch size={11} />
+            <span>{branchName}</span>
+            <ChevronDown size={10} className="branch-chevron" />
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
+      <Popover.Portal>
+        <Popover.Content className="git-branch-popover" side="top" align="start" sideOffset={6} collisionPadding={12}>
+          {controls}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
   )
 }
 
-function normalizeComparablePath(p: string): string {
-  return p.replace(/[\\/]+$/, '').replace(/^~/, '')
+function directoryName(directory: string): string {
+  return directory.split(/[\\/]/).filter(Boolean).at(-1) || directory
 }
 
-function GitWorktreePopover({
+function GitWorkspacePopover({
   cwd,
   execHostId,
   hostReady,
-  compact,
+  branchName,
+  onBranchChanged,
   onSelectWorktree,
   onOpenWorktreeInNewTab,
 }: {
   cwd: string
   execHostId: string
   hostReady: boolean
-  compact: boolean
+  branchName: string
+  onBranchChanged?: (branch: string) => void | Promise<void>
   onSelectWorktree: (worktreePath: string, branch: string) => void | Promise<void>
   onOpenWorktreeInNewTab?: (worktreePath: string, branch: string) => void | Promise<void>
 }) {
@@ -364,13 +381,13 @@ function GitWorktreePopover({
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [repoInfo, setRepoInfo] = useState<GitRepoInfo | null>(null)
-  const [newBranch, setNewBranch] = useState('')
+  const [newDirectory, setNewDirectory] = useState('')
   const [creating, setCreating] = useState(false)
   const [removingPath, setRemovingPath] = useState<string | null>(null)
   const [error, setError] = useState('')
 
-  const isInManagedWorktree = cwd.includes('.bot-chat-worktrees')
-  const busy = creating || Boolean(removingPath)
+  const [selecting, setSelecting] = useState(false)
+  const busy = creating || selecting || Boolean(removingPath)
 
   const loadRepo = useCallback(async (targetCwd: string) => {
     if (!targetCwd || !hostReady) return
@@ -391,51 +408,47 @@ function GitWorktreePopover({
   }, [execHostId, hostReady])
 
   useEffect(() => {
-    if (open) {
-      setError('')
-      void loadRepo(cwd)
-    }
+    void loadRepo(cwd)
   }, [open, cwd, loadRepo])
 
-  const isEntryActive = (entryPath: string): boolean => {
-    const normEntry = normalizeComparablePath(entryPath)
-    const normCwd = normalizeComparablePath(cwd)
-    if (!normEntry || !normCwd) return false
-    return normEntry === normCwd || normEntry.endsWith(normCwd) || normCwd.endsWith(normEntry)
-  }
+  const isEntryActive = (entryPath: string): boolean => entryPath === repoInfo?.repoRoot
 
   async function handleSelectEntry(worktreePath: string, branch: string) {
-    if (busy) return
-    await onSelectWorktree(worktreePath, branch)
-    await refreshGitBranch(worktreePath, execHostId)
-    bumpStatusRefresh()
-    setOpen(false)
+    if (busy || isEntryActive(worktreePath)) return
+    setSelecting(true)
+    setError('')
+    try {
+      await onSelectWorktree(worktreePath, branch === '(detached)' ? '' : branch)
+      await refreshGitBranch(worktreePath, execHostId)
+      bumpStatusRefresh()
+      setOpen(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换工作目录失败')
+    } finally {
+      setSelecting(false)
+    }
   }
 
   async function handleCreate(openInNewTab: boolean) {
-    const branch = newBranch.trim()
-    if (!branch || busy) return
-    if (branch.startsWith('-') || /\s/.test(branch)) {
-      setError('无效的分支名称')
-      return
-    }
+    const name = newDirectory.trim()
+    if (!name || busy) return
     setCreating(true)
     setError('')
     try {
       const res = await window.desktopApi.git.createWorktree({
         repoCwd: repoInfo?.repoRoot || cwd,
-        branchName: branch,
+        directoryName: name,
         hostId: execHostId,
       })
-      if (!res.ok || !res.worktreePath || !res.branch) {
+      if (!res.ok || !res.worktreePath) {
         setError(res.error ?? '创建 Worktree 失败')
         return
       }
-      setNewBranch('')
+      setNewDirectory('')
       if (openInNewTab && onOpenWorktreeInNewTab) {
-        await onOpenWorktreeInNewTab(res.worktreePath, res.branch)
+        await onOpenWorktreeInNewTab(res.worktreePath, '')
       } else {
-        await onSelectWorktree(res.worktreePath, res.branch)
+        await onSelectWorktree(res.worktreePath, '')
       }
       await refreshGitBranch(res.worktreePath, execHostId)
       bumpStatusRefresh()
@@ -472,7 +485,7 @@ function GitWorktreePopover({
         await refreshGitBranch(fallbackCwd, execHostId)
       }
       bumpStatusRefresh()
-      await loadRepo(mainEntry?.path || repoRoot)
+      await loadRepo(removingCurrent ? mainEntry?.path || repoRoot : cwd)
     } catch (err) {
       setError(err instanceof Error ? err.message : '移除 Worktree 失败')
     } finally {
@@ -481,33 +494,32 @@ function GitWorktreePopover({
   }
 
   const worktrees = repoInfo?.worktrees ?? []
-  const managedCount = worktrees.filter((w) => w.isManaged).length
+  const activeDirectory = worktrees.find((wt) => isEntryActive(wt.path))
+  const currentDirectoryName = activeDirectory?.isMain ? '主目录' : directoryName(repoInfo?.repoRoot || cwd)
+  const branchLabel = (branch: string) => branch === '(detached)' || branch.startsWith('HEAD@') ? '未检出分支' : branch
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
       <Tooltip
-        content={isInManagedWorktree ? 'Git Worktree 隔离目录' : 'Git Worktree 隔离'}
-        description={
-          isInManagedWorktree
-            ? '点击管理或切回主仓库'
-            : '按需为当前标签页启用独立目录'
-        }
+        content={`工作目录：${currentDirectoryName} · ${branchLabel(branchName) === branchName ? `分支：${branchName}` : branchLabel(branchName)}`}
+        description={cwd}
       >
         <Popover.Trigger asChild>
           <button
             type="button"
-            className={`composer-status-worktree ${isInManagedWorktree ? 'is-isolated' : ''} ${open ? 'is-open' : ''}`}
+            className={`composer-status-branch composer-status-workspace is-clickable ${open ? 'is-open' : ''}`}
             disabled={!hostReady}
           >
-            <GitFork size={11} />
-            <span>{isInManagedWorktree ? (compact ? 'WT' : 'Worktree · 隔离') : (compact ? 'WT' : 'Worktree')}</span>
+            <Folder size={11} aria-hidden="true" />
+            <span>工作目录：{currentDirectoryName} · {branchLabel(branchName) === branchName ? `分支：${branchName}` : branchLabel(branchName)}</span>
             <ChevronDown size={10} className="branch-chevron" />
           </button>
         </Popover.Trigger>
       </Tooltip>
       <Popover.Portal>
         <Popover.Content
-          className="git-branch-popover git-wt-popover"
+          className="git-branch-popover git-wt-popover git-workspace-popover"
+          aria-label="Git 工作目录与分支"
           side="top"
           align="start"
           sideOffset={6}
@@ -515,12 +527,10 @@ function GitWorktreePopover({
         >
           <div className="git-wt-head">
             <div className="git-wt-head-title">
-              <strong>Git Worktree</strong>
-              <span className={`git-wt-pill ${isInManagedWorktree ? 'is-isolated' : ''}`}>
-                {isInManagedWorktree ? '隔离中' : '按需启用'}
-              </span>
+              <strong>切换工作目录</strong>
+              <span className="git-workspace-explanation">换目录，不检出分支</span>
             </div>
-            <Tooltip content="刷新 Worktree 列表"><button
+            <Tooltip content="刷新工作目录列表"><button
               type="button"
               className="git-branch-refresh-btn"
               disabled={loading || busy}
@@ -530,19 +540,15 @@ function GitWorktreePopover({
             </button></Tooltip>
           </div>
 
-          {managedCount === 0 && !loading && (
-            <div className="git-wt-hint">
-              Worktree 非必选；仅需多标签页并行不同分支互不干扰时按需创建。
-            </div>
-          )}
-
           {error && <div className="git-branch-error">{error}</div>}
 
           <div className="git-branch-list">
-            {loading && worktrees.length === 0 ? (
+            {loading ? (
               <div className="git-branch-empty">
                 <Loader2 size={12} className="spin" /> 读取工作树中…
               </div>
+            ) : worktrees.length === 0 && !error ? (
+              <div className="git-branch-empty">未找到工作目录</div>
             ) : (
               worktrees.map((wt) => {
                 const active = isEntryActive(wt.path)
@@ -553,16 +559,18 @@ function GitWorktreePopover({
                       type="button"
                       className="git-wt-row-main"
                       disabled={busy}
+                      aria-current={active ? 'true' : undefined}
                       onClick={() => void handleSelectEntry(wt.path, wt.branch)}
                     >
-                      <GitBranch size={12} className="git-branch-item-icon" />
-                      <span className="git-branch-item-name">{wt.branch}</span>
-                      <span className="git-branch-remote-tag">
-                        {wt.isMain ? '主仓库' : wt.isManaged ? 'WT' : '外部'}
+                      <Folder size={12} className="git-branch-item-icon" aria-hidden="true" />
+                      <span className="git-workspace-directory">
+                        <strong>{wt.isMain ? '主目录' : directoryName(wt.path)}</strong>
+                        <small>{wt.path}</small>
                       </span>
+                      <span className="git-branch-remote-tag git-workspace-branch-label">{branchLabel(active ? branchName : wt.branch)}</span>
                       {active && <Check size={12} className="git-branch-item-check" />}
                     </button></Tooltip>
-                    {wt.isManaged && (
+                    {!wt.isMain && wt.isManaged && (
                       <Tooltip content="移除此 Worktree"><button
                         type="button"
                         className="git-wt-remove-btn"
@@ -582,42 +590,60 @@ function GitWorktreePopover({
             <input
               type="text"
               className="git-wt-create-input"
-              placeholder="输入新分支或已有分支名创建 Worktree…"
-              value={newBranch}
+              placeholder="输入新工作目录名称…"
+              aria-label="新工作目录名称"
+              value={newDirectory}
               disabled={busy}
               onChange={(e) => {
-                setNewBranch(e.target.value)
+                setNewDirectory(e.target.value)
                 setError('')
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && newBranch.trim() && !busy) {
+                if (e.key === 'Enter' && newDirectory.trim() && !busy) {
                   e.preventDefault()
                   void handleCreate(false)
                 }
               }}
             />
+            <small className="git-workspace-explanation">从当前提交创建工作目录，不新建分支。</small>
             <div className="git-wt-create-actions">
               <button
                 type="button"
                 className="git-wt-btn-primary"
-                disabled={!newBranch.trim() || busy}
+                disabled={!newDirectory.trim() || busy}
                 onClick={() => void handleCreate(false)}
               >
                 {creating ? <Loader2 size={11} className="spin" /> : <Plus size={11} />}
-                当前页启用
+                创建并切换
               </button>
               {onOpenWorktreeInNewTab && (
                 <button
                   type="button"
                   className="git-wt-btn-secondary"
-                  disabled={!newBranch.trim() || busy}
+                  disabled={!newDirectory.trim() || busy}
                   onClick={() => void handleCreate(true)}
                 >
-                  新标签页启用
+                  创建并在新标签页打开
                 </button>
               )}
             </div>
           </div>
+
+          <section className="git-workspace-branch-section" aria-label="在当前目录切分支" inert={busy}>
+            <div className="git-wt-head-title">
+              <strong>在当前目录切分支</strong>
+              <span className="git-workspace-explanation">不换目录</span>
+            </div>
+            <GitBranchSwitcher
+              inline
+              branchName={branchName}
+              cwd={cwd}
+              execHostId={execHostId}
+              hostReady={hostReady}
+              onBranchChanged={onBranchChanged}
+              onClose={() => setOpen(false)}
+            />
+          </section>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -682,21 +708,24 @@ export function ComposerStatusBar({
     <div className={`composer-status-bar ${compact ? 'is-compact' : ''}`} aria-label="会话状态信息">
       {branchName && (
         <div className="composer-status-left">
-          <GitBranchSwitcher
-            branchName={branchName}
-            cwd={trimmedCwd}
-            execHostId={execHostId}
-            hostReady={hostReady}
-            onBranchChanged={onBranchChanged}
-          />
-          {onSelectWorktree && (
-            <GitWorktreePopover
+          {onSelectWorktree ? (
+            <GitWorkspacePopover
+              key={branchKey}
               cwd={trimmedCwd}
               execHostId={execHostId}
               hostReady={hostReady}
-              compact={compact}
+              branchName={branchName}
+              onBranchChanged={onBranchChanged}
               onSelectWorktree={onSelectWorktree}
               onOpenWorktreeInNewTab={onOpenWorktreeInNewTab}
+            />
+          ) : (
+            <GitBranchSwitcher
+              branchName={branchName}
+              cwd={trimmedCwd}
+              execHostId={execHostId}
+              hostReady={hostReady}
+              onBranchChanged={onBranchChanged}
             />
           )}
         </div>

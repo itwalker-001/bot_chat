@@ -9,7 +9,8 @@ import { loadTs } from './helpers/load-ts.mjs'
 
 const { BaseAgentAdapter } = loadTs('../src/main/adapters/base-adapter.ts')
 const { HostsRegistry } = loadTs('../src/main/storage/hosts-registry.ts')
-const { normalizeRemoteAgentProxyUrl } = loadTs('../src/shared/network-proxy.ts')
+const { PtyManager } = loadTs('../src/main/runtime/pty-manager.ts', { mocks: { 'node-pty': {} } })
+const { normalizeRemoteAgentProxyUrl, normalizeRemoteNoProxy } = loadTs('../src/shared/network-proxy.ts')
 const proxyA = 'http://192.0.2.10:10808'
 const proxyB = 'https://proxy.example:8443'
 
@@ -26,26 +27,43 @@ test('remote HTTP(S) proxy accepts endpoints but not credentials, paths or SOCKS
   }
 })
 
-test('explicit remote Agent proxy round-trips, preserves omitted values and can be cleared', (t) => {
+test('remote NO_PROXY normalizes separators and validates input', () => {
+  assert.deepEqual(normalizeRemoteNoProxy(' localhost, , [::1]:8080,*.example.com,10.0.0.0/8 '), {
+    ok: true, value: 'localhost,[::1]:8080,*.example.com,10.0.0.0/8',
+  })
+  for (const invalid of [null, 'a b', 'localhost\nexample.com', 'a'.repeat(4097)]) {
+    assert.equal(normalizeRemoteNoProxy(invalid).ok, false)
+  }
+})
+
+test('explicit remote proxy and NO_PROXY round-trip, preserve omitted values and can be cleared', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-agent-proxy-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const cipher = { encrypt: (value) => value, decrypt: (value) => value }
   let registry = new HostsRegistry(dir, cipher)
-  const { host } = registry.upsert({ ...connection, agentProxyUrl: proxyA })
+  const { host } = registry.upsert({ ...connection, agentProxyUrl: proxyA, remoteNoProxy: ' localhost, .internal ' })
   const separate = registry.upsert({ ...connection, host: '192.0.2.12' }).host
   registry = new HostsRegistry(dir, cipher)
   assert.equal(registry.getHost(host.id).agentProxyUrl, proxyA)
   assert.equal(registry.getHost(separate.id).agentProxyUrl, undefined)
   assert.equal(registry.getLocalHost().agentProxyUrl, undefined)
-  assert.equal(registry.upsert({ ...connection, id: host.id }).host.agentProxyUrl, proxyA)
+  assert.equal(registry.getHost(host.id).remoteNoProxy, 'localhost,.internal')
+  assert.equal(registry.getHost(separate.id).remoteNoProxy, undefined)
+  assert.equal(registry.getLocalHost().remoteNoProxy, undefined)
+  const updated = registry.upsert({ ...connection, id: host.id }).host
+  assert.equal(updated.agentProxyUrl, proxyA)
+  assert.equal(updated.remoteNoProxy, 'localhost,.internal')
   assert.throws(() => registry.upsert({ ...connection, id: host.id, agentProxyUrl: 'http://user:secret@proxy.example' }), /用户名或密码/)
   assert.equal(registry.getHost(host.id).agentProxyUrl, proxyA)
-  registry.upsert({ ...connection, id: host.id, agentProxyUrl: '' })
-  assert.equal(new HostsRegistry(dir, cipher).getHost(host.id).agentProxyUrl, undefined)
+  assert.throws(() => registry.upsert({ ...connection, id: host.id, remoteNoProxy: 'a b' }), /NO_PROXY/)
+  registry.upsert({ ...connection, id: host.id, agentProxyUrl: '', remoteNoProxy: '' })
+  registry = new HostsRegistry(dir, cipher)
+  assert.equal(registry.getHost(host.id).agentProxyUrl, undefined)
+  assert.equal(registry.getHost(host.id).remoteNoProxy, undefined)
 })
 
 const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
-const script = `printf '%s\\n' ${[...keys, 'NO_PROXY', 'RELAY'].map((k) => `"$${k}"`).join(' ')}`
+const script = `printf '%s\\n' ${[...keys, 'NO_PROXY', 'no_proxy', 'RELAY'].map((k) => `"$${k}"`).join(' ')}`
 
 class TestAdapter extends BaseAgentAdapter {
   getCapabilities() { return { hotModelSwitch: false } }
@@ -62,7 +80,7 @@ class TestAdapter extends BaseAgentAdapter {
 
 test('SSH Agent launch passes proxy exports, reuses unchanged sessions, and relaunches after edits or removal', async (t) => {
   const launches = []
-  const inherited = { ...Object.fromEntries(keys.map((k) => [k, `inherited:${k}`])), NO_PROXY: 'localhost' }
+  const inherited = { ...Object.fromEntries(keys.map((k) => [k, `inherited:${k}`])), NO_PROXY: 'localhost', no_proxy: 'localhost' }
   const fakeSsh = {
     async resolveRemotePath() { return '' },
     async execStream(hostId, command) {
@@ -80,19 +98,56 @@ test('SSH Agent launch passes proxy exports, reuses unchanged sessions, and rela
   const adapter = new TestAdapter(fakeSsh)
   t.after(() => adapter.disposeAll())
   const events = []
-  const run = (url) => adapter.sendMessage({
-    sessionKey: 'remote:project:tab', host: { id: 'remote', kind: 'remote', agentProxyUrl: url },
+  const run = (url, remoteNoProxy) => adapter.sendMessage({
+    sessionKey: 'remote:project:tab', host: { id: 'remote', kind: 'remote', agentProxyUrl: url, remoteNoProxy },
     botId: 'bot', cwd: '/tmp', promptText: 'hello',
   }, (event) => events.push(event))
   await run(proxyA)
   await run(proxyA)
-  await run(proxyB)
+  await run(proxyA, '.internal')
+  await run(proxyB, '.internal')
+  await run(undefined, '.internal')
   await run(undefined)
-  assert.deepEqual(launches.map(({ hostId }) => hostId), ['remote', 'remote', 'remote'])
+  assert.deepEqual(launches.map(({ hostId }) => hostId), Array(5).fill('remote'))
   assert.deepEqual(launches.map(({ values }) => values), [
-    [...keys.map(() => proxyA), 'localhost', "it's intact"],
-    [...keys.map(() => proxyB), 'localhost', "it's intact"],
-    [...keys.map((k) => inherited[k]), 'localhost', "it's intact"],
+    [...keys.map(() => proxyA), 'localhost', 'localhost', "it's intact"],
+    [...keys.map(() => proxyA), '.internal', '.internal', "it's intact"],
+    [...keys.map(() => proxyB), '.internal', '.internal', "it's intact"],
+    [...keys.map((k) => inherited[k]), '.internal', '.internal', "it's intact"],
+    [...keys.map((k) => inherited[k]), 'localhost', 'localhost', "it's intact"],
   ])
-  assert.deepEqual(events.filter((e) => e.type === 'remote_agent_proxy_applied').map((e) => e.url), [proxyA, proxyA, proxyB])
+  assert.deepEqual(events.filter((e) => e.type === 'remote_agent_proxy_applied').map((e) => e.url), [proxyA, proxyA, proxyA, proxyB])
+})
+
+test('remote terminal starts the interactive login shell with scoped proxy exports and cwd', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-terminal-proxy-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const cwd = "remote dir's name"
+  fs.mkdirSync(path.join(home, cwd))
+  const shell = path.join(home, 'mock-shell')
+  fs.writeFileSync(shell, `#!/bin/sh\nprintf '%s\\n' "$1" "$PWD"\n${script}\n`, { mode: 0o700 })
+  const opened = []
+  const writes = []
+  const manager = new PtyManager({
+    sshPool: { async openShell(id, options) {
+      opened.push({ id, ...options })
+      const stream = new EventEmitter()
+      stream.setEncoding = stream.close = stream.end = () => {}
+      stream.write = (text) => writes.push(text)
+      return stream
+    } },
+    onData() {}, onExit() {},
+  })
+  t.after(() => manager.disposeAll())
+  const attach = (tabId, config = {}) => manager.attach({
+    tabId, host: { id: 'remote', kind: 'remote', ...config }, cwd: `~/${cwd}`, cols: 100, rows: 40,
+  })
+  assert.equal((await attach('configured', { agentProxyUrl: proxyA, remoteNoProxy: '.internal,::1' })).connected, true)
+  const { command, ...pty } = opened[0]
+  assert.deepEqual(pty, { id: 'remote', cols: 100, rows: 40 })
+  const values = execSync(command, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home, SHELL: shell, NO_PROXY: 'inherited' } }).split('\n')
+  assert.deepEqual(values.slice(0, 10), ['-il', fs.realpathSync(path.join(home, cwd)), ...keys.map(() => proxyA), '.internal,::1', '.internal,::1'])
+  assert.equal(writes.length, 0)
+  assert.equal((await attach('unconfigured')).connected, true)
+  assert.equal(opened[1].command, undefined)
 })

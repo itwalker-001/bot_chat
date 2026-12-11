@@ -390,7 +390,7 @@ export function AppSettingsDialog({
           ) : profileTab === 'proxy' ? (
             <div className="proxy-panel">
               <p className="host-panel-desc">
-                此设置仅作用于本机的 Electron 会话、本机 Agent 和本地终端。SSH 上运行的 Agent 请在「远程主机 → 编辑 → 远程 Agent 代理」中单独配置。
+                此设置仅作用于本机的 Electron 会话、本机 Agent 和本地终端。远程 Agent 和远程终端请在「远程主机 → 编辑 → 远程代理」中单独配置。
               </p>
               <button
                 type="button"

@@ -46,12 +46,11 @@ function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
-function sanitizeBranchDir(branch: string): string {
-  return branch
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48) || `wt-${Date.now()}`
+function sanitizeWorktreeDir(name: string): string {
+  return name.trim()
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .slice(0, 48)
+    .replace(/^[.-]+|[.-]+$/g, '')
 }
 
 function execLocalGit(args: string[], cwd: string, timeoutMs = 15_000): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -77,10 +76,12 @@ function execLocalGit(args: string[], cwd: string, timeoutMs = 15_000): Promise<
   })
 }
 
-function parseWorktreeList(porcelain: string, mainRoot: string): GitWorktreeEntry[] {
+function parseWorktreeList(porcelain: string): GitWorktreeEntry[] {
   const blocks = porcelain.trim().split(/\n\n+/).filter(Boolean)
   const entries: GitWorktreeEntry[] = []
-  for (const block of blocks) {
+  // Git lists the main worktree first, even when invoked from a linked worktree.
+  for (const [index, block] of blocks.entries()) {
+    if (block.split('\n').includes('bare')) continue
     let wtPath = ''
     let head = ''
     let branch = ''
@@ -95,7 +96,7 @@ function parseWorktreeList(porcelain: string, mainRoot: string): GitWorktreeEntr
       path: wtPath,
       branch: branch || '(detached)',
       head,
-      isMain: path.resolve(wtPath) === path.resolve(mainRoot),
+      isMain: index === 0,
       isManaged: wtPath.includes('.bot-chat-worktrees'),
     })
   }
@@ -156,7 +157,7 @@ export class GitWorktreeService {
     const res = await this.runGit(host, cwd, [
       'for-each-ref',
       '--sort=-committerdate',
-      '--format=%(HEAD)\t%(refname:short)\t%(refname)',
+      '--format=%(HEAD)\t%(refname:short)\t%(refname)\t%(worktreepath)',
       'refs/heads',
       'refs/remotes',
     ])
@@ -170,17 +171,22 @@ export class GitWorktreeService {
 
     const locals: GitBranchEntry[] = []
     const localNames = new Set<string>()
+    const occupiedLocalBranches: string[] = []
     const remotes: GitBranchEntry[] = []
     let current: string | undefined
 
     for (const rawLine of res.stdout.split(/\r?\n/)) {
       if (!rawLine.trim()) continue
-      const [headMark, shortName, fullRef] = rawLine.split('\t')
+      const [headMark, shortName, fullRef, worktreePath] = rawLine.split('\t')
       if (!shortName || !fullRef) continue
       if (fullRef.startsWith('refs/heads/')) {
         const isCurrent = headMark === '*'
         if (isCurrent) current = shortName
-        localNames.add(shortName)
+        localNames.add(fullRef.slice('refs/heads/'.length))
+        if (worktreePath && !isCurrent) {
+          occupiedLocalBranches.push(fullRef.slice('refs/heads/'.length))
+          continue
+        }
         locals.push({ name: shortName, current: isCurrent, isRemote: false })
       } else if (fullRef.startsWith('refs/remotes/')) {
         if (shortName.endsWith('/HEAD') || !shortName.includes('/')) continue
@@ -202,6 +208,7 @@ export class GitWorktreeService {
       ok: true,
       current,
       branches: [...locals, ...remoteOnly],
+      occupiedLocalBranches,
     }
   }
 
@@ -253,7 +260,7 @@ export class GitWorktreeService {
     const currentBranch = branchRes.code === 0 ? branchRes.stdout.trim() : ''
 
     const listRes = await this.runGit(host, repoRoot, ['worktree', 'list', '--porcelain'])
-    const worktrees = listRes.code === 0 ? parseWorktreeList(listRes.stdout, repoRoot) : []
+    const worktrees = listRes.code === 0 ? parseWorktreeList(listRes.stdout) : []
 
     return {
       isGitRepo: true,
@@ -265,11 +272,11 @@ export class GitWorktreeService {
 
   async createWorktree(
     host: HostConfig,
-    input: { repoCwd: string; branchName: string; baseRef?: string },
-  ): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }> {
-    const branch = input.branchName.trim()
-    if (!branch) {
-      return { ok: false, error: '请输入分支名称' }
+    input: { repoCwd: string; directoryName: string; baseRef?: string },
+  ): Promise<{ ok: boolean; worktreePath?: string; error?: string }> {
+    const name = sanitizeWorktreeDir(input.directoryName ?? '')
+    if (!name) {
+      return { ok: false, error: '请输入有效的工作目录名称' }
     }
     const info = await this.inspect(host, input.repoCwd)
     if (!info.isGitRepo || !info.repoRoot) {
@@ -277,17 +284,16 @@ export class GitWorktreeService {
     }
 
     const repoRoot = info.repoRoot
-    const repoName = path.basename(repoRoot)
-    const parentDir = path.dirname(repoRoot)
-    const safeDirName = `${repoName}-${sanitizeBranchDir(branch)}`
-    const worktreesBase =
-      host.kind === 'remote'
-        ? path.posix.join(parentDir, '.bot-chat-worktrees')
-        : path.join(parentDir, '.bot-chat-worktrees')
-    const worktreePath =
-      host.kind === 'remote'
-        ? path.posix.join(worktreesBase, safeDirName)
-        : path.join(worktreesBase, safeDirName)
+    const paths = host.kind === 'remote' ? path.posix : path
+    const primaryRoot = info.worktrees.find((wt) => wt.isMain)?.path ?? repoRoot
+    const worktreesBase = paths.join(paths.dirname(primaryRoot), '.bot-chat-worktrees')
+    const worktreePath = paths.join(worktreesBase, `${paths.basename(primaryRoot)}-${name}`)
+    const start = await this.runGit(host, repoRoot, [
+      'rev-parse', '--verify', '--end-of-options', `${input.baseRef?.trim() || 'HEAD'}^{commit}`,
+    ])
+    if (start.code !== 0) {
+      return { ok: false, error: start.stderr.trim() || '未找到起始提交' }
+    }
 
     if (host.kind === 'local') {
       fs.mkdirSync(worktreesBase, { recursive: true })
@@ -295,14 +301,8 @@ export class GitWorktreeService {
       await this.sshPool.execCommand(host.id, `mkdir -p ${shellQuote(worktreesBase)}`, 8000)
     }
 
-    // Check if branch already exists
-    const branchCheck = await this.runGit(host, repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
-    const args =
-      branchCheck.code === 0
-        ? ['worktree', 'add', worktreePath, branch]
-        : ['worktree', 'add', '-b', branch, worktreePath, input.baseRef?.trim() || 'HEAD']
-
-    const res = await this.runGit(host, repoRoot, args)
+    // A directory name is not a branch name. Never let Git infer a branch from the path.
+    const res = await this.runGit(host, repoRoot, ['worktree', 'add', '--detach', '--', worktreePath, start.stdout.trim()])
     if (res.code !== 0) {
       return { ok: false, error: res.stderr.trim() || res.stdout.trim() || '创建 Git Worktree 失败' }
     }
@@ -313,7 +313,7 @@ export class GitWorktreeService {
         ? `~${worktreePath.slice(os.homedir().length)}`
         : worktreePath
 
-    return { ok: true, worktreePath: displayPath, branch }
+    return { ok: true, worktreePath: displayPath }
   }
 
   async removeWorktree(

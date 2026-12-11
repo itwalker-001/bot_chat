@@ -32,7 +32,7 @@ export function WorkspacePopover({
   const [open, setOpen] = useState(false)
   const [repoInfo, setRepoInfo] = useState<GitRepoInfo | null>(null)
   const [inspecting, setInspecting] = useState(false)
-  const [newBranch, setNewBranch] = useState('')
+  const [newDirectory, setNewDirectory] = useState('')
   const [creating, setCreating] = useState(false)
   const [wtError, setWtError] = useState('')
   const [removingPath, setRemovingPath] = useState<string | null>(null)
@@ -48,7 +48,7 @@ export function WorkspacePopover({
     try {
       const info = await window.desktopApi.git.inspect(cwd)
       setRepoInfo(info)
-      if (info.isGitRepo && info.currentBranch && !tab.branch) {
+      if (info.isGitRepo && info.currentBranch && info.currentBranch !== 'HEAD' && !tab.branch) {
         await onUpdateTab({ ...tab, cwd, branch: info.currentBranch })
       }
     } catch {
@@ -67,24 +67,24 @@ export function WorkspacePopover({
   }, [open, boundCwd])
 
   const handleCreateWorktree = async (openInNewTab: boolean) => {
-    if (!boundCwd || !newBranch.trim()) return
+    if (!boundCwd || !newDirectory.trim()) return
     setCreating(true)
     setWtError('')
     try {
       const res = await window.desktopApi.git.createWorktree({
         repoCwd: boundCwd,
-        branchName: newBranch.trim(),
+        directoryName: newDirectory.trim(),
       })
-      if (!res.ok || !res.worktreePath || !res.branch) {
+      if (!res.ok || !res.worktreePath) {
         setWtError(res.error || '创建 Worktree 失败')
         return
       }
-      setNewBranch('')
+      setNewDirectory('')
       if (openInNewTab) {
-        await onOpenWorktreeInNewTab(res.worktreePath, res.branch)
+        await onOpenWorktreeInNewTab(res.worktreePath, '')
         setOpen(false)
       } else {
-        await onUpdateTab({ ...tab, cwd: res.worktreePath, branch: res.branch })
+        await onUpdateTab({ ...tab, cwd: res.worktreePath, branch: undefined })
         await inspectRepo(res.worktreePath)
       }
     } finally {
@@ -211,16 +211,17 @@ export function WorkspacePopover({
                   <div className="worktree-create-row">
                     <input
                       className="field-input mono-input"
-                      placeholder="新分支名，如 feat/ui-polish"
-                      value={newBranch}
-                      onChange={(e) => setNewBranch(e.target.value)}
+                      placeholder="新工作目录名称"
+                      value={newDirectory}
+                      onChange={(e) => setNewDirectory(e.target.value)}
                     />
                   </div>
+                  <small className="worktree-hint">从当前提交创建工作目录，不新建分支。</small>
                   <div className="worktree-create-actions">
                     <button
                       type="button"
                       className="button-primary worktree-btn"
-                      disabled={creating || !newBranch.trim()}
+                      disabled={creating || !newDirectory.trim()}
                       onClick={() => void handleCreateWorktree(true)}
                     >
                       <Plus size={12} />
@@ -229,7 +230,7 @@ export function WorkspacePopover({
                     <button
                       type="button"
                       className="button-secondary worktree-btn"
-                      disabled={creating || !newBranch.trim()}
+                      disabled={creating || !newDirectory.trim()}
                       onClick={() => void handleCreateWorktree(false)}
                     >
                       切换到当前标签

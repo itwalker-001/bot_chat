@@ -4,6 +4,7 @@ import * as pty from 'node-pty'
 import type { ClientChannel } from 'ssh2'
 import type { HostConfig } from '../../shared/types'
 import { expandTilde, resolveLoginShellPath } from './path-resolver'
+import { buildRemoteProxyEnvPrefix, quoteRemoteShell } from './remote-env'
 import type { SshPool } from './ssh-pool'
 
 interface ManagedPty {
@@ -19,7 +20,7 @@ interface ManagedPty {
 const FLUSH_INTERVAL_MS = 16
 
 /**
- * Unified on-demand PTY manager for both local (node-pty) and remote SSH (ssh2.shell) terminal tabs.
+ * Unified on-demand PTY manager for local (node-pty) and remote SSH terminal tabs.
  * Batches high-frequency output at ~60fps (16ms) to keep the renderer smooth.
  */
 export class PtyManager {
@@ -67,7 +68,14 @@ export class PtyManager {
 
     if (host.kind === 'remote') {
       try {
-        const stream = await this.sshPool.openShell(host.id, { cols, rows })
+        const envPrefix = buildRemoteProxyEnvPrefix(host)
+        const remoteDir = cwd.startsWith('~/') ? `"$HOME"/${quoteRemoteShell(cwd.slice(2))}` : quoteRemoteShell(cwd)
+        const init = cwd && cwd !== '~' ? `cd -- ${remoteDir} 2>/dev/null; ` : ''
+        // Use a PTY exec when configured rather than SSH env requests (which require AcceptEnv).
+        const command = envPrefix
+          ? `sh -c ${quoteRemoteShell(`${envPrefix}${init}exec "\${SHELL:-/bin/sh}" -il`)}`
+          : undefined
+        const stream = await this.sshPool.openShell(host.id, { cols, rows, command })
         const entry: ManagedPty = {
           tabId,
           hostId: host.id,
@@ -85,7 +93,7 @@ export class PtyManager {
           this.cleanupEntry(tabId)
           this.onExit({ tabId, code: code ?? 0 })
         })
-        if (cwd && cwd !== '~') {
+        if (!command && cwd && cwd !== '~') {
           stream.write(`cd '${cwd.replace(/'/g, `'\\''`)}' 2>/dev/null; clear\n`)
         }
         return { connected: true, cwd }

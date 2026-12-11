@@ -66,6 +66,8 @@ export interface GitBranchListResult {
   ok: boolean
   current?: string
   branches: GitBranchEntry[]
+  /** Existing local branches omitted because another worktree has them checked out. */
+  occupiedLocalBranches?: string[]
   error?: string
 }
 

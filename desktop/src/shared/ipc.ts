@@ -108,6 +108,8 @@ export interface UpsertHostInput {
   proxyJump?: string
   /** Omit to preserve the current value; pass an empty string to clear it. */
   agentProxyUrl?: string
+  /** Omit to preserve the current bypass list; pass an empty string to inherit remotely. */
+  remoteNoProxy?: string
   keepAliveSec?: string
 }
 
@@ -571,10 +573,10 @@ export interface DesktopApi {
     }): Promise<GitCheckoutResult>
     createWorktree(input: {
       repoCwd: string
-      branchName: string
+      directoryName: string
       baseRef?: string
       hostId?: string
-    }): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }>
+    }): Promise<{ ok: boolean; worktreePath?: string; error?: string }>
     removeWorktree(input: {
       repoCwd: string
       worktreePath: string

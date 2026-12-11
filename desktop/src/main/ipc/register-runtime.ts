@@ -57,7 +57,7 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
 
   ipcMain.handle(
     IPC_CHANNELS.GIT_CREATE_WORKTREE,
-    async (_ev, input: { repoCwd: string; branchName: string; baseRef?: string; hostId?: string }) => {
+    async (_ev, input: { repoCwd: string; directoryName: string; baseRef?: string; hostId?: string }) => {
       const execHost = await resolveExecHost(input.hostId)
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         await sshPool.connect(execHost.id)
@@ -168,7 +168,7 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
     await orchestrator.abort(sessionKey)
   })
 
-  // PTY Terminal (local node-pty & remote ssh2.shell routed by project's bound host)
+  // PTY Terminal (local node-pty or SSH routed by the project's bound host)
   ipcMain.handle(
     IPC_CHANNELS.TERMINAL_ATTACH,
     async (_ev, input: { botId: string; tabId: string; cwd?: string; cols: number; rows: number }) => {

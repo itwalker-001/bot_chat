@@ -40,8 +40,10 @@ export interface HostConfig {
   keyPath?: string
   hasPassphrase?: boolean
   proxyJump?: string
-  /** HTTP(S) proxy reachable from this remote host, for Agent processes only. */
+  /** HTTP(S) proxy reachable from this remote host, for Agents and terminals. */
   agentProxyUrl?: string
+  /** Comma-separated bypass list. Omit to inherit the remote NO_PROXY environment. */
+  remoteNoProxy?: string
   keepAliveSec?: string
   status: HostStatus
   profileName?: string

@@ -1,6 +1,6 @@
 /** Env prefixes for commands run on a remote SSH host. Never inherit the desktop proxy. */
 
-function quote(value: string): string {
+export function quoteRemoteShell(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
@@ -9,7 +9,7 @@ export function renderRemoteEnvPrefix(env?: Record<string, string | undefined>):
   if (!env) return ''
   return Object.entries(env)
     .filter(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === 'string')
-    .map(([key, value]) => `export ${key}=${quote(value as string)}; `)
+    .map(([key, value]) => `export ${key}=${quoteRemoteShell(value as string)}; `)
     .join('')
 }
 
@@ -18,16 +18,15 @@ export function buildRemoteEnvPrefix(extraEnv?: Record<string, string>): string 
   return renderRemoteEnvPrefix(extraEnv)
 }
 
-/** Apply the explicit per-host proxy only to the Agent process and its children. */
-export function buildRemoteAgentEnvPrefix(extraEnv?: Record<string, string>, proxyUrl?: string): string {
-  if (!proxyUrl) return buildRemoteEnvPrefix(extraEnv)
+/** Override only the proxy values explicitly configured for this host. */
+export function buildRemoteProxyEnvPrefix(
+  host: { agentProxyUrl?: string; remoteNoProxy?: string },
+  extraEnv?: Record<string, string>,
+): string {
+  const { agentProxyUrl: url, remoteNoProxy: noProxy } = host
   return renderRemoteEnvPrefix({
     ...extraEnv,
-    HTTP_PROXY: proxyUrl,
-    HTTPS_PROXY: proxyUrl,
-    ALL_PROXY: proxyUrl,
-    http_proxy: proxyUrl,
-    https_proxy: proxyUrl,
-    all_proxy: proxyUrl,
+    ...(url && { HTTP_PROXY: url, HTTPS_PROXY: url, ALL_PROXY: url, http_proxy: url, https_proxy: url, all_proxy: url }),
+    ...(noProxy && { NO_PROXY: noProxy, no_proxy: noProxy }),
   })
 }

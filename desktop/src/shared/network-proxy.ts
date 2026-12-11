@@ -47,22 +47,37 @@ export function normalizeProxyUrl(raw: unknown): ProxyUrlResult {
   return { ok: true, value: `${parsed.protocol}//${auth}${parsed.host}` }
 }
 
-/** Remote Agent endpoints are exported via SSH exec; do not accept credentials in them. */
+/** Remote proxy endpoints are exported over SSH; do not accept credentials in them. */
 export function normalizeRemoteAgentProxyUrl(raw: unknown): ProxyUrlResult {
-  if (typeof raw !== 'string') return { ok: false, message: '远程 Agent 代理地址格式无效' }
-  const result = normalizeProxyUrl(raw)
-  if (!result.ok || !result.value) return result
-  const parsed = new URL(raw.trim())
+  const invalid = { ok: false, message: '远程代理地址格式无效，例如 http://proxy.example:8080' } as const
+  if (typeof raw !== 'string') return invalid
+  if (!raw.trim()) return { ok: true, value: '' }
+  let parsed: URL
+  try {
+    parsed = new URL(raw.trim())
+  } catch {
+    return invalid
+  }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, message: '远程 Agent 代理地址仅支持 HTTP 或 HTTPS' }
+    return { ok: false, message: '远程代理地址仅支持 HTTP 或 HTTPS' }
   }
   if (parsed.username || parsed.password) {
-    return { ok: false, message: '远程 Agent 代理暂不支持在地址中填写用户名或密码' }
+    return { ok: false, message: '远程代理暂不支持在地址中填写用户名或密码' }
   }
   if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
-    return { ok: false, message: '远程 Agent 代理地址只能包含协议、主机和端口' }
+    return { ok: false, message: '远程代理地址只能包含协议、主机和端口' }
   }
-  return result
+  return normalizeProxyUrl(raw)
+}
+
+/** Preserve client-specific tokens (ports, IPv6, wildcard, CIDR), normalizing separators only. */
+export function normalizeRemoteNoProxy(raw: unknown): ProxyUrlResult {
+  if (typeof raw !== 'string' || raw.length > 4096 || /[\u0000-\u001f\u007f]/.test(raw)) {
+    return { ok: false, message: '远程 NO_PROXY 过长或包含无效字符' }
+  }
+  const value = raw.split(',').map((part) => part.trim()).filter(Boolean).join(',')
+  if (/\s/.test(value)) return { ok: false, message: '远程 NO_PROXY 请使用逗号分隔，条目内不可包含空格' }
+  return { ok: true, value }
 }
 
 export function proxyUrlHasCredentials(url: string): boolean {

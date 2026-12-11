@@ -695,20 +695,16 @@ export class SshPool {
     })
   }
 
-  async openShell(hostId: string, opts: { cols: number; rows: number }): Promise<ClientChannel> {
+  async openShell(hostId: string, opts: { cols: number; rows: number; command?: string }): Promise<ClientChannel> {
     const client = await this.connect(hostId)
+    const pty = { term: 'xterm-256color', cols: opts.cols, rows: opts.rows }
     return new Promise((resolve, reject) => {
-      client.shell(
-        {
-          term: 'xterm-256color',
-          cols: opts.cols,
-          rows: opts.rows,
-        },
-        (err, stream) => {
-          if (err) reject(err)
-          else resolve(stream)
-        },
-      )
+      const onOpen = (err: Error | undefined, stream: ClientChannel) => {
+        if (err) reject(err)
+        else resolve(stream)
+      }
+      if (opts.command) client.exec(opts.command, { pty }, onOpen)
+      else client.shell(pty, onOpen)
     })
   }
 }

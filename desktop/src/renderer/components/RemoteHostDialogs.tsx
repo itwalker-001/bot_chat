@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import type { UpsertHostInput } from '../../shared/ipc'
-import { normalizeRemoteAgentProxyUrl } from '../../shared/network-proxy'
+import { normalizeRemoteAgentProxyUrl, normalizeRemoteNoProxy } from '../../shared/network-proxy'
 import type { AuthMethod, HostConfig, Project } from '../../shared/types'
 import type { ConfirmDialogState } from './BotSkillsDialog'
 import { Tooltip } from './Tooltip'
@@ -64,6 +64,7 @@ export function RemoteHostDialogs({
   const [connAlias, setConnAlias] = useState('')
   const [connProxyJump, setConnProxyJump] = useState('')
   const [agentProxyUrl, setAgentProxyUrl] = useState('')
+  const [remoteNoProxy, setRemoteNoProxy] = useState('')
   const [connKeepAlive, setConnKeepAlive] = useState('30')
   const [connError, setConnError] = useState('')
   const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
@@ -71,6 +72,7 @@ export function RemoteHostDialogs({
   useEffect(() => {
     if (!connectOpen) return
     setAgentProxyUrl(editingHost?.agentProxyUrl ?? '')
+    setRemoteNoProxy(editingHost?.remoteNoProxy ?? '')
     if (editingHost) {
       setConnHost(editingHost.host ?? '')
       setConnPort(editingHost.port ?? '22')
@@ -119,6 +121,11 @@ export function RemoteHostDialogs({
       setConnError(proxy.message)
       return
     }
+    const noProxy = normalizeRemoteNoProxy(remoteNoProxy)
+    if (!noProxy.ok) {
+      setConnError(noProxy.message)
+      return
+    }
     setConnError('')
     try {
       await onUpsertHost({
@@ -133,6 +140,7 @@ export function RemoteHostDialogs({
         passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
         proxyJump: connProxyJump.trim() || undefined,
         agentProxyUrl: proxy.value,
+        remoteNoProxy: noProxy.value,
         keepAliveSec: connKeepAlive.trim() || undefined,
       })
       onConnectOpenChange(false)
@@ -435,7 +443,7 @@ export function RemoteHostDialogs({
               </div>
               <div>
                 <label className="field-label" htmlFor="conn-agent-proxy">
-                  远程 Agent 代理<span className="field-optional">可选</span>
+                  远程代理（HTTP / HTTPS）<span className="field-optional">可选</span>
                 </label>
                 <input
                   id="conn-agent-proxy"
@@ -448,7 +456,25 @@ export function RemoteHostDialogs({
                   spellCheck={false}
                 />
                 <p id="conn-agent-proxy-hint" className="field-hint">
-                  填写此主机能访问的 HTTP/HTTPS 代理。仅用于 AI 聊天的 Agent，不影响 SSH 或 CLI 终端；留空则沿用远端环境。
+                  填写远端主机能访问的代理地址；留空沿用远端代理环境。仅用于远程 Agent 和新开的远程终端，不影响 SSH 连接。终端的 shell 启动脚本仍可覆盖这些变量。
+                </p>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="conn-no-proxy">
+                  绕过代理（NO_PROXY）<span className="field-optional">可选</span>
+                </label>
+                <input
+                  id="conn-no-proxy"
+                  className="field-input mono-input"
+                  placeholder="localhost,127.0.0.1,::1,.example.com"
+                  value={remoteNoProxy}
+                  onChange={(e) => { setRemoteNoProxy(e.target.value); setConnError('') }}
+                  aria-describedby="conn-no-proxy-hint"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <p id="conn-no-proxy-hint" className="field-hint">
+                  逗号分隔；留空沿用远端 NO_PROXY。保存后下一轮聊天生效，已打开的终端需重开。
                 </p>
               </div>
             </div>
