@@ -12,7 +12,13 @@ export interface SecretCipher {
 interface StoredHostRecord extends HostConfig {
   encryptedPassword?: string
   encryptedPassphrase?: string
-  encryptedProxyUrl?: string
+}
+
+/** Pre-0.8 records may still carry per-host proxy fields; they are dropped on load. */
+interface LegacyProxyFields {
+  proxyUrl?: unknown
+  proxyNoProxy?: unknown
+  encryptedProxyUrl?: unknown
 }
 
 interface HostsRegistryFile {
@@ -32,10 +38,6 @@ const DEFAULT_HOSTS: StoredHostRecord[] = [
   },
 ]
 
-function proxyUrlHasCredentials(url: string): boolean {
-  return /^[a-z0-9+.-]+:\/\/[^/@\s]+@/i.test(url)
-}
-
 export class HostsRegistry {
   private dataDir: string
   private readonly cipher: SecretCipher
@@ -48,22 +50,8 @@ export class HostsRegistry {
   }
 
   private toPublicHost(record: StoredHostRecord): HostConfig {
-    const {
-      encryptedPassword: _p,
-      encryptedPassphrase: _k,
-      encryptedProxyUrl,
-      proxyUrl,
-      ...publicHost
-    } = record
-    let resolvedProxyUrl = proxyUrl
-    if (encryptedProxyUrl) {
-      try {
-        resolvedProxyUrl = this.cipher.decrypt(encryptedProxyUrl)
-      } catch {
-        resolvedProxyUrl = undefined
-      }
-    }
-    return resolvedProxyUrl ? { ...publicHost, proxyUrl: resolvedProxyUrl } : publicHost
+    const { encryptedPassword: _p, encryptedPassphrase: _k, ...publicHost } = record
+    return publicHost
   }
 
   private get filePath(): string {
@@ -81,15 +69,24 @@ export class HostsRegistry {
         const raw = fs.readFileSync(this.filePath, 'utf-8')
         const parsed = JSON.parse(raw) as Partial<HostsRegistryFile>
         if (Array.isArray(parsed.hosts) && parsed.hosts.length > 0) {
-          const hosts = parsed.hosts.map((h) => ({
-            ...h,
-            status: h.kind === 'local' ? ('connected' as HostStatus) : ('disconnected' as HostStatus),
-          }))
+          let strippedLegacyProxy = false
+          const hosts = parsed.hosts.map((h) => {
+            const { proxyUrl, proxyNoProxy, encryptedProxyUrl, ...rest } = h as StoredHostRecord & LegacyProxyFields
+            if (proxyUrl !== undefined || proxyNoProxy !== undefined || encryptedProxyUrl !== undefined) {
+              strippedLegacyProxy = true
+            }
+            return {
+              ...rest,
+              status: h.kind === 'local' ? ('connected' as HostStatus) : ('disconnected' as HostStatus),
+            }
+          })
           const activeHostId =
             parsed.activeHostId && hosts.some((h) => h.id === parsed.activeHostId)
               ? parsed.activeHostId
               : hosts[0].id
-          return { activeHostId, hosts }
+          const loaded = { activeHostId, hosts }
+          if (strippedLegacyProxy) this.persist(loaded)
+          return loaded
         }
       }
     } catch {
@@ -158,16 +155,6 @@ export class HostsRegistry {
     return this.toPublicHost(target)
   }
 
-  private proxyFields(raw?: string): Pick<StoredHostRecord, 'proxyUrl' | 'encryptedProxyUrl'> {
-    const url = raw?.trim() || ''
-    if (!url) return { proxyUrl: undefined, encryptedProxyUrl: undefined }
-    // Proxy credentials are encrypted at rest like SSH passwords.
-    if (proxyUrlHasCredentials(url)) {
-      return { proxyUrl: undefined, encryptedProxyUrl: this.cipher.encrypt(url) }
-    }
-    return { proxyUrl: url, encryptedProxyUrl: undefined }
-  }
-
   upsert(input: UpsertHostInput): { host: HostConfig; created: boolean } {
     const port = input.port.trim() || '22'
     const hostAddr = input.host.trim()
@@ -205,8 +192,6 @@ export class HostsRegistry {
                 : prev.encryptedPassphrase
               : undefined,
           proxyJump: input.proxyJump?.trim() || undefined,
-          ...this.proxyFields(input.proxyUrl),
-          proxyNoProxy: input.proxyNoProxy?.trim() || undefined,
           keepAliveSec: input.keepAliveSec?.trim() || undefined,
         }
         this.state.hosts[idx] = updated
@@ -236,8 +221,6 @@ export class HostsRegistry {
           ? this.cipher.encrypt(input.passphrase.trim())
           : undefined,
       proxyJump: input.proxyJump?.trim() || undefined,
-      ...this.proxyFields(input.proxyUrl),
-      proxyNoProxy: input.proxyNoProxy?.trim() || undefined,
       keepAliveSec: input.keepAliveSec?.trim() || undefined,
       status: 'disconnected',
       profileName: name,

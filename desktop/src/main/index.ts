@@ -6,7 +6,7 @@ import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
 import { GitWorktreeService } from './runtime/git-worktree'
 import { HostHandleManager } from './runtime/host-handle-manager'
-import { applyProxyConfig } from './runtime/proxy'
+import { applyProxyConfig, describeProxyForLog } from './runtime/proxy'
 import { PtyManager } from './runtime/pty-manager'
 import { SshPool } from './runtime/ssh-pool'
 import { BootstrapStorage } from './storage/bootstrap'
@@ -145,9 +145,15 @@ function createWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
-  const bootstrap = new BootstrapStorage(app.getPath('userData'))
+  const bootstrap = new BootstrapStorage(app.getPath('userData'), undefined, electronSecretCipher)
   bootstrap.ensureSubdirs()
-  void applyProxyConfig(bootstrap.getProxy())
+  const startupProxy = bootstrap.getProxy()
+  applyProxyConfig(startupProxy).catch((err) => {
+    console.warn(
+      `[proxy] failed to apply saved proxy (${describeProxyForLog(startupProxy)}); using direct networking:`,
+      err instanceof Error ? err.message : err,
+    )
+  })
 
   const dataDir = bootstrap.getDataDir()
   const hostsRegistry = new HostsRegistry(dataDir, electronSecretCipher)

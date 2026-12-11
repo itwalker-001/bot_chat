@@ -3,11 +3,16 @@ import os from 'os'
 import path from 'path'
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from '../../shared/types'
 import { expandTilde } from '../runtime/path-resolver'
+import { proxyUrlHasCredentials } from '../../shared/network-proxy'
+import type { SecretCipher } from './hosts-registry'
+
+/** On disk, a proxy URL that carries credentials is stored only as `encryptedUrl`. */
+type StoredProxyConfig = ProxyConfig & { encryptedUrl?: string }
 
 export interface BootstrapConfig {
   dataDir: string
   version: number
-  proxy?: ProxyConfig
+  proxy?: StoredProxyConfig
 }
 
 const MIGRATE_FILES = ['hosts.json', 'cli-relays.json'] as const
@@ -24,11 +29,17 @@ export class BootstrapStorage {
   private currentDataDir: string
   private currentProxy: ProxyConfig = { ...DEFAULT_PROXY_CONFIG }
 
-  constructor(userDataDir: string, defaultDataDir?: string) {
+  private readonly cipher?: SecretCipher
+  private needsProxyRewrite = false
+
+  constructor(userDataDir: string, defaultDataDir?: string, cipher?: SecretCipher) {
+    this.cipher = cipher
     fs.mkdirSync(userDataDir, { recursive: true })
     this.bootstrapPath = path.join(userDataDir, 'bootstrap.json')
     this.defaultDataDir = defaultDataDir ?? resolveDefaultDataDir()
     this.currentDataDir = this.loadOrInit()
+    // Older versions stored credentials in plaintext; re-write them encrypted.
+    if (this.needsProxyRewrite) this.writeBootstrap(this.currentDataDir)
   }
 
   private loadOrInit(): string {
@@ -37,12 +48,23 @@ export class BootstrapStorage {
         const raw = fs.readFileSync(this.bootstrapPath, 'utf-8')
         const parsed = JSON.parse(raw) as Partial<BootstrapConfig>
         if (parsed.proxy && typeof parsed.proxy === 'object') {
+          const stored = parsed.proxy as Partial<StoredProxyConfig>
+          let url = typeof stored.url === 'string' ? stored.url : ''
+          if (typeof stored.encryptedUrl === 'string' && this.cipher) {
+            try {
+              url = this.cipher.decrypt(stored.encryptedUrl)
+            } catch {
+              url = ''
+            }
+          } else if (this.cipher && proxyUrlHasCredentials(url)) {
+            this.needsProxyRewrite = true
+          }
           this.currentProxy = {
-            enabled: Boolean(parsed.proxy.enabled),
-            url: typeof parsed.proxy.url === 'string' ? parsed.proxy.url : '',
+            enabled: Boolean(stored.enabled && url),
+            url,
             noProxy:
-              typeof parsed.proxy.noProxy === 'string'
-                ? parsed.proxy.noProxy
+              typeof stored.noProxy === 'string'
+                ? stored.noProxy
                 : DEFAULT_PROXY_CONFIG.noProxy,
           }
         }
@@ -63,7 +85,11 @@ export class BootstrapStorage {
 
   private writeBootstrap(dataDir: string, proxy: ProxyConfig = this.currentProxy): void {
     const tmp = `${this.bootstrapPath}.tmp`
-    const payload: BootstrapConfig = { dataDir, version: 1, proxy }
+    const stored: StoredProxyConfig =
+      this.cipher && proxyUrlHasCredentials(proxy.url)
+        ? { ...proxy, url: '', encryptedUrl: this.cipher.encrypt(proxy.url) }
+        : proxy
+    const payload: BootstrapConfig = { dataDir, version: 1, proxy: stored }
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8')
     fs.renameSync(tmp, this.bootstrapPath)
   }

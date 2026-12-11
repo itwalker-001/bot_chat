@@ -51,7 +51,6 @@ const desktopApi: DesktopApi = {
     createDir: (hostId, parentDir, name) =>
       ipcRenderer.invoke(IPC_CHANNELS.HOSTS_CREATE_DIR, hostId, parentDir, name),
     pickKeyFile: (currentPath) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_PICK_KEY_FILE, currentPath),
-    testProxy: (hostId, proxyUrl) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_TEST_PROXY, hostId, proxyUrl),
   },
   piRelay: {
     get: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_GET, hostId),

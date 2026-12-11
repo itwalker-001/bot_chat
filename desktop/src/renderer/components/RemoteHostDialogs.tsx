@@ -63,10 +63,6 @@ export function RemoteHostDialogs({
   const [connAlias, setConnAlias] = useState('')
   const [connProxyJump, setConnProxyJump] = useState('')
   const [connKeepAlive, setConnKeepAlive] = useState('30')
-  const [connProxyUrl, setConnProxyUrl] = useState('')
-  const [connProxyNoProxy, setConnProxyNoProxy] = useState('')
-  const [testingProxy, setTestingProxy] = useState(false)
-  const [proxyTestResult, setProxyTestResult] = useState<{ ok: boolean; detail: string } | null>(null)
   const [connError, setConnError] = useState('')
   const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
 
@@ -85,11 +81,8 @@ export function RemoteHostDialogs({
       setConnAlias(editingHost.name !== editingHost.host ? editingHost.name : '')
       setConnProxyJump(editingHost.proxyJump ?? '')
       setConnKeepAlive(editingHost.keepAliveSec ?? '30')
-      setConnProxyUrl(editingHost.proxyUrl ?? '')
-      setConnProxyNoProxy(editingHost.proxyNoProxy ?? '')
-      setProxyTestResult(null)
       setConnError('')
-      setConnAdvancedOpen(Boolean(editingHost.proxyJump || editingHost.proxyUrl || editingHost.name !== editingHost.host))
+      setConnAdvancedOpen(Boolean(editingHost.proxyJump || editingHost.name !== editingHost.host))
     } else {
       setConnHost('')
       setConnPort('22')
@@ -103,9 +96,6 @@ export function RemoteHostDialogs({
       setConnAlias('')
       setConnProxyJump('')
       setConnKeepAlive('30')
-      setConnProxyUrl('')
-      setConnProxyNoProxy('')
-      setProxyTestResult(null)
       setConnError('')
       setConnAdvancedOpen(false)
     }
@@ -134,8 +124,6 @@ export function RemoteHostDialogs({
         keyPath: connAuth === 'key' ? connKeyPath.trim() : undefined,
         passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
         proxyJump: connProxyJump.trim() || undefined,
-        proxyUrl: connProxyUrl.trim() || undefined,
-        proxyNoProxy: connProxyNoProxy.trim() || undefined,
         keepAliveSec: connKeepAlive.trim() || undefined,
       })
       onConnectOpenChange(false)
@@ -485,65 +473,6 @@ export function RemoteHostDialogs({
                         onChange={(e) => setConnKeepAlive(e.target.value)}
                       />
                     </div>
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="conn-proxy-url">
-                      远端 CLI 网络代理<span className="field-optional">可选</span>
-                    </label>
-                    <div className="key-path-row">
-                      <input
-                        id="conn-proxy-url"
-                        className="field-input mono-input"
-                        placeholder="http://10.0.0.5:7890（须远端可达，非本机回环）"
-                        value={connProxyUrl}
-                        onChange={(e) => {
-                          setConnProxyUrl(e.target.value)
-                          setProxyTestResult(null)
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="button-secondary key-path-browse"
-                        disabled={!editingHostId || !connProxyUrl.trim() || testingProxy}
-                        onClick={() => {
-                          if (!editingHostId || testingProxy) return
-                          setTestingProxy(true)
-                          setProxyTestResult(null)
-                          void window.desktopApi.hosts
-                            .testProxy(editingHostId, connProxyUrl.trim())
-                            .then((res) => setProxyTestResult(res))
-                            .catch((err) =>
-                              setProxyTestResult({
-                                ok: false,
-                                detail: err instanceof Error ? err.message : String(err),
-                              }),
-                            )
-                            .finally(() => setTestingProxy(false))
-                        }}
-                      >
-                        {testingProxy ? '测试中…' : '测试'}
-                      </button>
-                    </div>
-                    <p className="field-hint">
-                      仅作用于该主机上运行的 CLI，不会继承桌面代理；本机 127.0.0.1 代理在远端不可达。
-                    </p>
-                    {proxyTestResult && (
-                      <p className={`field-hint ${proxyTestResult.ok ? 'is-ok' : 'is-error'}`}>
-                        {proxyTestResult.detail}
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="conn-proxy-noproxy">
-                      NO_PROXY<span className="field-optional">可选</span>
-                    </label>
-                    <input
-                      id="conn-proxy-noproxy"
-                      className="field-input mono-input"
-                      placeholder="localhost,127.0.0.1,::1"
-                      value={connProxyNoProxy}
-                      onChange={(e) => setConnProxyNoProxy(e.target.value)}
-                    />
                   </div>
                 </div>
               )}

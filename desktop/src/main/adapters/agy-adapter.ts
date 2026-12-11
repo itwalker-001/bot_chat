@@ -344,7 +344,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
       try {
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = buildRemoteEnvPrefix(host, env)
+        const envPrefix = buildRemoteEnvPrefix(env)
         const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
         const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`, 12_000)
         if (res.code !== 0) return []
@@ -391,7 +391,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       }
       try {
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = buildRemoteEnvPrefix(host, mergedEnv)
+        const envPrefix = buildRemoteEnvPrefix(mergedEnv)
         const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
         const res = await this.sshPool.execCommand(
           host.id,

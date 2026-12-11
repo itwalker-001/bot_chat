@@ -411,7 +411,7 @@ export class PiAdapter extends BaseAgentAdapter {
         const missing = findMissingDefaultPiPackages(settingsRaw)
         if (missing.length === 0) return
         const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = buildRemoteEnvPrefix(host)
+        const envPrefix = buildRemoteEnvPrefix()
         for (const pkg of missing) {
           try {
             await this.sshPool.execCommand(

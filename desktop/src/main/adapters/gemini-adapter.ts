@@ -295,8 +295,8 @@ export class GeminiAdapter extends BaseAgentAdapter {
         if (!this.sshPool?.isConnected(host.id)) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
         const prefix = await this.buildRemotePathPrefix(host.id)
         const envPrefix = isolateOfficial
-          ? buildRemoteEnvPrefix(host, OFFICIAL_GEMINI_ENV)
-          : buildRemoteEnvPrefix(host)
+          ? buildRemoteEnvPrefix(OFFICIAL_GEMINI_ENV)
+          : buildRemoteEnvPrefix()
         const result = await this.sshPool.execCommand(
           host.id,
           `bash -lc ${shellQuote(`${prefix}${envPrefix}gemini --list-models`)}`,

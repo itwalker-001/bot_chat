@@ -2,7 +2,8 @@ import { app, dialog, ipcMain } from 'electron'
 import { IPC_CHANNELS, type FilePreviewInput } from '../../shared/ipc'
 import type { ProxyConfig } from '../../shared/types'
 import { readFilePreview } from '../runtime/file-preview'
-import { applyProxyConfig } from '../runtime/proxy'
+import { normalizeProxyUrl } from '../../shared/network-proxy'
+import { applyProxyConfig, validateProxyConfig } from '../runtime/proxy'
 import type { IpcRegisterContext } from './context'
 
 export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
@@ -62,12 +63,23 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
     },
   )
 
-  // Network Proxy (applies to Electron session + all local CLI child processes & terminals)
+  // Network Proxy (local only: Electron session + local CLI child processes & newly opened terminals)
   ipcMain.handle(IPC_CHANNELS.PROXY_GET, () => bootstrap.getProxy())
 
   ipcMain.handle(IPC_CHANNELS.PROXY_SET, async (_ev, next: ProxyConfig) => {
+    const invalid = validateProxyConfig(next)
+    if (invalid) throw new Error(invalid)
+    const normalizedUrl = normalizeProxyUrl(next.url)
+    next = { ...next, url: normalizedUrl.ok ? normalizedUrl.value : '' }
+    const prev = bootstrap.getProxy()
+    try {
+      await applyProxyConfig(next)
+    } catch (err) {
+      // Roll back so the live session matches what is persisted.
+      await applyProxyConfig(prev).catch(() => {})
+      throw new Error(`应用代理失败：${err instanceof Error ? err.message : String(err)}`)
+    }
     const saved = bootstrap.setProxy(next)
-    await applyProxyConfig(saved)
     await adapterRegistry.disposeHost('local')
     return saved
   })

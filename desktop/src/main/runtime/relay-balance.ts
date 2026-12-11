@@ -5,7 +5,6 @@ import {
   type EngineQuotaSnapshot,
   type RelayBalanceInfo,
 } from '../../shared/composer-status'
-import { isProxyBypassed } from './remote-env'
 
 const DEFAULT_QUOTA_PER_UNIT = 500_000
 const UNLIMITED_THRESHOLD = 100_000_000
@@ -56,20 +55,14 @@ function escapeCurlConfigValue(value: string): string {
 export function createRemoteSshRelayFetch(
   sshPool: Pick<SshPool, 'isConnected' | 'execStream'>,
   hostId: string,
-  proxyUrl?: string,
-  noProxy?: string,
 ): RelayFetchLike {
   return async (url, init) => {
     if (!sshPool.isConnected(hostId) || typeof sshPool.execStream !== 'function') {
       throw new Error('Remote SSH host is not connected')
     }
-    const proxy =
-      proxyUrl && proxyUrl.trim() && !isProxyBypassed(url, noProxy)
-        ? ` -x ${quoteShell(proxyUrl.trim())}`
-        : ''
     const stream = await sshPool.execStream(
       hostId,
-      `bash -lc ${quoteShell(`curl -sS --max-time 8${proxy} -w "\\n%{http_code}" -K -`)}`,
+      `bash -lc ${quoteShell(`curl -sS --max-time 8 -w "\\n%{http_code}" -K -`)}`,
     )
     const configLines = [`url = "${escapeCurlConfigValue(url)}"`]
     for (const [k, v] of Object.entries(init?.headers ?? {})) {

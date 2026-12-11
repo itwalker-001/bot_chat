@@ -40,10 +40,6 @@ export interface HostConfig {
   keyPath?: string
   hasPassphrase?: boolean
   proxyJump?: string
-  /** HTTP(S)/SOCKS proxy exported to this host's remote CLI processes. Empty = direct connection. */
-  proxyUrl?: string
-  /** Overrides NO_PROXY for the remote CLI env; defaults to localhost,127.0.0.1,::1. */
-  proxyNoProxy?: string
   keepAliveSec?: string
   status: HostStatus
   profileName?: string

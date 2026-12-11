@@ -149,7 +149,7 @@ export abstract class BaseAgentAdapter {
     if (!this.sshPool.isConnected(host.id)) {
       return undefined
     }
-    return createRemoteSshRelayFetch(this.sshPool, host.id, host.proxyUrl, host.proxyNoProxy)
+    return createRemoteSshRelayFetch(this.sshPool, host.id)
   }
 
   protected async queryCliRelayBalance(
@@ -187,7 +187,7 @@ export abstract class BaseAgentAdapter {
         throw new Error('SSH 连接池未初始化')
       }
       const pathPrefix = await this.buildRemotePathPrefix(host.id)
-      const envPrefix = buildRemoteEnvPrefix(host, spec.env)
+      const envPrefix = buildRemoteEnvPrefix(spec.env)
       const cwdExpr = spec.cwd && spec.cwd !== '~' ? `cd ${shellQuote(spec.cwd)} 2>/dev/null || cd ~` : 'cd ~'
       const cmdLine = [spec.command, ...spec.args].map(shellQuote).join(' ')
       const remoteCmd = `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cwdExpr} && exec ${cmdLine}`)}`

@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Check, FolderOpen, FolderPlus, HardDrive, Library, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react'
 import type { BotSkillInfo, GlobalSkillsResult } from '../../shared/ipc'
 import type { HostConfig, ProxyConfig } from '../../shared/types'
+import { normalizeProxyUrl } from '../../shared/network-proxy'
 import { Avatar, AvatarChoices } from './Avatars'
 import type { ConfirmDialogState } from './BotSkillsDialog'
 import { Tooltip } from './Tooltip'
@@ -389,7 +390,7 @@ export function AppSettingsDialog({
           ) : profileTab === 'proxy' ? (
             <div className="proxy-panel">
               <p className="host-panel-desc">
-                启用后自动向本机 Electron 会话、<code>pi</code> / <code>agy</code> CLI 与本地终端注入代理环境变量。
+                启用后自动向本机 Electron 会话、<code>pi</code> / <code>agy</code> CLI 与本地终端注入代理环境变量。仅作用于本机；远程主机不使用该代理，请在远端自己的登录环境（如 <code>~/.profile</code>）中配置。
               </p>
               <button
                 type="button"
@@ -447,13 +448,26 @@ export function AppSettingsDialog({
                   disabled={proxySaving || (proxyEnabled && !proxyUrlDraft.trim())}
                   onClick={async () => {
                     setProxySaving(true)
+                    setProxyNotice('')
                     try {
+                      const check = normalizeProxyUrl(proxyUrlDraft)
+                      if (!check.ok && proxyEnabled) {
+                        setProxyNotice(check.message)
+                        return
+                      }
                       await onSaveProxy({
                         enabled: proxyEnabled,
-                        url: proxyUrlDraft.trim(),
+                        // A malformed draft must not block turning the proxy off.
+                        url: check.ok ? check.value : '',
                         noProxy: proxyNoProxyDraft.trim() || 'localhost,127.0.0.1,::1',
                       })
-                      setProxyNotice(proxyEnabled ? '已应用代理配置' : '已关闭并恢复系统环境')
+                      setProxyNotice(
+                        proxyEnabled
+                          ? '已应用代理配置（已打开的终端需新开后生效）'
+                          : '已关闭并恢复系统环境（已打开的终端需新开后生效）',
+                      )
+                    } catch (err) {
+                      setProxyNotice(err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err))
                     } finally {
                       setProxySaving(false)
                     }

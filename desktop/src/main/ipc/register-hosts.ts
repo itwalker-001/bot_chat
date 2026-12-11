@@ -5,7 +5,6 @@ import { dialog, ipcMain } from 'electron'
 import { IPC_CHANNELS, type HostProfilePatch, type UpsertHostInput } from '../../shared/ipc'
 import { shellQuote } from '../adapters/base-adapter'
 import { expandTilde } from '../runtime/path-resolver'
-import { normalizeProxyUrl } from '../runtime/remote-env'
 import { browseRemoteDirectory, createRemoteDirectory } from '../runtime/ssh-remote-browse'
 import type { IpcRegisterContext } from './context'
 
@@ -30,23 +29,8 @@ export function registerHostIpcHandlers(ctx: IpcRegisterContext): void {
     return { hosts, activeHostId: storageHost.id, snapshot }
   })
 
-  ipcMain.handle(IPC_CHANNELS.HOSTS_UPSERT, async (_ev, input: UpsertHostInput) => {
-    // Validate before persisting so a typo cannot silently break every remote CLI.
-    const proxyUrl = normalizeProxyUrl(input.proxyUrl) || undefined
-    const prev = input.id ? hostsRegistry.getHost(input.id) : undefined
-    const { host } = hostsRegistry.upsert({
-      ...input,
-      proxyUrl,
-      proxyNoProxy: input.proxyNoProxy?.trim() || undefined,
-    })
-    if (
-      prev &&
-      host.kind === 'remote' &&
-      (prev.proxyUrl !== host.proxyUrl || prev.proxyNoProxy !== host.proxyNoProxy)
-    ) {
-      // Running sessions hold the old env; restart them on next message.
-      await adapterRegistry.disposeHost(host.id)
-    }
+  ipcMain.handle(IPC_CHANNELS.HOSTS_UPSERT, (_ev, input: UpsertHostInput) => {
+    const { host } = hostsRegistry.upsert(input)
     const { hosts } = hostsRegistry.list()
     return { host, hosts, activeHostId: 'local' }
   })
@@ -119,40 +103,6 @@ export function registerHostIpcHandlers(ctx: IpcRegisterContext): void {
     const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     if (res.canceled || res.filePaths.length === 0) return null
     return res.filePaths[0]
-  })
-
-  ipcMain.handle(IPC_CHANNELS.HOSTS_TEST_PROXY, async (_ev, hostId: string, candidateUrl?: string) => {
-    const target = hostsRegistry.getHost(hostId)
-    if (!target || target.kind !== 'remote') {
-      return { ok: false, detail: '目标不是远程 SSH 主机' }
-    }
-    let url = ''
-    try {
-      url = normalizeProxyUrl(candidateUrl ?? target.proxyUrl)
-    } catch (err) {
-      return { ok: false, detail: err instanceof Error ? err.message : String(err) }
-    }
-    if (!url) return { ok: false, detail: '未配置代理地址' }
-    try {
-      await sshPool.connect(hostId)
-    } catch (err) {
-      return { ok: false, detail: `SSH 连接失败：${err instanceof Error ? err.message : String(err)}` }
-    }
-    const probe = `curl -sS -o /dev/null --max-time 8 -w '%{http_code}' -x ${shellQuote(url)} https://www.gstatic.com/generate_204`
-    try {
-      const res = await sshPool.execCommand(hostId, `bash -lc ${shellQuote(probe)}`, 15_000)
-      const httpCode = res.stdout.trim()
-      if (res.code === 0 && (httpCode === '200' || httpCode === '204')) {
-        return { ok: true, detail: `代理可用（HTTP ${httpCode}）` }
-      }
-      const detail =
-        res.code === 127
-          ? '远端未安装 curl，无法测试代理'
-          : res.stderr.trim() || `代理无响应（HTTP ${httpCode || '—'}）`
-      return { ok: false, detail: detail.slice(0, 300) }
-    } catch (err) {
-      return { ok: false, detail: err instanceof Error ? err.message : String(err) }
-    }
   })
 
   ipcMain.handle(IPC_CHANNELS.HOSTS_BROWSE_DIR, async (_ev, hostId: string, dirPath?: string) => {
