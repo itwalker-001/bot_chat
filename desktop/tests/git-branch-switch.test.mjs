@@ -52,20 +52,28 @@ test('creating a named worktree starts at the requested commit without creating 
 
   const current = await svc.createWorktree(host, { repoCwd: repo, directoryName: 'main' })
   assert.equal(current.ok, true, current.error)
+  assert.equal(path.basename(current.worktreePath), 'repo-main-main')
   assert.equal(git(current.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'HEAD']))
   assert.equal(git(current.worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD')
 
   const older = await svc.createWorktree(host, { repoCwd: current.worktreePath, directoryName: '代理测试', baseRef: 'main~1' })
   assert.equal(older.ok, true, older.error)
   assert.equal(path.dirname(older.worktreePath), path.dirname(current.worktreePath))
+  assert.equal(path.basename(older.worktreePath), 'repo-detached-代理测试')
   assert.equal(git(older.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'main~1']))
   assert.equal(git(older.worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD')
   assert.equal(refs(), before)
 
-  const explicit = await svc.checkoutBranch(host, { cwd: older.worktreePath, branch: 'proxy-fix', create: true })
+  const explicit = await svc.checkoutBranch(host, { cwd: older.worktreePath, branch: 'feat/proxy-fix', create: true })
   assert.equal(explicit.ok, true, explicit.error)
-  assert.equal(git(older.worktreePath, ['branch', '--show-current']), 'proxy-fix')
+  assert.equal(git(older.worktreePath, ['branch', '--show-current']), 'feat/proxy-fix')
   assert.equal(git(repo, ['branch', '--show-current']), 'main')
+
+  const linked = await svc.createWorktree(host, { repoCwd: older.worktreePath, directoryName: 'review', baseRef: 'main' })
+  assert.equal(linked.ok, true, linked.error)
+  assert.equal(path.dirname(linked.worktreePath), path.dirname(current.worktreePath))
+  assert.equal(path.basename(linked.worktreePath), 'repo-feat-proxy-fix-review')
+  assert.equal(git(linked.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'main']))
 })
 
 test('GitWorktreeService lists, creates, and switches local branches safely', async () => {

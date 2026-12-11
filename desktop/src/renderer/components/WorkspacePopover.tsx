@@ -211,12 +211,13 @@ export function WorkspacePopover({
                   <div className="worktree-create-row">
                     <input
                       className="field-input mono-input"
-                      placeholder="新工作目录名称"
+                      placeholder="工作目录后缀"
+                      aria-label="工作目录后缀"
                       value={newDirectory}
                       onChange={(e) => setNewDirectory(e.target.value)}
                     />
                   </div>
-                  <small className="worktree-hint">从当前提交创建工作目录，不新建分支。</small>
+                  <small className="worktree-hint">从当前提交创建，目录格式为「主目录-当前分支名-自定义后缀」。</small>
                   <div className="worktree-create-actions">
                     <button
                       type="button"

@@ -16,6 +16,7 @@ import type {
   GitStatusSummary,
 } from '../../shared/git-changes'
 import type { HostConfig } from '../../shared/types'
+import { buildWorktreeName } from '../../shared/worktree-name'
 import {
   discardGitFiles,
   getGitFileDiff,
@@ -44,13 +45,6 @@ export interface GitRepoInfo {
 
 function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`
-}
-
-function sanitizeWorktreeDir(name: string): string {
-  return name.trim()
-    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
-    .slice(0, 48)
-    .replace(/^[.-]+|[.-]+$/g, '')
 }
 
 function execLocalGit(args: string[], cwd: string, timeoutMs = 15_000): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -256,8 +250,8 @@ export class GitWorktreeService {
       return { isGitRepo: false, worktrees: [] }
     }
     const repoRoot = rootRes.stdout.trim()
-    const branchRes = await this.runGit(host, repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
-    const currentBranch = branchRes.code === 0 ? branchRes.stdout.trim() : ''
+    const branchRes = await this.runGit(host, repoRoot, ['symbolic-ref', '--quiet', 'HEAD'])
+    const currentBranch = branchRes.code === 0 ? branchRes.stdout.trim().replace(/^refs\/heads\//, '') : 'HEAD'
 
     const listRes = await this.runGit(host, repoRoot, ['worktree', 'list', '--porcelain'])
     const worktrees = listRes.code === 0 ? parseWorktreeList(listRes.stdout) : []
@@ -274,10 +268,6 @@ export class GitWorktreeService {
     host: HostConfig,
     input: { repoCwd: string; directoryName: string; baseRef?: string },
   ): Promise<{ ok: boolean; worktreePath?: string; error?: string }> {
-    const name = sanitizeWorktreeDir(input.directoryName ?? '')
-    if (!name) {
-      return { ok: false, error: '请输入有效的工作目录名称' }
-    }
     const info = await this.inspect(host, input.repoCwd)
     if (!info.isGitRepo || !info.repoRoot) {
       return { ok: false, error: '当前目录不是有效的 Git 仓库' }
@@ -286,8 +276,12 @@ export class GitWorktreeService {
     const repoRoot = info.repoRoot
     const paths = host.kind === 'remote' ? path.posix : path
     const primaryRoot = info.worktrees.find((wt) => wt.isMain)?.path ?? repoRoot
+    const name = buildWorktreeName(paths.basename(primaryRoot), info.currentBranch, input.directoryName ?? '')
+    if (!name) {
+      return { ok: false, error: '请输入有效的工作目录后缀' }
+    }
     const worktreesBase = paths.join(paths.dirname(primaryRoot), '.bot-chat-worktrees')
-    const worktreePath = paths.join(worktreesBase, `${paths.basename(primaryRoot)}-${name}`)
+    const worktreePath = paths.join(worktreesBase, name)
     const start = await this.runGit(host, repoRoot, [
       'rev-parse', '--verify', '--end-of-options', `${input.baseRef?.trim() || 'HEAD'}^{commit}`,
     ])

@@ -3132,9 +3132,11 @@ body.is-dragging-project * {
   background: transparent;
   border: 0;
   padding: 0 6px;
-  margin-left: -6px;
   border-radius: 5px;
   line-height: 1;
+}
+.composer-status-branch:first-child {
+  margin-left: -6px;
 }
 .composer-status-branch.is-clickable {
   cursor: pointer;
@@ -3162,8 +3164,7 @@ body.is-dragging-project * {
   transform: rotate(180deg);
 }
 .composer-status-branch > span {
-  display: inline-flex;
-  align-items: center;
+  min-width: 0;
   line-height: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3388,10 +3389,6 @@ body.is-dragging-project * {
 .composer-status-workspace {
   font-family: inherit;
 }
-.composer-status-workspace > span {
-  display: block;
-  min-width: 0;
-}
 .git-workspace-popover {
   width: 400px;
   box-sizing: border-box;
@@ -3422,19 +3419,6 @@ body.is-dragging-project * {
 }
 .git-workspace-directory small {
   color: var(--text-muted);
-}
-.git-workspace-branch-label {
-  max-width: 36%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.git-workspace-branch-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle, var(--border));
 }
 .git-wt-head {
   display: flex;
