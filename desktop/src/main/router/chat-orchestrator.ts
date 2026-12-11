@@ -56,6 +56,9 @@ interface ActiveRunTracker {
   injectedHandoffScope?: string
   approval?: ApprovalCard
   cleanupHostHandles?: () => Promise<void>
+  forceEndTurn?: () => void
+  /** turn_end 已处理；之后到达的游离事件（如 CLI 后台重试）一律丢弃 */
+  ended?: boolean
 }
 
 export class ChatOrchestrator {
@@ -465,6 +468,8 @@ export class ChatOrchestrator {
     this.activeRuns.set(sessionKey, tracker)
 
     const onEvent = (event: AgentEvent) => {
+      if (tracker.ended) return
+      if (event.type === 'turn_end') tracker.ended = true
       let emittedEvent = event
       switch (event.type) {
         case 'session_ready': {
@@ -654,6 +659,7 @@ export class ChatOrchestrator {
         event: emittedEvent,
       })
     }
+    tracker.forceEndTurn = () => onEvent({ type: 'turn_end', runId: tracker.messageId, aborted: true })
 
     if (!model?.trim()) {
       onEvent({
@@ -812,9 +818,18 @@ export class ChatOrchestrator {
     const tracker = this.activeRuns.get(sessionKey)
     if (!tracker) return
     tracker.abortedByUser = true
+    // 先同步结束本轮让界面立刻复位，再异步通知适配器，不等待其响应
+    tracker.forceEndTurn?.()
     const adapter = this.registry.get(tracker.engineId)
     if (adapter) {
-      await adapter.abort(sessionKey)
+      void Promise.race([
+        adapter.abort(sessionKey).then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
+      ])
+        .catch(() => false)
+        // 适配器未在宽限期内响应才销毁会话，避免多余的冷启动
+        .then((ok) => (ok ? undefined : adapter.disposeSession(sessionKey)))
+        .catch(() => {})
     }
   }
 

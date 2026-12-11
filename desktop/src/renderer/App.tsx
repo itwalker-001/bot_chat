@@ -1245,6 +1245,8 @@ export default function App() {
     const closingSet = new Set(closingIds)
     const remaining = visibleTabs.filter((t) => !closingSet.has(t.id))
     if (!remaining.length) return
+    const busyCount = closingIds.filter((id) => streamingTabIds.has(id)).length
+    if (busyCount > 0 && !window.confirm(`有 ${busyCount} 个标签页正在生成回复，确定要关闭吗？`)) return
     const pKey = directPaneKey(effectiveProjectId, botId)
     const cur = paneState[pKey] ?? { activeTabId: remaining[0].id, splitTabId: null }
     const nextActive = remaining.some((t) => t.id === cur.activeTabId) ? cur.activeTabId : tabId

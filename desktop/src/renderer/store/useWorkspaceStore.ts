@@ -1147,20 +1147,34 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async closeTabs(botId, tabIds, paneKey, nextPane) {
     if (!tabIds.length) return
-    const closing = new Set(tabIds)
-    await Promise.all([
-      ...tabIds.map((tabId) => window.desktopApi.workspace.closeTab(botId, tabId)),
-      window.desktopApi.workspace.updatePaneState(paneKey, nextPane),
-    ])
-    set((s) => {
-      let buckets = pickBucketState(s)
-      for (const tabId of tabIds) buckets = removeTabBucket(buckets, tabId)
-      return {
-        directTabs: s.directTabs.filter((t) => !closing.has(t.id)),
-        ...buckets,
-        paneState: { ...s.paneState, [paneKey]: nextPane },
+    // Close sequentially so a failure leaves local state consistent with what was persisted.
+    const closedIds: string[] = []
+    let firstError: unknown = null
+    for (const tabId of tabIds) {
+      try {
+        await window.desktopApi.workspace.closeTab(botId, tabId)
+        closedIds.push(tabId)
+      } catch (err) {
+        firstError ??= err
       }
-    })
+    }
+    const closing = new Set(closedIds)
+    if (closedIds.length) {
+      // Only persist the new pane layout if at least one tab actually closed.
+      const stillOpen = tabIds.length !== closedIds.length
+      const pane = stillOpen ? get().paneState[paneKey] ?? nextPane : nextPane
+      await window.desktopApi.workspace.updatePaneState(paneKey, pane)
+      set((s) => {
+        let buckets = pickBucketState(s)
+        for (const tabId of closedIds) buckets = removeTabBucket(buckets, tabId)
+        return {
+          directTabs: s.directTabs.filter((t) => !closing.has(t.id)),
+          ...buckets,
+          paneState: { ...s.paneState, [paneKey]: pane },
+        }
+      })
+    }
+    if (firstError) throw firstError
   },
 
   async listSessionHistory(projectId, botId, query) {

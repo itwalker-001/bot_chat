@@ -580,42 +580,34 @@ export function AppSettingsDialog({
               )}
               {storageNotice && <div className="storage-notice">{storageNotice}</div>}
               {storageError && <p className="logo-error">{storageError}</p>}
+              {hasPendingStorageChange && (
+                <div className="dialog-actions">
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    disabled={storageSaving}
+                    onClick={() => onOpenChange(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="button-primary"
+                    disabled={storageSaving}
+                    onClick={() => void handleApplyDataDir({ closeOnSuccess: true })}
+                  >
+                    {storageSaving ? (
+                      '应用中…'
+                    ) : (
+                      <>
+                        应用并完成 <Check size={16} />
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
-          <div className="dialog-actions">
-            {hasPendingStorageChange ? (
-              <>
-                <button
-                  type="button"
-                  className="button-secondary"
-                  disabled={storageSaving}
-                  onClick={() => onOpenChange(false)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="button-primary"
-                  disabled={storageSaving}
-                  onClick={() => void handleApplyDataDir({ closeOnSuccess: true })}
-                >
-                  {storageSaving ? (
-                    '应用中…'
-                  ) : (
-                    <>
-                      应用并完成 <Check size={16} />
-                    </>
-                  )}
-                </button>
-              </>
-            ) : (
-              <Dialog.Close asChild>
-                <button className="button-primary">
-                  完成 <Check size={16} />
-                </button>
-              </Dialog.Close>
-            )}
-          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
