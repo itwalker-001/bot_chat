@@ -8,6 +8,7 @@ import test from 'node:test'
 import { loadTs } from './helpers/load-ts.mjs'
 
 const { BaseAgentAdapter } = loadTs('../src/main/adapters/base-adapter.ts')
+const { AgyAdapter } = loadTs('../src/main/adapters/agy-adapter.ts')
 const { HostsRegistry } = loadTs('../src/main/storage/hosts-registry.ts')
 const { PtyManager } = loadTs('../src/main/runtime/pty-manager.ts', { mocks: { 'node-pty': {} } })
 const { normalizeRemoteAgentProxyUrl, normalizeRemoteNoProxy } = loadTs('../src/shared/network-proxy.ts')
@@ -64,6 +65,35 @@ test('explicit remote proxy and NO_PROXY round-trip, preserve omitted values and
 
 const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
 const script = `printf '%s\\n' ${[...keys, 'NO_PROXY', 'no_proxy', 'RELAY'].map((k) => `"$${k}"`).join(' ')}`
+
+test('Antigravity model discovery uses the execution host proxy', async (t) => {
+  const commands = []
+  const adapter = new AgyAdapter({
+    isConnected: () => true,
+    async resolveRemotePath() { return '' },
+    async execCommand(hostId, command) {
+      commands.push({ hostId, command })
+      return { code: 0, stdout: 'gemini-4-neon-high\tGemini 4 Neon (High)\n' }
+    },
+  }, {
+    getResolvedConfig: () => ({ officialEnabled: true, activeProfileId: 'official', relays: [] }),
+  })
+  t.after(() => adapter.disposeAll())
+  const models = await adapter.listModels({
+    id: 'remote', kind: 'remote', agentProxyUrl: proxyA, remoteNoProxy: 'localhost,.internal',
+  })
+  assert.deepEqual(models.map(({ id, supportedEfforts }) => [id, supportedEfforts]), [
+    ['official:gemini-4-neon', ['high']],
+  ])
+  assert.equal(commands.length, 1)
+  const [{ hostId, command }] = commands
+  assert.equal(hostId, 'remote')
+  assert.match(command, /models/)
+  for (const key of keys) assert.ok(command.includes('export ' + key + '='))
+  assert.ok(command.includes(proxyA))
+  assert.match(command, /export NO_PROXY=.*localhost,\.internal/)
+  assert.match(command, /export AGY_CLI_DISABLE_AUTO_UPDATE=.*true/)
+})
 
 class TestAdapter extends BaseAgentAdapter {
   getCapabilities() { return { hotModelSwitch: false } }
