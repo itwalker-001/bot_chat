@@ -58,7 +58,7 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
     ...(ctx.projectName ? [`- 当前所属项目空间：「${ctx.projectName}」。`] : [`- 当前所属空间：Bot 库（未绑定具体项目）。`]),
     ...(ctx.hasProjectRoot
       ? [
-          `- ${ctx.cwdSource === 'bot' ? 'Bot 工作目录' : '项目工作目录'}：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`,
+          `- ${ctx.cwdSource === 'tab' ? '标签页独立工作目录' : ctx.cwdSource === 'bot' ? 'Bot 工作目录' : '项目工作目录'}：\`${ctx.cwd}\`${ctx.branch ? `（关联分支 \`${ctx.branch}\`）` : ''}。`,
           `- 文件路径与链接规范：在回复中引用或链接项目文件时，必须使用基于当前真实工作目录 \`${ctx.cwd}\` 的绝对路径或相对路径，严禁自行改写或编造其他操作系统的路径前缀（例如在远程 Linux 主机上输出 \`/c/Users/...\` 或 \`C:\\...\`）。`,
         ]
       : [
@@ -157,7 +157,7 @@ export function buildBotRuntimeSystemPrompt(ctx: BotRuntimePromptContext): strin
 
   if (!isGroupAssistant && ctx.hasProjectRoot) {
     runtimeLines.push(
-      `- 涉及代码改动时，优先在${ctx.cwdSource === 'bot' ? '工作目录' : '项目目录'} \`${ctx.cwd}\` 完成并给出清晰的分支/文件/测试结果摘要，便于下游 Bot 接续审查或部署。`,
+      `- 涉及代码改动时，优先在${ctx.cwdSource === 'bot' || ctx.cwdSource === 'tab' ? '工作目录' : '项目目录'} \`${ctx.cwd}\` 完成并给出清晰的分支/文件/测试结果摘要，便于下游 Bot 接续审查或部署。`,
     )
   }
 

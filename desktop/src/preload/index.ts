@@ -3,6 +3,7 @@ import type { ScopedAgentEvent } from '../shared/events'
 import {
   IPC_CHANNELS,
   type BotDocChangedEvent,
+  type BtwDelta,
   type DesktopApi,
   type HostStatusChangedEvent,
   type ProjectMemoryChangedEvent,
@@ -139,6 +140,13 @@ const desktopApi: DesktopApi = {
     listModels: (engine, hostId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_LIST_MODELS, engine, hostId),
     getQuota: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_GET_QUOTA, input),
     abort: (sessionKey) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_ABORT, sessionKey),
+    askBtw: (input) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_BTW, input),
+    stopBtw: (requestId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_BTW_STOP, requestId),
+    onBtwDelta: (cb) => {
+      const listener = (_: unknown, ev: BtwDelta) => cb(ev)
+      ipcRenderer.on(IPC_CHANNELS.CHAT_BTW_DELTA, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.CHAT_BTW_DELTA, listener)
+    },
     onAgentEvent: (cb) => {
       const listener = (_: unknown, ev: ScopedAgentEvent) => cb(ev)
       ipcRenderer.on(IPC_CHANNELS.CHAT_AGENT_EVENT, listener)

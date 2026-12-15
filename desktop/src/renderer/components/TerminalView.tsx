@@ -4,6 +4,8 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { RotateCw, TerminalSquare } from 'lucide-react'
 import type { HostConfig } from '@shared/types'
+import { workingDirLabels, type WorkingDirSource } from '@shared/bot-cwd'
+import type { ConfirmDialogState } from './BotSkillsDialog'
 import { Tooltip } from './Tooltip'
 
 export function TerminalView({
@@ -14,6 +16,9 @@ export function TerminalView({
   tabTitle,
   engineLabel,
   cwd,
+  source,
+  onFollowBot,
+  onRequestConfirm,
   branch,
 }: {
   host: HostConfig
@@ -23,6 +28,9 @@ export function TerminalView({
   tabTitle: string
   engineLabel: string
   cwd: string
+  source: WorkingDirSource
+  onFollowBot: () => Promise<void>
+  onRequestConfirm: (dialog: ConfirmDialogState) => void
   branch?: string
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -31,6 +39,17 @@ export function TerminalView({
   const [errorMsg, setErrorMsg] = useState('')
   const [pasteNotice, setPasteNotice] = useState<{ text: string; title?: string; isError?: boolean } | null>(null)
   const [retrySeq, setRetrySeq] = useState(0)
+  const [startedCwd, setStartedCwd] = useState(cwd)
+  const pendingDirectory = status === 'connected' && startedCwd !== cwd
+  const restart = () => onRequestConfirm({
+    title: '在新目录重启终端？',
+    description: `将结束当前终端及其中正在执行的命令，重新进入 ${cwd}。`,
+    confirmLabel: '重启终端',
+    onConfirm: async () => {
+      await window.desktopApi.terminal.detach({ tabId })
+      setRetrySeq((n) => n + 1)
+    },
+  })
   const pasteTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -193,12 +212,14 @@ export function TerminalView({
         if (disposed) return
         sentCols = term.cols
         sentRows = term.rows
-        return window.desktopApi.terminal.attach({ botId, tabId, cwd, cols: sentCols, rows: sentRows })
+        // The main process resolves the current persisted tab/Bot/project settings.
+        return window.desktopApi.terminal.attach({ botId, tabId, cols: sentCols, rows: sentRows })
       })
       .then((res) => {
         if (disposed || !res) return
         if (res.connected) {
           connected = true
+          setStartedCwd(res.cwd)
           setStatus('connected')
           fit()
           if (el.isConnected && el.clientWidth && el.clientHeight) term.focus()
@@ -226,7 +247,7 @@ export function TerminalView({
       termRef.current = null
       term.dispose()
     }
-  }, [host.id, botId, tabId, cwd, retrySeq])
+  }, [host.id, botId, tabId, retrySeq])
 
   return (
     <div className="terminal-surface">
@@ -235,10 +256,17 @@ export function TerminalView({
         <span>
           {host.name} · {botName} · {tabTitle} · {engineLabel}
         </span>
-        <span className="terminal-cwd">
-          {cwd}
-          {branch ? ` (${branch})` : ''}
+        <span className="terminal-cwd" title={pendingDirectory ? `启动目录：${startedCwd} · 下次启动：${cwd}` : `启动目录：${cwd}`}>
+          {pendingDirectory ? `启动目录：${startedCwd}` : `${workingDirLabels[source]}：${cwd}`}
+          {!pendingDirectory && branch ? ` (${branch})` : ''}
         </span>
+        {source === 'tab' && <button type="button" className="terminal-reconnect-btn"
+          onClick={() => void onFollowBot().catch((err) => setPasteNotice({ text: String(err), isError: true }))}>
+          恢复跟随 Bot
+        </button>}
+        {pendingDirectory && <button type="button" className="terminal-reconnect-btn" title={cwd} onClick={restart}>
+          目录已变更 · 重启
+        </button>}
         {pasteNotice && (
           <Tooltip content={pasteNotice.title || pasteNotice.text}><span
             className={`terminal-paste-notice${pasteNotice.isError ? ' error' : ''}`}

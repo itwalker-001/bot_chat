@@ -461,8 +461,11 @@ export class PiAdapter extends BaseAgentAdapter {
   }
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
-    await this.ensureDefaultPackages(input.host)
+    if (!input.readOnlyQuestion) await this.ensureDefaultPackages(input.host)
     const args: string[] = ['--mode', 'rpc']
+    if (input.readOnlyQuestion) {
+      args.push('--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--tools', 'read,grep,find,ls')
+    }
     const policy = input.toolPolicy ?? {
       mode: 'allow-read-ask-write' as const,
       allowTools: ['read', 'grep', 'find', 'ls'],
@@ -520,8 +523,7 @@ export class PiAdapter extends BaseAgentAdapter {
     if (!bin) {
       throw new Error('未找到 pi 可执行文件，请先安装 pi-coding-agent')
     }
-    const resolvedCwd = expandTilde(input.cwd || '~')
-    const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
+    const cwd = expandTilde(input.cwd || '~')
 
     if (input.externalSessionId && fs.existsSync(input.externalSessionId)) {
       args.push('--session', input.externalSessionId)

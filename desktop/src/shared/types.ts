@@ -117,6 +117,8 @@ export interface DirectTab {
   thinkingLevel?: ThinkingLevel
   cwd?: string
   branch?: string
+  /** Runtime-owned native session directory, never a tab override. */
+  sessionCwd?: string
   externalSessionId?: string
   handoff?: GroupHandoff
 }

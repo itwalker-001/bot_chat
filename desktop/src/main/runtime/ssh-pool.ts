@@ -407,6 +407,27 @@ export class SshPool {
     }
   }
 
+  /** Content-addressed history snapshots are private and never exposed half-written. */
+  async publishHistorySnapshot(hostId: string, target: string, content: string): Promise<void> {
+    const dir = posixShellQuote(path.posix.dirname(target))
+    const file = posixShellQuote(target)
+    const ready = await this.execCommand(hostId,
+      `umask 077; mkdir -p ${dir} && chmod 700 ${dir} || exit 1; if test -f ${file}; then touch ${file} && printf 'cached'; fi`)
+    if (ready.code !== 0) throw new Error('无法准备远程历史目录')
+    if (ready.stdout.trim() === 'cached') return
+    const tmp = `${target}.${crypto.randomUUID()}.tmp`
+    const quoted = posixShellQuote(tmp)
+    try {
+      await this.uploadFile(hostId, tmp, content)
+      const result = await this.execCommand(hostId, `chmod 400 ${quoted} && mv -f ${quoted} ${file}`)
+      if (result.code !== 0) throw new Error('无法发布远程历史快照')
+    } catch (error) {
+      await this.execCommand(hostId, `rm -f ${quoted}`).catch(() => {})
+      throw error
+    }
+    void this.execCommand(hostId, `find ${dir} -maxdepth 1 -type f -name '${'?'.repeat(64)}.md' -mtime +7 -delete`).catch(() => {})
+  }
+
   /** Publishes a Wiki page atomically so a reader never observes a partial upload. */
   async publishWikiPage(hostId: string, remoteAbsPath: string, content: string): Promise<void> {
     const key = `${hostId}:wiki-page:${remoteAbsPath}`

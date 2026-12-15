@@ -74,10 +74,10 @@ export function getDirectTabMessages(
   const rows = (
     tabId === defaultTid
       ? db
-          .prepare('SELECT * FROM messages WHERE conversation_id = ? AND (tab_id = ? OR tab_id IS NULL) ORDER BY created_at ASC')
+          .prepare('SELECT * FROM messages WHERE conversation_id = ? AND (tab_id = ? OR tab_id IS NULL) ORDER BY created_at ASC, rowid ASC')
           .all(conversationId, tabId)
       : db
-          .prepare('SELECT * FROM messages WHERE conversation_id = ? AND tab_id = ? ORDER BY created_at ASC')
+          .prepare('SELECT * FROM messages WHERE conversation_id = ? AND tab_id = ? ORDER BY created_at ASC, rowid ASC')
           .all(conversationId, tabId)
   ) as Array<Record<string, unknown>>
   return rows.map((r) => mapMessageRow(fileStore, r))

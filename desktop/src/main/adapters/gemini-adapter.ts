@@ -439,7 +439,8 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
 
     const permissionMode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
-    args.push('--approval-mode', permissionMode === 'allow-all' ? 'yolo' : 'default')
+    args.push('--approval-mode', input.readOnlyQuestion ? 'plan' : permissionMode === 'allow-all' ? 'yolo' : 'default')
+    if (input.historyPath) args.push('--include-directories', path.dirname(input.historyPath))
 
     this.pendingConfigs.set(input.sessionKey, {
       externalSessionId: sessionId || undefined,
@@ -452,8 +453,8 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
     const bin = resolveExecutable('gemini')
     if (!bin) throw new Error('未找到 gemini 可执行文件，请先安装并登录 Gemini CLI')
-    const resolvedCwd = expandTilde(input.cwd || '~')
-    return { command: bin, args, cwd: fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir(), ...(env ? { env } : {}) }
+    const cwd = expandTilde(input.cwd || '~')
+    return { command: bin, args, cwd, ...(env ? { env } : {}) }
   }
 
   private getOrCreateAcpState(sessionKey: string): GeminiAcpState {
@@ -591,7 +592,9 @@ export class GeminiAdapter extends BaseAgentAdapter {
     session.externalSessionId = acpSessionId
     session.emit({ type: 'session_ready', externalSessionId: acpSessionId })
 
-    if (config?.permissionMode === 'allow-all') {
+    if (input.readOnlyQuestion) {
+      await this.sendAcpRequest(session, 'session/set_mode', { sessionId: acpSessionId, modeId: 'plan' }, 10_000)
+    } else if (config?.permissionMode === 'allow-all') {
       await this.sendAcpRequest(
         session,
         'session/set_mode',
@@ -607,6 +610,11 @@ export class GeminiAdapter extends BaseAgentAdapter {
         10_000,
       ).catch(() => {})
     }
+  }
+
+  override async disposeSession(sessionKey: string): Promise<void> {
+    this.pendingConfigs.delete(sessionKey)
+    await super.disposeSession(sessionKey)
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {

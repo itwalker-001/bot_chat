@@ -27,9 +27,7 @@ import { memoryWriteScope, type MemoryWriteScope } from './memory-write-scope'
 import { applyBotMemoryProtocolTags } from './memory-protocol'
 import {
   appendAttachmentHint,
-  buildDirectAdapterHandoffPrompt,
   formatGroupHandoffPrompt,
-  selectDirectHandoffWindow,
 } from './prompt-assembly'
 import { resolveTargetHosts } from './host-mention'
 import {
@@ -40,8 +38,18 @@ import {
 import { formatHostHandlesPromptHint, type ProvisionedTurnHandles } from '../runtime/host-handle-manager'
 import { resolveGroupRouteModel } from './group-route-model'
 import { buildGroupToDirectHandoffPrompt } from './group-handoff-prompt'
+import { ContextSnapshotService } from './context-snapshot'
+import { BtwRunner } from './btw'
+import type { SshPool } from '../runtime/ssh-pool'
 
 export { decodeExternalSessionId, encodeExternalSessionId }
+
+interface DirectHandoff {
+  priorMessages: Message[]
+  botName: string
+  directoryChanged: boolean
+  projectId: string
+}
 
 interface ActiveRunTracker {
   host: HostConfig
@@ -88,8 +96,11 @@ export class ChatOrchestrator {
     { sessionKey: string; engineId: string; requestId: string; card: ApprovalCard }
   >()
   private readonly directHandoffInjected = new Map<string, string>()
+  readonly btw: BtwRunner
+  readonly snapshots: ContextSnapshotService
 
   constructor(deps: {
+    sshPool?: SshPool
     hostStore: HostStore
     fileStore: BotFileStore
     registry: AdapterRegistry
@@ -121,6 +132,8 @@ export class ChatOrchestrator {
     this.uploadRemoteAttachments = deps.uploadRemoteAttachments
     this.pullRemoteBotSkills = deps.pullRemoteBotSkills
     this.syncRemoteWiki = deps.syncRemoteWiki
+    this.snapshots = new ContextSnapshotService(deps.fileStore, deps.sshPool, deps.uploadRemoteAttachments)
+    this.btw = new BtwRunner({ ...deps, snapshots: this.snapshots, progress: (key) => this.activeRuns.get(key) })
   }
 
   private async memoryPath(execHost: HostConfig, storageHostId: string, scope: 'bot' | 'project', id: string): Promise<string | undefined> {
@@ -168,10 +181,11 @@ export class ChatOrchestrator {
     const effectiveThinkingLevel = tab?.thinkingLevel !== undefined ? tab.thinkingLevel : bot.thinkingLevel
     const sessionKey = `${execHost.id}:${effectiveProjectId}:${tabId}`
     const routeKey = this.registry.get(engineId)?.getSessionRouteKey(execHost.id, effectiveModel) ?? ''
-    const externalSessionId = decodeExternalSessionId(tab?.externalSessionId, engineId, execHost, routeKey)
-    const engineHostScope = routeKey ? `${engineId}:${routeKey}@${execHost.id}` : `${engineId}@${execHost.id}`
+    const directoryChanged = Boolean(tab?.sessionCwd && tab.sessionCwd !== effectiveCwd)
+    const externalSessionId = directoryChanged ? undefined : decodeExternalSessionId(tab?.externalSessionId, engineId, execHost, routeKey)
+    const engineHostScope = JSON.stringify([engineId, routeKey, execHost.id, effectiveCwd])
 
-    let directHandoff: { priorMessages: Message[]; botName: string } | undefined
+    let directHandoff: DirectHandoff | undefined
     let groupHandoff: { handoff: GroupHandoff; botName: string } | undefined
     let injectedHandoffScope: string | undefined
     if (externalSessionId) {
@@ -189,7 +203,7 @@ export class ChatOrchestrator {
           (m.text.trim().length > 0 || Boolean(m.attachments?.length)),
       )
       if (priorMessages.length > 0) {
-        directHandoff = { priorMessages, botName: bot.name }
+        directHandoff = { priorMessages, botName: bot.name, directoryChanged, projectId: effectiveProjectId }
       }
       this.directHandoffInjected.set(tabId, engineHostScope)
       injectedHandoffScope = engineHostScope
@@ -409,7 +423,7 @@ export class ChatOrchestrator {
     promptText: string
     rawUserText?: string
     targetHostIds?: string[]
-    directHandoff?: { priorMessages: Message[]; botName: string }
+    directHandoff?: DirectHandoff
     groupHandoff?: { handoff: GroupHandoff; botName: string }
     injectedHandoffScope?: string
     attachments?: MessageAttachment[]
@@ -478,7 +492,7 @@ export class ChatOrchestrator {
           const encodedSessionId = encodeExternalSessionId(engineId, execHost.id, event.externalSessionId, routeKey)
           if (tabId && encodedSessionId) {
             tracker.sessionReady = true
-            void this.hostStore.updateTabSessionId(storageHost, tabId, encodedSessionId)
+            void this.hostStore.updateTabSessionId(storageHost, tabId, encodedSessionId, cwd)
           }
           if (encodedSessionId) {
             emittedEvent = { ...event, externalSessionId: encodedSessionId }
@@ -695,28 +709,17 @@ export class ChatOrchestrator {
 
       let basePromptText = promptText
       let mergedAttachments = effectiveAttachments
-      if (directHandoff) {
-        const { selected, omittedCount, recentAttachments } = selectDirectHandoffWindow(
-          directHandoff.priorMessages,
-          directHandoff.botName,
+      let historyPath: string | undefined
+      if (directHandoff && tabId) {
+        const context = await this.snapshots.prepare(
+          { storageHostId: storageHost.id, execHost, botId, tabId, projectId: directHandoff.projectId },
+          directHandoff.priorMessages, directHandoff.botName, promptText,
+          { changedCwd: directHandoff.directoryChanged ? cwd : undefined },
         )
-        let syncedHandoffAttachments = recentAttachments
-        if (execHost.kind === 'remote' && recentAttachments.length && this.uploadRemoteAttachments) {
-          syncedHandoffAttachments = await this.uploadRemoteAttachments(execHost.id, recentAttachments)
-          if (signal.aborted) return
-        }
-        const syncedByKey = new Map<string, MessageAttachment>()
-        for (const att of syncedHandoffAttachments) {
-          const key = att.id || att.path || att.remotePath
-          if (key) syncedByKey.set(key, att)
-        }
-        basePromptText = buildDirectAdapterHandoffPrompt(
-          selected,
-          omittedCount,
-          promptText,
-          syncedByKey,
-          execHost.kind === 'remote',
-        )
+        if (signal.aborted) return
+        basePromptText = context.promptText
+        historyPath = context.historyPath
+        const syncedHandoffAttachments = context.attachments
         if (syncedHandoffAttachments.length > 0) {
           const seen = new Set<string>()
           const combined: MessageAttachment[] = []
@@ -805,6 +808,7 @@ export class ChatOrchestrator {
           systemPrompt,
           wikiIndexPaths,
           promptText: finalPromptText,
+          historyPath,
           attachments: mergedAttachments,
           externalSessionId,
           sessionDir,

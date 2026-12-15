@@ -98,7 +98,10 @@ export function displayModel(engine: EngineId, model?: string, dynamicModels?: M
       new Set((dynamicModels ?? []).map((m) => m.provider).filter(Boolean)).size > 1
     return showBadge ? `${dynamic.label} · ${dynamic.provider}` : dynamic.label
   }
-  const raw = parseRoutedModelId(model).rawModelId
+  // Pi's managed provider UUID is for routing, not display. Keep the full ID for selection.
+  const raw = engine === 'pi'
+    ? (model?.trim() ?? '').replace(/^botchat-[a-f0-9-]{36}:/i, '')
+    : parseRoutedModelId(model).rawModelId
   const list = sampleModels[engine] ?? []
   const exact = list.find((o) => o.id === raw)
   if (exact) return exact.label
@@ -184,6 +187,19 @@ export function EffortBars({ level }: { level: ThinkingLevel }) {
       })}
     </svg>
   )
+}
+
+/** 非默认思考等级的简短标签；默认等级或当前模型不支持时返回空串。 */
+export function customThinkingLabel(
+  engine: EngineId,
+  model: string | undefined,
+  thinkingLevel: ThinkingLevel | undefined,
+  dynamicModels?: ModelOption[],
+): string {
+  if (!thinkingLevel) return ''
+  return getSupportedEfforts(engine, model, dynamicModels).includes(thinkingLevel)
+    ? thinkingLevelLabels[thinkingLevel]
+    : ''
 }
 
 export function ThinkingLevelPicker({
@@ -344,7 +360,9 @@ export function ModelFields({
 
   useEffect(() => {
     setSourceFilter('all')
-    if (onRefreshModels && (!dynamicModels || dynamicModels.length === 0)) {
+    // Also re-detect when nothing is available: an earlier probe may have run before the host connected.
+    const nothingDetected = !availableEngines || availableEngines.length === 0
+    if (onRefreshModels && (nothingDetected || !dynamicModels || dynamicModels.length === 0)) {
       setRefreshing(true)
       void onRefreshModels(engine).catch(() => {}).finally(() => setRefreshing(false))
     }
@@ -452,8 +470,8 @@ export function ModelFields({
         <Tooltip content={engineNames[engine] ?? engine}><span className="model-active-engine-name" >
           {engineAvailable ? (engineNames[engine] ?? engine) : '未检测到可用适配器'}
         </span></Tooltip>
-        {onRefreshModels && engineAvailable && (
-          <Tooltip content="刷新可用模型"><button
+        {onRefreshModels && (
+          <Tooltip content={engineAvailable ? '刷新可用模型' : '重新检测适配器'}><button
             type="button"
             className="runtime-refresh-btn"
             disabled={refreshing}
@@ -469,7 +487,9 @@ export function ModelFields({
 
       {!engineAvailable ? (
         <p className="detail-empty-hint" style={{ padding: '10px 6px', margin: 0 }}>
-          原适配器「{engineNames[engine] ?? engine}」当前不可用，请点击上方图标切换。
+          {detected.length === 0
+            ? '未检测到任何可用适配器（远程主机可能尚未连接），请点击右上角刷新图标重新检测。'
+            : `原适配器「${engineNames[engine] ?? engine}」当前不可用，请点击上方图标切换。`}
         </p>
       ) : (
         <>

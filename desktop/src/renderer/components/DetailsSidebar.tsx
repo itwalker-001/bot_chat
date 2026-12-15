@@ -13,6 +13,7 @@ import {
 import type {
   ArtifactRef,
   Conversation,
+  DirectTab,
   GroupDraft,
   HostConfig,
   Message,
@@ -23,10 +24,14 @@ import { ActivityWave, Avatar, AvatarChoices, GroupAvatar, accessories } from '.
 import { BotProfileTextField } from './BotProfileTextField'
 import type { ConfirmDialogState } from './BotSkillsDialog'
 import { BotWorkingDirField } from './BotWorkingDirField'
+import { BotDirectoryStatus } from './BotDirectoryStatus'
 import { formatToolPolicySummary } from './ToolPolicyDialog'
 import { Tooltip } from './Tooltip'
 
 export interface DetailsSidebarProps {
+  botTabs: DirectTab[]
+  focusedTab?: DirectTab
+  onFollowBot: (tab: DirectTab) => Promise<void>
   conversation: Conversation | undefined
   showMembers: boolean
   onClose: () => void
@@ -60,6 +65,9 @@ export interface DetailsSidebarProps {
 }
 
 export function DetailsSidebar({
+  botTabs,
+  focusedTab,
+  onFollowBot,
   conversation,
   showMembers,
   onClose,
@@ -374,6 +382,14 @@ export function DetailsSidebar({
               host={projectExecHost}
               onPickLocalDir={onPickLocalDir}
               onCommit={(cwd) => onUpdateBot(activeBotId, { cwd })}
+            />
+            <BotDirectoryStatus
+              key={activeBotId}
+              host={projectExecHost}
+              cwd={activeBot.cwd?.trim() || activeProject?.rootPath?.trim() || '~'}
+              tabs={botTabs}
+              focusedTab={focusedTab}
+              onFollowBot={onFollowBot}
             />
             <div className="feature-field-title">
               <span>角色与记忆</span>

@@ -7,7 +7,6 @@ import {
   type BotPaneState,
   type DirectTab,
   type Message,
-  type ThinkingLevel,
 } from '../../../shared/types'
 import type { RestoredSessionResult, SessionHistoryItem } from '../../../shared/ipc'
 import type { BotFileStore } from '../file-store'
@@ -20,7 +19,6 @@ import {
   mapTabRow,
   mergeTopMessageRows,
   pruneUnreferencedAttachments,
-  safeJson,
 } from './mappers'
 
 export function getDirectTab(db: Database.Database, tabId: string): DirectTab | undefined {
@@ -206,20 +204,7 @@ export function restoreSession(
     db.prepare('UPDATE direct_tabs SET archived = 0 WHERE id = ? AND bot_id = ?').run(tabId, botId)
   }
 
-  const tab: DirectTab = {
-    id: String(row.id),
-    botId: String(row.bot_id),
-    projectId: row.project_id ? String(row.project_id) : DEFAULT_PROJECT_ID,
-    title: String(row.title),
-    kind: row.kind as 'chat' | 'terminal',
-    engine: row.engine ? String(row.engine) : undefined,
-    model: typeof row.model === 'string' ? row.model : undefined,
-    thinkingLevel: typeof row.thinking_level === 'string' ? (row.thinking_level as ThinkingLevel) : undefined,
-    cwd: row.cwd ? String(row.cwd) : undefined,
-    branch: row.branch ? String(row.branch) : undefined,
-    externalSessionId: row.external_session_id ? String(row.external_session_id) : undefined,
-    handoff: safeJson(row.handoff_json as string | null),
-  }
+  const tab = mapTabRow(row)
 
   const pageSize = INITIAL_MESSAGE_PAGE_SIZE
   const tabProjectId = tab.projectId ?? DEFAULT_PROJECT_ID
@@ -272,6 +257,6 @@ export function updatePaneState(db: Database.Database, paneKey: string, pane: Bo
   `).run(paneKey, pane.activeTabId, pane.splitTabId ?? null)
 }
 
-export function updateTabSessionId(db: Database.Database, tabId: string, externalSessionId: string): void {
-  db.prepare('UPDATE direct_tabs SET external_session_id = ? WHERE id = ?').run(externalSessionId, tabId)
+export function updateTabSessionId(db: Database.Database, tabId: string, externalSessionId: string, cwd?: string): void {
+  db.prepare('UPDATE direct_tabs SET external_session_id = ?, session_cwd = ? WHERE id = ?').run(externalSessionId, cwd ?? null, tabId)
 }

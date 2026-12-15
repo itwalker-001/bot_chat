@@ -1,5 +1,15 @@
 export type WorkingDirSource = 'tab' | 'bot' | 'project' | 'fallback'
 
+export const workingDirLabels: Record<WorkingDirSource, string> = {
+  tab: '独立目录', bot: 'Bot 目录', project: '项目目录', fallback: '用户主目录',
+}
+
+/** An absent override is a live reference to Bot/project defaults, not a snapshot. */
+export function tabDirectory(cwd?: string, branch?: string) {
+  const path = cwd?.trim() || undefined
+  return { cwd: path, branch: path ? branch?.trim() || undefined : undefined }
+}
+
 export interface ResolvedWorkingDir {
   cwd: string
   hasBoundRoot: boolean

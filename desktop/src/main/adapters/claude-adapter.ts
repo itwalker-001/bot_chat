@@ -572,7 +572,10 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     }
 
     const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
-    if (mode === 'allow-all') {
+    if (input.historyPath) args.push('--add-dir', path.dirname(input.historyPath))
+    if (input.readOnlyQuestion) {
+      args.push('--tools', 'Read,Grep,Glob', '--strict-mcp-config', '--no-session-persistence', '--permission-mode', 'dontAsk')
+    } else if (mode === 'allow-all') {
       args.push('--dangerously-skip-permissions')
     } else {
       // acceptEdits auto-approves writes; both interactive modes must retain approvals.
@@ -628,8 +631,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       args.push('--add-dir', input.skillsDir)
       env.BOT_CHAT_SKILLS_DIR = input.skillsDir
     }
-    const resolvedCwd = expandTilde(input.cwd || '~')
-    const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
+    const cwd = expandTilde(input.cwd || '~')
     return {
       command: bin,
       args,

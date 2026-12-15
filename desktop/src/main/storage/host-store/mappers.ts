@@ -164,6 +164,7 @@ export function mapTabRow(r: Record<string, unknown>): DirectTab {
     cwd: r.cwd ? String(r.cwd) : undefined,
     branch: r.branch ? String(r.branch) : undefined,
     externalSessionId: r.external_session_id ? String(r.external_session_id) : undefined,
+    sessionCwd: r.session_cwd ? String(r.session_cwd) : undefined,
     handoff: safeJson(r.handoff_json as string | null),
   }
 }

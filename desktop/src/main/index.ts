@@ -215,6 +215,7 @@ app.whenReady().then(() => {
   })
   const adapterRegistry = new AdapterRegistry(sshPool, cliRelayStore)
   const orchestrator = new ChatOrchestrator({
+    sshPool,
     hostStore,
     fileStore,
     registry: adapterRegistry,

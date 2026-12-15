@@ -133,7 +133,7 @@ export function SessionHistoryView({
                 isGenericTabTitle(it.title) && it.firstUserPreview ? it.firstUserPreview : it.title
               const preview =
                 it.lastMessagePreview ||
-                (it.kind === 'terminal' ? `CLI 终端 · ${it.cwd || '~'}` : '暂无消息，点击进入聊天')
+                (it.kind === 'terminal' ? `CLI 终端 · ${it.cwd || '跟随 Bot 目录'}` : '暂无消息，点击进入聊天')
               const timeLabel = formatRelativeTime(it.lastActiveAt, it.lastMessageTime)
               return (
                 <div
@@ -157,6 +157,7 @@ export function SessionHistoryView({
                       <div className="session-history-row-badges">
                         {isCurrent && <span className="session-history-badge is-active">当前</span>}
                         {it.archived && <span className="session-history-badge">已归档</span>}
+                        {it.cwd && <span className="session-history-badge" title={it.cwd}>独立目录</span>}
                         {it.branch && (
                           <span className="session-history-badge">
                             <GitBranch size={10} />

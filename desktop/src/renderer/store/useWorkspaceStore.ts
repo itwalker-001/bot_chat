@@ -267,8 +267,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((s) => ({
         gitBranchByKey: { ...s.gitBranchByKey, [key]: info },
       }))
-    } catch {
-      // Ignore transient git lookup failures
+    } catch (err) {
+      const directoryError = `无法检查工作目录：${err instanceof Error ? err.message : String(err)}`
+      set((s) => ({
+        gitBranchByKey: { ...s.gitBranchByKey, [key]: { isGitRepo: false, directoryError } },
+      }))
     }
   },
 

@@ -676,7 +676,10 @@ export class AgyAdapter extends BaseAgentAdapter {
 
     const permissionMode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
     const args: string[] = [...globalArgs, 'acp']
-    if (permissionMode === 'allow-all') {
+    if (input.historyPath) args.push('--add-dir', path.dirname(input.historyPath))
+    if (input.readOnlyQuestion) {
+      args.push('--sandbox')
+    } else if (permissionMode === 'allow-all') {
       args.push('--dangerously-skip-permissions')
     }
 
@@ -707,8 +710,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (!bin) {
       throw new Error('未找到 agy 可执行文件，请先安装 Antigravity CLI')
     }
-    const resolvedCwd = expandTilde(input.cwd || '~')
-    const cwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
+    const cwd = expandTilde(input.cwd || '~')
     return {
       command: bin,
       args,
@@ -922,7 +924,10 @@ export class AgyAdapter extends BaseAgentAdapter {
 
     // Configure permission mode on ACP session.
     // Note: `accept-edits` auto-approves file edits, so both interactive modes must use `default`.
-    if (config?.permissionMode === 'allow-read-ask-write' || config?.permissionMode === 'ask') {
+    if (input.readOnlyQuestion) {
+      // Never silently fall back to the project's default permissions.
+      await this.sendAcpRequest(session, 'session/set_mode', { sessionId: acpSessionId, modeId: 'plan' }, 10_000)
+    } else if (config?.permissionMode === 'allow-read-ask-write' || config?.permissionMode === 'ask') {
       await this.sendAcpRequest(
         session,
         'session/set_mode',
@@ -948,6 +953,11 @@ export class AgyAdapter extends BaseAgentAdapter {
         10_000,
       ).catch(() => {})
     }
+  }
+
+  override async disposeSession(sessionKey: string): Promise<void> {
+    this.pendingSessionConfigs.delete(sessionKey)
+    await super.disposeSession(sessionKey)
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {

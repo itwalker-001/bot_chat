@@ -35,6 +35,7 @@ export function BotWorkingDirField({
 }: Props) {
   const isControlled = Boolean(onChange && !onCommit)
   const [draft, setDraft] = useState(value)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [remoteOpen, setRemoteOpen] = useState(false)
   const dirty = useRef(false)
@@ -48,6 +49,7 @@ export function BotWorkingDirField({
   }, [value, isControlled])
 
   const currentValue = isControlled ? value : draft
+  const pendingEdit = !isControlled && currentValue.trim() !== value.trim()
   const trimmedProjectRoot = projectRootPath?.trim() || ''
   const isRemote = host?.kind === 'remote'
   const placeholder = trimmedProjectRoot
@@ -62,10 +64,12 @@ export function BotWorkingDirField({
     dirty.current = false
     setDraft(normalized)
     if (normalized === value.trim()) return
+    setSaving(true)
+    setError('')
     void onCommit(normalized).catch(() => {
       setError('保存失败，请重试')
       dirty.current = true
-    })
+    }).finally(() => setSaving(false))
   }
 
   function handleBlurCommit() {
@@ -167,11 +171,11 @@ export function BotWorkingDirField({
         </small>
       ) : (
         <small className="bot-cwd-hint">
-          {currentValue.trim()
-            ? '已配置独立工作目录；清空后自动回退到项目目录。'
-            : trimmedProjectRoot
-              ? `当前默认使用项目目录：${trimmedProjectRoot}`
-              : '未填写时默认跟随所属项目目录。'}
+          {saving ? '正在保存…'
+            : pendingEdit ? '按 Enter 或移开焦点保存'
+            : currentValue.trim() ? (isControlled ? '使用独立工作目录' : '已保存 · 清空后跟随项目目录')
+            : trimmedProjectRoot ? `当前默认使用项目目录：${trimmedProjectRoot}`
+            : '未填写时默认跟随所属项目目录。'}
         </small>
       )}
       {isRemote && (

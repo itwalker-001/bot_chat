@@ -46,7 +46,9 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
     async (_ev, botId: string, patch: Partial<Person>) => {
       const host = getStorageHost()
       const updated = await hostStore.updateBot(host, botId, patch)
-      if (patch.toolPolicy !== undefined || patch.cwd !== undefined) {
+      // A directory change is picked up by ensureSession on the next turn. Do not
+      // abort running tasks or dispose independent Worktree sessions on this Bot.
+      if (patch.toolPolicy !== undefined) {
         const hostIds = new Set<string>([host.id])
         if (updated.ownerProjectId) {
           const ownerProject = await hostStore.getProject(host, updated.ownerProjectId)
@@ -87,6 +89,7 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CLOSE_TAB, async (_ev, botId: string, tabId: string) => {
     ptyManager.detach(tabId)
+    orchestrator.btw.stopTab(tabId)
     return hostStore.closeTab(getStorageHost(), botId, tabId)
   })
 
@@ -102,8 +105,17 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_DELETE_SESSION, async (_ev, botId: string, tabId: string) => {
+    const host = getStorageHost()
+    const tab = await hostStore.getDirectTab(host, tabId)
+    if (!tab || tab.botId !== botId) return
     ptyManager.detach(tabId)
-    return hostStore.deleteSession(getStorageHost(), botId, tabId)
+    orchestrator.btw.stopTab(tabId)
+    await hostStore.deleteSession(host, botId, tabId)
+    if (tab.projectId) {
+      const execHost = await ctx.resolveProjectExecHost(tab.projectId)
+      await orchestrator.snapshots.remove({ storageHostId: host.id, execHost, botId, projectId: tab.projectId, tabId })
+        .catch(() => console.warn('无法清理会话历史快照'))
+    }
   })
 
   ipcMain.handle(

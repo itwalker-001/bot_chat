@@ -546,4 +546,21 @@ export function initializeHostDatabase(
     }
     db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (14, ?)').run(now)
   }
+
+  // Bind native session handles to the directory in which they started, independently
+  // of tab.cwd (which must remain NULL for tabs following their Bot).
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 15').get()) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE direct_tabs ADD COLUMN session_cwd TEXT;
+        UPDATE direct_tabs SET session_cwd = COALESCE(
+          NULLIF(TRIM(cwd), ''),
+          (SELECT NULLIF(TRIM(b.cwd), '') FROM bots b WHERE b.id = direct_tabs.bot_id),
+          (SELECT NULLIF(TRIM(p.root_path), '') FROM projects p WHERE p.id = direct_tabs.project_id),
+          '~'
+        ) WHERE external_session_id IS NOT NULL;
+      `)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (15, ?)').run(new Date().toISOString())
+    })()
+  }
 }

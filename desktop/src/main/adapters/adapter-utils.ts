@@ -1,5 +1,3 @@
-import fs from 'fs'
-import os from 'os'
 import path from 'path'
 import pkg from '../../../package.json'
 import type { HostConfig } from '../../shared/types'
@@ -23,14 +21,13 @@ export function needsRemoteHomeExpansion(host: HostConfig, rawCwd: string | unde
 }
 
 export function resolveLocalSessionCwd(rawCwd: string | undefined): string {
-  const expanded = expandTilde(rawCwd || '~')
-  return fs.existsSync(expanded) ? expanded : os.homedir()
+  return expandTilde(rawCwd || '~')
 }
 
 /**
  * Resolves a session working directory for either local or remote SSH execution:
  * - Remote host: expands empty / `~` / `~/...` against the remote home directory
- * - Local host: expands `~` and falls back to `os.homedir()` if the directory does not exist
+ * - Local host: expands `~`; the transport validates the directory before spawning.
  */
 export async function resolveSessionCwd(
   host: HostConfig,

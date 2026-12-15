@@ -25,6 +25,7 @@ import {
   unstageGitFiles,
 } from './git-changes'
 import { expandTilde, resolveLoginShellPath } from './path-resolver'
+import { remoteCd, requireLocalDirectory } from './working-directory'
 import type { SshPool } from './ssh-pool'
 
 export interface GitWorktreeEntry {
@@ -109,19 +110,14 @@ export class GitWorktreeService {
       if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
         return { code: 1, stdout: '', stderr: '远程主机未连接' }
       }
-      const remoteDir = cwd === '~'
-        ? '"$HOME"'
-        : cwd.startsWith('~/')
-          ? `"$HOME"/${shellQuote(cwd.slice(2))}`
-          : shellQuote(cwd)
-      const cmd = `cd ${remoteDir} && git ${args.map(shellQuote).join(' ')}`
+      const cmd = `${remoteCd(cwd)}; git ${args.map(shellQuote).join(' ')}`
       return this.sshPool.execCommand(host.id, cmd, 15_000)
     }
-    const resolved = expandTilde(cwd)
-    if (!fs.existsSync(resolved)) {
-      return { code: 1, stdout: '', stderr: `目录不存在：${resolved}` }
+    try {
+      return execLocalGit(args, requireLocalDirectory(cwd))
+    } catch (err) {
+      return { code: 72, stdout: '', stderr: String(err) }
     }
-    return execLocalGit(args, resolved)
   }
 
   async getCurrentBranch(host: HostConfig, cwd: string): Promise<GitBranchInfo> {
@@ -129,6 +125,9 @@ export class GitWorktreeService {
       return { isGitRepo: false }
     }
     const res = await this.runGit(host, cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    if (res.code === 72) {
+      return { isGitRepo: false, directoryError: `工作目录不可用，请检查路径和访问权限：${cwd}` }
+    }
     if (res.code !== 0) {
       return { isGitRepo: false }
     }

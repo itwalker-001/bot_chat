@@ -19,11 +19,23 @@ import {
   type StatuslineSegment,
 } from '@shared/composer-status'
 import type { GitRepoInfo } from '@shared/ipc'
+import { workingDirLabels, type WorkingDirSource } from '@shared/bot-cwd'
 import type { EngineId } from '@shared/types'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import { Tooltip } from './Tooltip'
 
+interface DirectoryActions {
+  source: WorkingDirSource
+  defaultCwd: string
+  projectCwd?: string
+  onFollow: () => Promise<void>
+  onPick: () => Promise<void>
+  onOpenCli: () => Promise<string>
+}
+
 interface ComposerStatusBarProps {
+  directory?: DirectoryActions
+  groupDirectoryLabel?: string
   execHostId: string
   hostReady: boolean
   cwd: string
@@ -353,12 +365,16 @@ function directoryName(directory: string): string {
 }
 
 function GitWorkspacePopover({
+  directory,
+  directoryError,
   cwd,
   execHostId,
   hostReady,
   onSelectWorktree,
   onOpenWorktreeInNewTab,
 }: {
+  directory: DirectoryActions
+  directoryError?: string
   cwd: string
   execHostId: string
   hostReady: boolean
@@ -386,9 +402,7 @@ function GitWorkspacePopover({
     try {
       const info = await window.desktopApi.git.inspect(targetCwd, execHostId)
       setRepoInfo(info)
-      if (!info.isGitRepo) {
-        setError(info.error ?? '当前目录不是有效的 Git 仓库')
-      }
+      if (info.error) setError(info.error)
     } catch (err) {
       setRepoInfo(null)
       setError(err instanceof Error ? err.message : '读取 Worktree 信息失败')
@@ -398,14 +412,27 @@ function GitWorkspacePopover({
   }, [execHostId, hostReady])
 
   useEffect(() => {
-    void loadRepo(cwd)
-  }, [open, cwd, loadRepo])
+    if (open && hostReady) void loadRepo(cwd)
+  }, [open, cwd, hostReady, loadRepo])
+
+  async function runDirectoryAction(action: () => unknown) {
+    setSelecting(true)
+    setError('')
+    try {
+      await action()
+      setOpen(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSelecting(false)
+    }
+  }
 
   const isEntryActive = (entryPath: string): boolean => entryPath === repoInfo?.repoRoot
 
   async function handleSelectEntry(worktreePath: string, branch: string) {
     if (busy) return
-    if (isEntryActive(worktreePath)) {
+    if (worktreePath === cwd) {
       setOpen(false)
       return
     }
@@ -475,7 +502,8 @@ function GitWorkspacePopover({
       if (removingCurrent) {
         const fallbackCwd = mainEntry?.path || repoRoot
         const fallbackBranch = mainEntry?.branch || repoInfo.currentBranch || ''
-        await onSelectWorktree(fallbackCwd, fallbackBranch)
+        if (fallbackCwd === directory.defaultCwd) await directory.onFollow()
+        else await onSelectWorktree(fallbackCwd, fallbackBranch)
         await refreshGitBranch(fallbackCwd, execHostId)
       }
       bumpStatusRefresh()
@@ -488,8 +516,8 @@ function GitWorkspacePopover({
   }
 
   const worktrees = repoInfo?.worktrees ?? []
-  const activeDirectory = worktrees.find((wt) => isEntryActive(wt.path))
-  const currentDirectoryName = activeDirectory?.isMain ? '主目录' : directoryName(repoInfo?.repoRoot || cwd)
+  const sourceLabel = workingDirLabels[directory.source]
+  const projectCwd = directory.projectCwd
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => {
@@ -497,17 +525,18 @@ function GitWorkspacePopover({
       setOpen(next)
     }}>
       <Tooltip
-        content={`工作目录：${currentDirectoryName}`}
-        description={cwd}
+        content={directoryError || `${sourceLabel}：${cwd}`}
+        description={directory.source === 'tab' ? `Bot 默认目录：${directory.defaultCwd}` : '随 Bot 配置更新'}
       >
         <Popover.Trigger asChild>
           <button
             type="button"
             className={`composer-status-branch composer-status-workspace is-clickable ${open ? 'is-open' : ''}`}
-            disabled={!hostReady}
+            aria-label={`工作目录：${cwd}（${sourceLabel}）`}
           >
             <Folder size={11} aria-hidden="true" />
-            <span>Worktree：{currentDirectoryName}</span>
+            <span className={directoryError ? 'field-error' : ''}>{directoryError ? '⚠ 目录不可用' : directoryName(cwd)}</span>
+            <small className="cwd-source">{sourceLabel}</small>
             <ChevronDown size={10} className="branch-chevron" aria-hidden="true" />
           </button>
         </Popover.Trigger>
@@ -515,7 +544,7 @@ function GitWorkspacePopover({
       <Popover.Portal>
         <Popover.Content
           className="git-branch-popover git-wt-popover git-workspace-popover"
-          aria-label="Git 工作目录"
+          aria-label="工作目录"
           side="top"
           align="start"
           sideOffset={6}
@@ -524,21 +553,39 @@ function GitWorkspacePopover({
           <div className="git-wt-head">
             <div className="git-wt-head-title">
               <strong>切换工作目录</strong>
-              <span className="git-workspace-explanation">不切分支</span>
+              <span className="git-workspace-explanation">{sourceLabel}</span>
             </div>
             <Tooltip content="刷新工作目录列表"><button
               type="button"
               className="git-branch-refresh-btn"
-              disabled={loading || busy}
-              onClick={() => void loadRepo(cwd)}
+              disabled={loading || busy || !hostReady}
+              onClick={() => { void loadRepo(cwd); void refreshGitBranch(cwd, execHostId) }}
             >
               <RefreshCw size={12} className={loading ? 'spin' : ''} />
             </button></Tooltip>
           </div>
 
+          <code className="cwd-full-path">{cwd}</code>
+          {directory.source === 'tab' && <div className="cwd-full-path">Bot 默认目录：{directory.defaultCwd}</div>}
+          {directoryError && <div className="git-branch-error">{directoryError}</div>}
+          <div className="cwd-actions">
+            <button type="button" disabled={busy || directory.source !== 'tab'} title={directory.defaultCwd}
+              onClick={() => void runDirectoryAction(directory.onFollow)}>
+              {directory.source === 'tab' ? '恢复跟随 Bot' : '✓ 跟随 Bot'}
+            </button>
+            {projectCwd && projectCwd !== cwd && (
+              <button type="button" disabled={busy} title={projectCwd}
+                onClick={() => void runDirectoryAction(() => onSelectWorktree(projectCwd, ''))}>固定到项目目录</button>
+            )}
+            <button type="button" disabled={busy || !hostReady} onClick={() => void runDirectoryAction(directory.onPick)}>选择独立目录…</button>
+            <button type="button" disabled={busy || !hostReady || Boolean(directoryError)} onClick={() => void runDirectoryAction(directory.onOpenCli)}>在此打开 CLI</button>
+            <button type="button" disabled={busy} onClick={() => void runDirectoryAction(() => navigator.clipboard.writeText(cwd))}>复制路径</button>
+          </div>
           {error && <div className="git-branch-error">{error}</div>}
-
-          <div className="git-branch-list">
+          {!hostReady ? <div className="git-branch-empty">执行主机未连接</div> :
+            !loading && !repoInfo?.isGitRepo && !error && !directoryError && <div className="git-branch-empty">当前目录不是 Git 仓库</div>}
+          {hostReady && repoInfo?.isGitRepo && <strong className="git-workspace-explanation">Git Worktree · 选择后固定到此标签页</strong>}
+          {hostReady && (loading || repoInfo?.isGitRepo) && <div className="git-branch-list">
             {loading ? (
               <div className="git-branch-empty">
                 <Loader2 size={12} className="spin" /> 读取工作树中…
@@ -579,9 +626,9 @@ function GitWorkspacePopover({
                 )
               })
             )}
-          </div>
+          </div>}
 
-          <div className="git-wt-create-box">
+          {hostReady && repoInfo?.isGitRepo && <div className="git-wt-create-box">
             <input
               type="text"
               className="git-wt-create-input"
@@ -622,7 +669,7 @@ function GitWorkspacePopover({
                 </button>
               )}
             </div>
-          </div>
+          </div>}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -630,6 +677,8 @@ function GitWorkspacePopover({
 }
 
 export function ComposerStatusBar({
+  directory,
+  groupDirectoryLabel,
   execHostId,
   hostReady,
   cwd,
@@ -655,16 +704,14 @@ export function ComposerStatusBar({
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
+    if (hostReady && trimmedCwd) void refreshGitBranch(trimmedCwd, execHostId)
+  }, [execHostId, hostReady, trimmedCwd, statusRefreshTick, refreshGitBranch])
+
+  useEffect(() => {
     const tickChanged = prevTickRef.current !== statusRefreshTick
     prevTickRef.current = statusRefreshTick
-    if (!hostReady) return
-    if (trimmedCwd) {
-      void refreshGitBranch(trimmedCwd, execHostId)
-    }
-    if (engine) {
-      void refreshQuota(engine, modelKey || undefined, tickChanged, execHostId)
-    }
-  }, [execHostId, hostReady, trimmedCwd, engine, modelKey, statusRefreshTick, refreshGitBranch, refreshQuota])
+    if (hostReady && engine) void refreshQuota(engine, modelKey || undefined, tickChanged, execHostId)
+  }, [execHostId, hostReady, engine, modelKey, statusRefreshTick, refreshQuota])
 
   const segments = resolveStatuslineSegments(quotaSnapshot, modelKey)
   const hasResetTimer = segments.some((seg) => seg.kind === 'quota' && Boolean(seg.resetTime))
@@ -676,21 +723,31 @@ export function ComposerStatusBar({
     return () => window.clearInterval(timer)
   }, [hasResetTimer])
 
-  const branchName = branchInfo?.isGitRepo ? branchInfo.branch : undefined
+  const branchName = hostReady && branchInfo?.isGitRepo ? branchInfo.branch : undefined
   const hasSegments = segments.length > 0
 
-  if (!branchName && !hasSegments) {
+  const showGroupDirectory = Boolean(groupDirectoryLabel && trimmedCwd)
+  if (!directory && !showGroupDirectory && !branchName && !hasSegments) {
     return null
   }
 
   return (
     <div className={`composer-status-bar ${compact ? 'is-compact' : ''}`} aria-label="会话状态信息">
-      {branchName && (
+      {(directory || showGroupDirectory || branchName) && (
         <div className="composer-status-left">
+          {showGroupDirectory && (
+            <Tooltip content={`${groupDirectoryLabel}：${trimmedCwd}`}>
+              <span className="composer-status-branch composer-status-workspace">
+                <Folder size={11} /> <span>{branchInfo?.directoryError ? '⚠ 目录不可用' : directoryName(trimmedCwd)}</span>
+              </span>
+            </Tooltip>
+          )}
           {/* Both menus reset on directory changes, but their sibling keys must stay distinct. */}
-          {onSelectWorktree && (
+          {directory && onSelectWorktree && (
             <GitWorkspacePopover
               key={`worktree:${branchKey}`}
+              directory={directory}
+              directoryError={branchInfo?.directoryError}
               cwd={trimmedCwd}
               execHostId={execHostId}
               hostReady={hostReady}
@@ -698,14 +755,14 @@ export function ComposerStatusBar({
               onOpenWorktreeInNewTab={onOpenWorktreeInNewTab}
             />
           )}
-          <GitBranchSwitcher
+          {branchName && <GitBranchSwitcher
             key={`branch:${branchKey}`}
             branchName={branchName}
             cwd={trimmedCwd}
             execHostId={execHostId}
             hostReady={hostReady}
             onBranchChanged={onBranchChanged}
-          />
+          />}
         </div>
       )}
       {hasSegments && (

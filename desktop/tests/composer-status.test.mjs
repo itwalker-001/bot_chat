@@ -249,7 +249,7 @@ test('GitWorktreeService.getCurrentBranch expands remote tilde paths', async () 
   const remoteHost = { id: 'ssh-1', name: 'Remote', kind: 'remote', status: 'connected' }
   const res = await svc.getCurrentBranch(remoteHost, '~/bot-chat')
   assert.deepEqual(res, { isGitRepo: true, branch: 'main' })
-  assert.match(cmds[0], /^cd "\$HOME"\/'bot-chat' && git /)
+  assert.match(cmds[0], /cd -- "\$HOME"\/'bot-chat' \|\| exit 72; git /)
 })
 
 test('RelayBalanceClient normalizes URLs, supports /api/user/self and Micu billing fallback', async () => {

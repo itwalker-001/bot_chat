@@ -17,6 +17,7 @@ import {
   type RelayFetchLike,
 } from '../runtime/relay-balance'
 import { buildRemoteProxyEnvPrefix } from '../runtime/remote-env'
+import { remoteCd, requireLocalDirectory, requireRemoteDirectory } from '../runtime/working-directory'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import { SshProcessTransport } from './ssh-transport'
@@ -36,6 +37,9 @@ export interface AdapterSendInput {
   thinkingLevel?: ThinkingLevel
   systemPrompt?: string
   promptText: string
+  /** Isolated one-shot question; adapters must enforce read-only execution. */
+  readOnlyQuestion?: boolean
+  historyPath?: string
   attachments?: MessageAttachment[]
   externalSessionId?: string
   sessionDir?: string
@@ -191,15 +195,17 @@ export abstract class BaseAgentAdapter {
       if (!this.sshPool) {
         throw new Error('SSH 连接池未初始化')
       }
-      const pathPrefix = await this.buildRemotePathPrefix(host.id)
+      const [pathPrefix] = await Promise.all([
+        this.buildRemotePathPrefix(host.id),
+        requireRemoteDirectory(this.sshPool, host.id, spec.cwd),
+      ])
       const envPrefix = buildRemoteProxyEnvPrefix(host, spec.env)
-      const cwdExpr = spec.cwd && spec.cwd !== '~' ? `cd ${shellQuote(spec.cwd)} 2>/dev/null || cd ~` : 'cd ~'
       const cmdLine = [spec.command, ...spec.args].map(shellQuote).join(' ')
-      const remoteCmd = `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cwdExpr} && exec ${cmdLine}`)}`
+      const remoteCmd = `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${remoteCd(spec.cwd)}; exec ${cmdLine}`)}`
       const stream = await this.sshPool.execStream(host.id, remoteCmd)
       return new SshProcessTransport(stream)
     }
-    return new LocalProcessTransport(spec)
+    return new LocalProcessTransport({ ...spec, cwd: requireLocalDirectory(spec.cwd) })
   }
 
   protected sendRpcRequest(session: ManagedSession, payload: Record<string, unknown>, timeoutMs = RPC_TIMEOUT_MS): Promise<unknown> {

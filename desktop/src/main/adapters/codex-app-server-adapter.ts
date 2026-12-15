@@ -1,5 +1,4 @@
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
 import { encodeOfficialModelId, encodeRelayModelId, OFFICIAL_PROFILE_ID, resolveEffectiveModelRoute } from '../../shared/cli-relay'
 import type { EngineQuotaSnapshot } from '../../shared/composer-status'
@@ -98,6 +97,7 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       textItems: new Set(), systemInjected: false, policy: input.toolPolicy,
     })
     const args = ['app-server']
+    if (input.readOnlyQuestion) args.push('-c', 'mcp_servers={}')
     const env: Record<string, string> = {}
     if (this.cliRelayStore) {
       const cfg = this.cliRelayStore.getResolvedConfig(input.host.id, 'codex')
@@ -122,7 +122,7 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     const bin = resolveExecutable('codex')
     if (!bin) throw new Error('未找到 codex 可执行文件，请先安装 OpenAI Codex CLI')
     const cwd = expandTilde(input.cwd || '~')
-    return { command: bin, args, cwd: fs.existsSync(cwd) ? cwd : os.homedir(), env }
+    return { command: bin, args, cwd, env }
   }
 
   private state(session: ManagedSession): State {
@@ -210,12 +210,13 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
         : input.host.kind === 'local'
           ? resolveLocalSessionCwd(input.cwd)
           : input.cwd || '~'
-      const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
+      const unrestricted = !input.readOnlyQuestion && input.toolPolicy?.mode === 'allow-all'
       const settings = {
         cwd,
-        approvalPolicy: mode === 'allow-all' ? 'never' : 'on-request',
-        approvalsReviewer: mode === 'allow-all' ? undefined : 'user',
-        sandbox: mode === 'allow-all' ? 'danger-full-access' : 'read-only',
+        approvalPolicy: unrestricted || input.readOnlyQuestion ? 'never' : 'on-request',
+        approvalsReviewer: unrestricted || input.readOnlyQuestion ? undefined : 'user',
+        sandbox: unrestricted ? 'danger-full-access' : 'read-only',
+        ...(input.readOnlyQuestion ? { ephemeral: true } : {}),
       }
       const rawExternalId = input.externalSessionId?.trim()
       const resumeThreadId =
@@ -282,15 +283,15 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       }
     }
     session.emit({ type: 'turn_start', runId })
-    const mode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
+    const unrestricted = !input.readOnlyQuestion && input.toolPolicy?.mode === 'allow-all'
     try {
       const response = record(await this.request(session, 'turn/start', {
         threadId: state.threadId, input: blocks,
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(input.thinkingLevel ? { effort: input.thinkingLevel } : {}),
-        approvalPolicy: mode === 'allow-all' ? 'never' : 'on-request',
-        ...(mode !== 'allow-all' ? { approvalsReviewer: 'user' } : {}),
-        sandboxPolicy: { type: mode === 'allow-all' ? 'dangerFullAccess' : 'readOnly' },
+        approvalPolicy: unrestricted || input.readOnlyQuestion ? 'never' : 'on-request',
+        ...(!unrestricted && !input.readOnlyQuestion ? { approvalsReviewer: 'user' } : {}),
+        sandboxPolicy: unrestricted ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
       }, 30_000))
       if (session.activeRunId === runId) state.turnId = str(record(response.turn).id) || str(response.turnId)
     } catch (err) {

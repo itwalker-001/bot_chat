@@ -1,13 +1,13 @@
-import fs from 'fs'
-import os from 'os'
 import * as pty from 'node-pty'
 import type { ClientChannel } from 'ssh2'
 import type { HostConfig } from '../../shared/types'
-import { expandTilde, resolveLoginShellPath } from './path-resolver'
+import { resolveLoginShellPath } from './path-resolver'
+import { remoteCd, requireLocalDirectory, requireRemoteDirectory } from './working-directory'
 import { buildRemoteProxyEnvPrefix, quoteRemoteShell } from './remote-env'
 import type { SshPool } from './ssh-pool'
 
 interface ManagedPty {
+  cwd: string
   tabId: string
   hostId: string
   kind: 'local' | 'remote'
@@ -63,23 +63,21 @@ export class PtyManager {
     const existing = this.ptys.get(tabId)
     if (existing) {
       this.resize(tabId, cols, rows)
-      return { connected: true, cwd }
+      return { connected: true, cwd: existing.cwd }
     }
 
     if (host.kind === 'remote') {
       try {
         const envPrefix = buildRemoteProxyEnvPrefix(host)
-        const remoteDir = cwd.startsWith('~/') ? `"$HOME"/${quoteRemoteShell(cwd.slice(2))}` : quoteRemoteShell(cwd)
-        const init = cwd && cwd !== '~' ? `cd -- ${remoteDir} 2>/dev/null; ` : ''
-        // Use a PTY exec when configured rather than SSH env requests (which require AcceptEnv).
-        const command = envPrefix
-          ? `sh -c ${quoteRemoteShell(`${envPrefix}${init}exec "\${SHELL:-/bin/sh}" -il`)}`
-          : undefined
+        await requireRemoteDirectory(this.sshPool, host.id, cwd)
+        // Change directories before launching the shell, never by typing into a live PTY.
+        const command = `sh -c ${quoteRemoteShell(`${envPrefix}${remoteCd(cwd)}; exec "\${SHELL:-/bin/sh}" -il`)}`
         const stream = await this.sshPool.openShell(host.id, { cols, rows, command })
         const entry: ManagedPty = {
           tabId,
           hostId: host.id,
           kind: 'remote',
+          cwd,
           remoteStream: stream,
           buffer: '',
           flushTimer: null,
@@ -90,12 +88,10 @@ export class PtyManager {
         stream.stderr?.setEncoding('utf-8')
         stream.stderr?.on('data', (chunk: string) => this.enqueueOutput(entry, chunk))
         stream.on('close', (code: number | null) => {
+          if (this.ptys.get(tabId) !== entry) return
           this.cleanupEntry(tabId)
           this.onExit({ tabId, code: code ?? 0 })
         })
-        if (!command && cwd && cwd !== '~') {
-          stream.write(`cd '${cwd.replace(/'/g, `'\\''`)}' 2>/dev/null; clear\n`)
-        }
         return { connected: true, cwd }
       } catch (err) {
         return {
@@ -106,8 +102,6 @@ export class PtyManager {
       }
     }
 
-    const resolvedCwd = expandTilde(cwd || '~')
-    const safeCwd = fs.existsSync(resolvedCwd) ? resolvedCwd : os.homedir()
     const shell =
       process.platform === 'win32'
         ? process.env.COMSPEC || 'powershell.exe'
@@ -118,7 +112,7 @@ export class PtyManager {
         name: 'xterm-256color',
         cols: Math.max(20, cols),
         rows: Math.max(5, rows),
-        cwd: safeCwd,
+        cwd: requireLocalDirectory(cwd),
         env: {
           ...process.env,
           PATH: resolveLoginShellPath(),
@@ -129,6 +123,7 @@ export class PtyManager {
         tabId,
         hostId: host.id,
         kind: 'local',
+        cwd,
         localPty,
         buffer: '',
         flushTimer: null,
@@ -136,14 +131,15 @@ export class PtyManager {
       this.ptys.set(tabId, entry)
       localPty.onData((chunk) => this.enqueueOutput(entry, chunk))
       localPty.onExit(({ exitCode }) => {
+        if (this.ptys.get(tabId) !== entry) return
         this.cleanupEntry(tabId)
         this.onExit({ tabId, code: exitCode })
       })
-      return { connected: true, cwd: safeCwd }
+      return { connected: true, cwd }
     } catch (err) {
       return {
         connected: false,
-        cwd: safeCwd,
+        cwd,
         error: err instanceof Error ? err.message : String(err),
       }
     }

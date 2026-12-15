@@ -12,6 +12,27 @@ const adapterModule = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(adapterModule, adapterModule.exports, require)
 const { PiAdapter } = adapterModule.exports
 
+test('Pi model labels hide managed provider UUIDs while discovery is pending or stale', () => {
+  const { outputFiles } = buildSync({
+    entryPoints: [fileURLToPath(new URL('../src/renderer/components/ModelFields.tsx', import.meta.url))],
+    tsconfig: fileURLToPath(new URL('../tsconfig.web.json', import.meta.url)),
+    bundle: true, platform: 'node', format: 'cjs', write: false,
+  })
+  const fields = { exports: {} }
+  new Function('module', 'exports', 'require', outputFiles[0].text)(fields, fields.exports, require)
+  const { displayModel, resolveModelOption } = fields.exports
+  const provider = 'botchat-d2583afb-be2c-42ba-9d01-123456789abc'
+  const id = `${provider}:vendor/model:latest`
+  const option = { id, provider: '中转', modelId: 'vendor/model:latest', label: '模型别名' }
+  assert.equal(displayModel('pi', id), 'vendor/model:latest')
+  assert.equal(displayModel('pi', id, [{ ...option, id: 'other:vendor/model:latest' }]), 'vendor/model:latest')
+  assert.equal(displayModel('pi', id, [option]), '模型别名')
+  assert.equal(resolveModelOption('pi', id, [option]).id, id)
+  assert.equal(displayModel('pi', 'botchat-custom:my-model'), 'botchat-custom:my-model')
+  assert.equal(displayModel('pi', ''), '未选模型')
+  assert.equal(displayModel('codex', 'relay:demo:gpt-5'), 'gpt-5')
+})
+
 class TestAdapter extends PiAdapter {
   requests = []
   async sendRpcRequest(_session, payload) {

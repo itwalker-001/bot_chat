@@ -113,6 +113,7 @@ test('SSH Agent launch passes proxy exports, reuses unchanged sessions, and rela
   const inherited = { ...Object.fromEntries(keys.map((k) => [k, `inherited:${k}`])), NO_PROXY: 'localhost', no_proxy: 'localhost' }
   const fakeSsh = {
     async resolveRemotePath() { return '' },
+    async execCommand() { return { code: 0 } },
     async execStream(hostId, command) {
       // Execute only the mock shell command locally; no SSH/network dependency.
       const values = execSync(command, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', ...inherited } }).trimEnd().split('\n')
@@ -149,6 +150,28 @@ test('SSH Agent launch passes proxy exports, reuses unchanged sessions, and rela
   assert.deepEqual(events.filter((e) => e.type === 'remote_agent_proxy_applied').map((e) => e.url), [proxyA, proxyA, proxyA, proxyB])
 })
 
+test('an invalid configured directory prevents launching an Agent or terminal, not a home fallback', async (t) => {
+  const cwd = path.join(os.tmpdir(), 'missing-' + Date.now(), 'no-such-directory')
+  const pool = {
+    async resolveRemotePath() { return '' },
+    async execCommand(_, command) {
+      assert.match(command, /cd --/)
+      assert.match(command, /exit 72/)
+      return { code: 72 }
+    },
+  }
+  const adapter = new TestAdapter(pool)
+  const terminal = new PtyManager({ sshPool: pool, onData() {}, onExit() {} })
+  t.after(() => { terminal.disposeAll(); adapter.disposeAll() })
+  for (const kind of ['local', 'remote']) {
+    const host = { id: kind, kind }
+    await assert.rejects(adapter.sendMessage({ sessionKey: kind, host, botId: 'bot', cwd, promptText: 'hello' }, () => {}), /工作目录不可用/)
+    const result = await terminal.attach({ tabId: kind, host, cwd, cols: 80, rows: 24 })
+    assert.equal(result.connected, false)
+    assert.match(result.error, /工作目录不可用/)
+  }
+})
+
 test('remote terminal starts the interactive login shell with scoped proxy exports and cwd', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-terminal-proxy-'))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
@@ -159,7 +182,7 @@ test('remote terminal starts the interactive login shell with scoped proxy expor
   const opened = []
   const writes = []
   const manager = new PtyManager({
-    sshPool: { async openShell(id, options) {
+    sshPool: { async execCommand() { return { code: 0 } }, async openShell(id, options) {
       opened.push({ id, ...options })
       const stream = new EventEmitter()
       stream.setEncoding = stream.close = stream.end = () => {}
@@ -179,5 +202,10 @@ test('remote terminal starts the interactive login shell with scoped proxy expor
   assert.deepEqual(values.slice(0, 10), ['-il', fs.realpathSync(path.join(home, cwd)), ...keys.map(() => proxyA), '.internal,::1', '.internal,::1'])
   assert.equal(writes.length, 0)
   assert.equal((await attach('unconfigured')).connected, true)
-  assert.equal(opened[1].command, undefined)
+  const plain = execSync(opened[1].command, { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home, SHELL: shell } })
+  assert.deepEqual(plain.split('\n').slice(0, 2), ['-il', fs.realpathSync(path.join(home, cwd))])
+  assert.equal(writes.length, 0)
+  const reattached = await manager.attach({ tabId: 'unconfigured', host: { id: 'remote', kind: 'remote' }, cwd: '/other', cols: 80, rows: 24 })
+  assert.equal(reattached.cwd, `~/${cwd}`)
+  assert.equal(opened.length, 2)
 })

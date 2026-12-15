@@ -97,7 +97,7 @@ export interface HostStore {
   sendMessage(host: HostConfig, input: SendMessageInput): Promise<Message>
   insertAssistantMessage(host: HostConfig, input: { conversationId: string; tabId?: string; sender: string; text?: string; sourceMessageId?: string }): Promise<Message>
   updateAssistantMessage(host: HostConfig, messageId: string, patch: { text?: string; tools?: Message['tools']; approval?: Message['approval']; failed?: boolean }): Promise<void>
-  updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void>
+  updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string, cwd?: string): Promise<void>
   resolveApproval(
     host: HostConfig,
     messageId: string,
@@ -305,8 +305,8 @@ export class LocalSqliteHostStore implements HostStore {
     messagesRepo.updateAssistantMessage(this.openDb(host), messageId, patch)
   }
 
-  async updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string): Promise<void> {
-    tabsRepo.updateTabSessionId(this.openDb(host), tabId, externalSessionId)
+  async updateTabSessionId(host: HostConfig, tabId: string, externalSessionId: string, cwd?: string): Promise<void> {
+    tabsRepo.updateTabSessionId(this.openDb(host), tabId, externalSessionId, cwd)
   }
 
   async resolveApproval(

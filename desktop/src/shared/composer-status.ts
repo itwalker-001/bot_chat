@@ -52,6 +52,7 @@ export interface EngineQuotaSnapshot {
 }
 
 export interface GitBranchInfo {
+  directoryError?: string
   isGitRepo: boolean
   branch?: string
 }

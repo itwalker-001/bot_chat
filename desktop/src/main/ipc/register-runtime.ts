@@ -1,7 +1,7 @@
 import path from 'path'
 import { clipboard, ipcMain } from 'electron'
 import { resolveBotWorkingDir } from '../../shared/bot-cwd'
-import { IPC_CHANNELS } from '../../shared/ipc'
+import { IPC_CHANNELS, type BtwInput } from '../../shared/ipc'
 import type { GitDiscardItem, GitFileDiffRequest } from '../../shared/git-changes'
 import type { EngineId } from '../../shared/types'
 import type { IpcRegisterContext } from './context'
@@ -164,6 +164,22 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
     },
   )
 
+  ipcMain.handle(IPC_CHANNELS.CHAT_BTW, async ({ sender }, input: BtwInput) => {
+    const { requestId, tabId } = input
+    const stop = () => orchestrator.btw.stop(requestId)
+    sender.once('destroyed', stop)
+    sender.once('render-process-gone', stop)
+    try {
+      return await orchestrator.btw.ask(getStorageHost(), input, (delta) => {
+        if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.CHAT_BTW_DELTA, { requestId, tabId, delta })
+      })
+    } finally {
+      sender.off('destroyed', stop)
+      sender.off('render-process-gone', stop)
+    }
+  })
+  ipcMain.handle(IPC_CHANNELS.CHAT_BTW_STOP, (_ev, requestId: string) => orchestrator.btw.stop(requestId))
+
   ipcMain.handle(IPC_CHANNELS.CHAT_ABORT, async (_ev, sessionKey: string) => {
     await orchestrator.abort(sessionKey)
   })
@@ -181,7 +197,7 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
         await sshPool.connect(execHost.id)
       }
       const { cwd: effectiveCwd } = resolveBotWorkingDir({
-        tabCwd: tab?.cwd || input.cwd,
+        tabCwd: tab ? tab.cwd : input.cwd,
         botCwd: bot?.cwd,
         projectRootPath: project?.rootPath,
       })

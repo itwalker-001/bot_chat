@@ -29,6 +29,24 @@ const { BotFileStore } = loadTs('../src/main/storage/file-store.ts')
 const { LocalSqliteHostStore } = loadTs('../src/main/storage/host-store.ts')
 const { ChatOrchestrator, encodeExternalSessionId } = loadTs('../src/main/router/chat-orchestrator.ts')
 
+const { selectDirectHandoffWindow, buildDirectAdapterHandoffPrompt } = loadTs('../src/main/router/prompt-assembly.ts')
+
+test('direct handoff keeps the latest 6 messages in full regardless of character count', () => {
+  const history = Array.from({ length: 7 }, (_, i) => ({
+    sender: i % 2 ? 'me' : 'bot',
+    time: '09:40',
+    text: `消息${i}：${'文'.repeat(i === 6 ? 12_000 : 1500)}结尾${i}`,
+  }))
+  const { selected, omittedCount } = selectDirectHandoffWindow(history, '开发')
+  assert.equal(omittedCount, 1)
+  assert.deepEqual(selected.map((m) => m.text), history.slice(1).map((m) => m.text))
+
+  const prompt = buildDirectAdapterHandoffPrompt(selected, omittedCount, '继续', new Map(), false)
+  assert.ok(!prompt.includes(history[0].text))
+  for (const message of history.slice(1)) assert.ok(prompt.includes(message.text))
+  assert.ok(prompt.endsWith('[用户当前消息]\n继续'))
+})
+
 function makeStubAdapter(id, handler) {
   return {
     id,
@@ -197,6 +215,59 @@ test('switching adapters preserves scoped session IDs and injects direct handoff
     fileStore.closeAllWatchers()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('changing a following Bot cwd starts a fresh session with history; fixed tabs stay independent', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-cwd-handoff-'))
+  const fileStore = new BotFileStore(dir)
+  const store = new LocalSqliteHostStore(dir, fileStore)
+  t.after(() => {
+    store.checkpointAndCloseAll()
+    fileStore.closeAllWatchers()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const host = { id: 'local', kind: 'local', status: 'connected' }
+  const { project } = await store.createProject(host, { name: 'Example', rootPath: '/parent', botIds: [] })
+  const { bot, conversation, defaultTab } = await store.createBot(host, {
+    name: 'Bot', role: '开发', engine: 'pi', model: 'test-model', projectId: project.id,
+  })
+  const calls = []
+  const adapter = makeStubAdapter('pi', async (input, emit) => {
+    calls.push(input)
+    emit({ type: 'session_ready', externalSessionId: `session-${calls.length}` })
+    emit({ type: 'text_delta', delta: 'previous response' })
+    emit({ type: 'turn_end', runId: String(calls.length) })
+  })
+  const orchestrator = new ChatOrchestrator({
+    hostStore: store, fileStore, registry: { get: () => adapter, require: () => adapter },
+    emitScoped() {}, resolveHost: () => host,
+  })
+  async function turn() {
+    const count = calls.length
+    await orchestrator.runDirectTurn({ host, conversationId: conversation.id, projectId: project.id,
+      botId: bot.id, tabId: defaultTab.id, userText: 'continue' })
+    await waitFor(() => calls.length > count)
+    return calls.at(-1)
+  }
+  assert.equal((await turn()).cwd, '/parent')
+  store.closeHost(host.id)
+  await store.updateBot(host, bot.id, { cwd: '/parent/repo' })
+  const changed = await turn()
+  assert.equal(changed.cwd, '/parent/repo')
+  assert.equal(changed.externalSessionId, undefined)
+  assert.match(changed.promptText, /工作目录变更/)
+  assert.match(changed.promptText, /previous response/)
+  assert.equal((await turn()).externalSessionId, 'session-2')
+  await store.upsertTab(host, { ...defaultTab, cwd: '/worktree', branch: 'dev' })
+  assert.equal((await turn()).externalSessionId, undefined)
+  await store.updateBot(host, bot.id, { cwd: '/new-repo' })
+  const fixed = await turn()
+  assert.equal(fixed.cwd, '/worktree')
+  assert.equal(fixed.externalSessionId, 'session-4')
+  await store.upsertTab(host, defaultTab)
+  const reset = await turn()
+  assert.equal(reset.cwd, '/new-repo')
+  assert.equal(reset.externalSessionId, undefined)
 })
 
 test('upsertTab clears legacy untagged external_session_id when switching engines', async () => {

@@ -29,7 +29,7 @@ import {
   mapMessageRow,
   mergeTopMessageRows,
   pruneUnreferencedAttachments,
-  safeJson,
+  mapTabRow,
 } from './mappers'
 
 export function loadSnapshot(db: Database.Database, fileStore: BotFileStore, host: HostConfig): HostDbSnapshot {
@@ -114,20 +114,7 @@ export function loadSnapshot(db: Database.Database, fileStore: BotFileStore, hos
   const tabRows = db
     .prepare('SELECT * FROM direct_tabs WHERE COALESCE(archived, 0) = 0 ORDER BY sort_order ASC, created_at ASC')
     .all() as Array<Record<string, unknown>>
-  const directTabs: DirectTab[] = tabRows.map((r) => ({
-    id: String(r.id),
-    botId: String(r.bot_id),
-    projectId: r.project_id ? String(r.project_id) : DEFAULT_PROJECT_ID,
-    title: String(r.title),
-    kind: r.kind as 'chat' | 'terminal',
-    engine: r.engine ? String(r.engine) : undefined,
-    model: typeof r.model === 'string' ? r.model : undefined,
-    thinkingLevel: typeof r.thinking_level === 'string' ? (r.thinking_level as ThinkingLevel) : undefined,
-    cwd: r.cwd ? String(r.cwd) : undefined,
-    branch: r.branch ? String(r.branch) : undefined,
-    externalSessionId: r.external_session_id ? String(r.external_session_id) : undefined,
-    handoff: safeJson(r.handoff_json as string | null),
-  }))
+  const directTabs = tabRows.map(mapTabRow)
 
   const paneRows = db.prepare('SELECT * FROM project_bot_panes').all() as Array<Record<string, unknown>>
   const paneState: Record<string, BotPaneState> = {}

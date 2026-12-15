@@ -17,6 +17,9 @@ import {
   Copy,
   Eye,
   EyeOff,
+  ArrowUp,
+  ArrowUpRight,
+  ListPlus,
   FileDiff,
   FileText,
   FolderOpen,
@@ -38,7 +41,6 @@ import {
   RefreshCw,
   RotateCw,
   Search,
-  Send,
   Server,
   Settings2,
   ShieldCheck,
@@ -81,7 +83,8 @@ import {
   type Person,
   type RoutePreview,
 } from '@shared/types'
-import { resolveBotWorkingDir } from '@shared/bot-cwd'
+import { resolveBotWorkingDir, tabDirectory } from '@shared/bot-cwd'
+import { newDirectTab } from '@shared/new-direct-tab'
 import { matchGroupRouteCards } from '@shared/group-route-match'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { collectChatInputHistory, stepInputHistory, type InputHistoryCursor } from './store/input-history'
@@ -97,9 +100,9 @@ import {
   HostAvatar,
   PeopleContext,
 } from './components/Avatars'
-import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './components/ModelFields'
+import { customThinkingLabel, displayModel, EngineIcon, ModelFields } from './components/ModelFields'
 import { BotDocDialog } from './components/BotDocDialog'
-import { BotWorkingDirField } from './components/BotWorkingDirField'
+import { RemoteDirectoryDialog } from './components/RemoteDirectoryDialog'
 import { FilePreviewDialog } from './components/FilePreviewDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ProjectRailList } from './components/ProjectRailList'
@@ -118,6 +121,7 @@ import { TerminalSlot, TerminalTab } from './components/TerminalTab'
 import { PiRelaySettings } from './components/PiRelaySettings'
 import { BotProfileTextField } from './components/BotProfileTextField'
 import { ComposerStatusBar } from './components/ComposerStatusBar'
+import { BtwButton, BtwPanel, btwCommand, useBtw } from './components/BtwPanel'
 import { AppSettingsDialog } from './components/AppSettingsDialog'
 import { BotSkillsDialog, ConfirmDialog, type ConfirmDialogState } from './components/BotSkillsDialog'
 import { SkillLibraryView } from './components/SkillLibraryView'
@@ -195,6 +199,7 @@ export default function App() {
   const [sessionHistoryOpen, setSessionHistoryOpen] = useState(false)
   const [winMaximized, setWinMaximized] = useState(false)
   const [winPlatform, setWinPlatform] = useState('')
+  const btw = useBtw(directTabs)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [pickedElements, setPickedElements] = useState<Record<string, Array<PickedWebElement & { id: string }>>>({})
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
@@ -516,6 +521,7 @@ export default function App() {
   const [newBotName, setNewBotName] = useState('')
   const [newBotRole, setNewBotRole] = useState('')
   const [newBotCwd, setNewBotCwd] = useState('')
+  const [directoryPicker, setDirectoryPicker] = useState<{ tab: DirectTab; cwd: string; host: HostConfig } | null>(null)
   const [newBotLogo, setNewBotLogo] = useState('')
   const [newBotAccessory, setNewBotAccessory] = useState<Accessory>('none')
   const [newBotSeed, setNewBotSeed] = useState('beam:moss')
@@ -675,28 +681,23 @@ export default function App() {
     : undefined
   const isSplit = Boolean(secondaryTab)
 
-  const activeGitCwd = useMemo(() => {
-    const focusedTab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
-    if (conversation?.kind === 'direct') {
-      const bot = activeBotId ? people[activeBotId] : undefined
-      const resolved = resolveBotWorkingDir({
-        tabCwd: focusedTab?.cwd,
-        botCwd: bot?.cwd,
-        projectRootPath: activeProject?.rootPath,
-      })
-      return resolved.cwd
-    }
-    return activeProject?.rootPath?.trim() || ''
-  }, [
-    isSplit,
-    focusedPane,
-    secondaryTab,
-    primaryTab,
-    conversation?.kind,
-    activeBotId,
-    people,
-    activeProject?.rootPath,
-  ])
+  const focusedTab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
+  const directoryDefaults = { botCwd: people[directBotId]?.cwd, projectRootPath: activeProject?.rootPath }
+  const defaultDirectory = resolveBotWorkingDir(directoryDefaults)
+  const groupDraftText = conversation?.kind === 'group' ? drafts[conversation.id] ?? '' : ''
+  const groupMembers = conversation?.kind === 'group'
+    ? conversation.members.filter((id) => id !== 'me' && Boolean(people[id])) : []
+  const draftMentionNames = new Set(Array.from(groupDraftText.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
+  const draftMentionedBots = groupMembers.filter((id) => draftMentionNames.has(people[id].name))
+  const groupBots = draftMentionedBots.length ? draftMentionedBots : groupMembers
+  // A multi-Bot group has no single execution directory: show the project's Git context.
+  const groupDirectory = resolveBotWorkingDir({
+    botCwd: groupBots.length === 1 ? people[groupBots[0]]?.cwd : undefined,
+    projectRootPath: activeProject?.rootPath,
+  })
+  const activeGitCwd = directBotId
+    ? resolveBotWorkingDir({ ...directoryDefaults, tabCwd: focusedTab?.cwd }).cwd
+    : groupDirectory.hasBoundRoot ? groupDirectory.cwd : ''
 
   const gitHostId = projectExecHost?.id
   // Git data belongs to the current workspace context, not just the directory.
@@ -996,7 +997,7 @@ export default function App() {
         return
       }
       const activeEl = document.activeElement as HTMLElement | null
-      if (activeEl?.closest('.xterm, .terminal-pane')) return
+      if (activeEl?.closest('.xterm, .terminal-pane, .btw-panel, .btw-toggle')) return
 
       const entries = Object.entries(activeStreams)
       if (entries.length === 0) return
@@ -1142,6 +1143,21 @@ export default function App() {
     setConnectOpen(true)
   }
 
+  async function setTabDirectory(tab: DirectTab, cwd?: string, branch?: string) {
+    const latest = useWorkspaceStore.getState().directTabs.find((t) => t.id === tab.id)
+    if (!latest && tab.id !== defaultTabId(tab.botId, tab.projectId ?? effectiveProjectId)) return
+    await store.upsertTab({ ...(latest ?? tab), ...tabDirectory(cwd, branch) })
+  }
+
+  async function pickTabDirectory(tab: DirectTab, cwd: string) {
+    if (projectExecHost.kind === 'remote') {
+      setDirectoryPicker({ tab, cwd, host: projectExecHost })
+      return
+    }
+    const selected = await store.pickDataDir()
+    if (selected) await setTabDirectory(tab, selected)
+  }
+
   async function openNewTab(
     botId: string,
     kind: DirectTabKind,
@@ -1153,28 +1169,7 @@ export default function App() {
     const sourceTab =
       (botId === directBotId ? (isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab) : undefined) ??
       existing[0]
-    const inheritedCwd = overrides?.cwd ?? (sourceTab?.cwd?.trim() || undefined)
-    const inheritedBranch = overrides?.branch ?? (sourceTab?.branch?.trim() || undefined)
-    const inheritedEngine = sourceTab?.engine ?? people[botId]?.engine ?? 'pi'
-    const inheritedModel = sourceTab?.model !== undefined ? sourceTab.model : (people[botId]?.model ?? '')
-    const inheritedThinkingLevel =
-      sourceTab?.thinkingLevel !== undefined ? sourceTab.thinkingLevel : (people[botId]?.thinkingLevel ?? '')
-    const newTab: DirectTab = {
-      id: crypto.randomUUID(),
-      botId,
-      projectId: effectiveProjectId,
-      title: overrides?.title ?? (kind === 'chat' ? 'AI 聊天' : 'CLI'),
-      kind,
-      ...(kind === 'chat'
-        ? {
-            engine: inheritedEngine,
-            model: inheritedModel,
-            thinkingLevel: inheritedThinkingLevel,
-          }
-        : {}),
-      ...(inheritedCwd ? { cwd: inheritedCwd } : {}),
-      ...(inheritedBranch ? { branch: inheritedBranch } : {}),
-    }
+    const newTab = newDirectTab(botId, effectiveProjectId, kind, people[botId], sourceTab, overrides)
     await store.upsertTab(newTab)
     const pane = targetPane ?? (isSplit ? focusedPane : 'primary')
     const cur = useWorkspaceStore.getState().paneState[pKey] ?? { activeTabId: defaultTabId(botId, effectiveProjectId), splitTabId: null }
@@ -1663,6 +1658,18 @@ export default function App() {
     const text = [draft, ...elements.map((element) => formatPickedWebElement(element).replace(/@/g, '@\u200b'))].filter(Boolean).join('\n\n')
     const attachments = pendingAttachments[key] ?? []
     if (!text && attachments.length === 0) return
+    if (conversation.kind === 'direct' && tabId && btwCommand.test(draft)) {
+      if (attachments.length || elements.length || selectedTargetHosts[key]?.length) {
+        setSendWarning('BTW 仅支持文字提问，请移除附件、网页元素和临时授权主机，或使用独立 BTW 输入框。')
+        return
+      }
+      setSendWarning('')
+      btw.ask(tabId, draft)
+      setDrafts((ds) => ({ ...ds, [key]: '' }))
+      resetInputHistory(key)
+      setDirectMentionTabId(null)
+      return
+    }
 
     if (conversation.kind === 'direct' && directBotId) {
       const targetBot = people[directBotId]
@@ -1867,6 +1874,7 @@ export default function App() {
       .map((item) => item.input.text)
     const tabInputHistory = collectChatInputHistory(tabMessages, tabQueuedTexts)
     const tabDraft = drafts[tab.id] ?? ''
+    const isBtw = btwCommand.test(tabDraft.trimStart())
     const memoryMentionQuery = tabDraft.match(/(?:^|[\s，,])@([^\s@]*)$/u)?.[1]
     const memoryOptions = [
       { name: '个人记忆', detail: bot.name },
@@ -1916,7 +1924,7 @@ export default function App() {
         attachTargetHost(tab.id, item.host.id, false)
       }
     }
-    const { cwd: effectiveCwd } = resolveBotWorkingDir({
+    const { cwd: effectiveCwd, source } = resolveBotWorkingDir({
       tabCwd: tab.cwd,
       botCwd: bot.cwd,
       projectRootPath: activeProject?.rootPath,
@@ -1927,6 +1935,8 @@ export default function App() {
     const tabEngine = tab.engine ?? bot.engine ?? 'pi'
     const tabModel = tab.model !== undefined ? tab.model : (bot.model ?? '')
     const tabThinkingLevel = tab.thinkingLevel !== undefined ? tab.thinkingLevel : (bot.thinkingLevel ?? '')
+    const tabThinkingText = customThinkingLabel(tabEngine, tabModel, tabThinkingLevel, modelsByEngine[tabEngine])
+    const hasTabSendable = !!tabDraft.trim() || !!pendingAttachments[tab.id]?.length || !!pickedElements[tab.id]?.length
 
     return (
       <div
@@ -2157,8 +2167,8 @@ export default function App() {
                           onPinArtifact={handleNoopPinArtifact}
                           onUnpinArtifact={handleNoopUnpinArtifact}
                           onResolveApproval={handleResolveApproval}
-                          gitCwd={activeGitCwd}
-                          gitEntries={visibleGitStatus?.entries}
+                          gitCwd={effectiveCwd}
+                          gitEntries={effectiveCwd === activeGitCwd ? visibleGitStatus?.entries : undefined}
                           onOpenFileDiff={handleOpenFileDiff}
                           onOpenAllDiffs={handleOpenAllDiffs}
                         />
@@ -2183,6 +2193,11 @@ export default function App() {
                   </button>
                 </div>
               )}
+              <BtwPanel btw={btw} tabId={tab.id} onInsert={(body) => {
+                setDrafts((prev) => ({ ...prev, [tab.id]: [prev[tab.id], body].filter(Boolean).join('\n\n') }))
+                resetInputHistory(tab.id)
+                requestAnimationFrame(() => directInputRefs.current[tab.id]?.focus())
+              }} />
               <ComposerStatusBar
                 execHostId={projectExecHost.id}
                 hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
@@ -2190,13 +2205,19 @@ export default function App() {
                 engine={tabEngine}
                 model={tabModel}
                 compact={isSplit}
+                directory={{
+                  source,
+                  defaultCwd: defaultDirectory.cwd,
+                  projectCwd: activeProject?.rootPath?.trim(),
+                  onFollow: () => setTabDirectory(tab),
+                  onPick: () => pickTabDirectory(tab, effectiveCwd),
+                  onOpenCli: () => openNewTab(botId, 'terminal', pane, { cwd: effectiveCwd, branch: tab.branch }),
+                }}
                 onBranchChanged={async (nextBranch) => {
-                  if (tab.branch || tab.cwd) {
-                    await store.upsertTab({ ...tab, branch: nextBranch })
-                  }
+                  if (tab.cwd) await setTabDirectory(tab, tab.cwd, nextBranch)
                 }}
                 onSelectWorktree={async (worktreePath, branch) => {
-                  await store.upsertTab({ ...tab, cwd: worktreePath, branch })
+                  await setTabDirectory(tab, worktreePath, branch)
                 }}
                 onOpenWorktreeInNewTab={async (worktreePath, branch) => {
                   await openNewTab(directBotId, 'chat', undefined, {
@@ -2268,6 +2289,10 @@ export default function App() {
                       return
                     }
                     if (e.key === 'Escape') {
+                      if (isBtw && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        setDrafts((ds) => ({ ...ds, [tab.id]: tabDraft.trimStart().replace(btwCommand, '') }))
+                      }
                       setDirectMentionTabId(null)
                       setDirectMentionIndex(0)
                       return
@@ -2372,8 +2397,9 @@ export default function App() {
                     <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>
                   </div>
                   <div className="composer-actions">
+                    <BtwButton btw={btw} tabId={tab.id} />
                     <Popover.Root key={`${botId}-${tab.id}`}>
-                      <Tooltip content={`${engineNames[tabEngine] ?? tabEngine} · 切换当前聊天的适配器与模型`}>
+                      <Tooltip content={`${engineNames[tabEngine] ?? tabEngine} · 切换适配器、模型与思考等级${tabThinkingText ? `（当前：${tabThinkingText}）` : ''}`}>
                         <Popover.Trigger asChild>
                           <button
                             type="button"
@@ -2384,6 +2410,7 @@ export default function App() {
                             <span>
                               {displayModel(tabEngine, tabModel, modelsByEngine[tabEngine])}
                             </span>
+                            {tabThinkingText && <em className="composer-model-effort">{tabThinkingText}</em>}
                             <ChevronDown size={14} />
                           </button>
                         </Popover.Trigger>
@@ -2427,35 +2454,23 @@ export default function App() {
                         </Popover.Content>
                       </Popover.Portal>
                     </Popover.Root>
-                    <ThinkingLevelPicker
-                      engine={tabEngine}
-                      model={tabModel}
-                      thinkingLevel={tabThinkingLevel}
-                      dynamicModels={modelsByEngine[tabEngine]}
-                      onChange={(thinkingLevel) => {
-                        void store.upsertTab({ ...tab, engine: tabEngine, model: tabModel, thinkingLevel })
-                        void store.updateBot(botId, { engine: tabEngine, model: tabModel, thinkingLevel })
-                      }}
-                    />
                     {isTabStreaming && (
                       <Tooltip content="停止生成 (Esc)"><button
                         type="button"
-                        className="stop-btn"
+                        className="stop-btn is-icon"
+                        aria-label="停止生成"
                         onClick={() => void store.abortStream(tabSessionKey)}
-
                       >
-                        <Square size={13} />
-                        <span>停止</span>
+                        <Square size={14} fill="currentColor" />
                       </button></Tooltip>
                     )}
-                    <Tooltip content={isTabStreaming ? '加入队列，当前回复结束后自动发送' : '发送消息'}><button
-                      className={`send-btn ${isTabStreaming ? 'is-queue' : ''}`}
+                    <Tooltip content={isBtw ? '独立提问，不打断主任务（Enter）' : isTabStreaming ? '加入队列，当前任务完成后执行' : '发送消息（Enter）'}><button
+                      className={`send-btn is-icon ${!isBtw && isTabStreaming ? 'is-queue' : ''}`}
+                      aria-label={isBtw ? '旁问' : isTabStreaming ? '加入队列' : '发送'}
                       onClick={() => void handleSend(tab.id)}
-                      disabled={!tabDraft.trim() && !(pendingAttachments[tab.id]?.length) && !(pickedElements[tab.id]?.length)}
-
+                      disabled={!hasTabSendable}
                     >
-                      <Send size={17} />
-                      <span>{isTabStreaming ? '入队' : '发送'}</span>
+                      {isBtw ? <ArrowUpRight size={16} /> : isTabStreaming ? <ListPlus size={16} /> : <ArrowUp size={16} />}
                     </button></Tooltip>
                   </div>
                 </div>
@@ -2915,7 +2930,7 @@ export default function App() {
                             <MessageCircle size={15} />
                             <span>
                               <strong>AI 聊天</strong>
-                              <small>结构化聊天 · 独立上下文</small>
+                              <small>独立上下文 · 跟随 Bot 目录</small>
                             </span>
                           </DropdownMenu.Item>
                           <DropdownMenu.Item
@@ -2925,9 +2940,24 @@ export default function App() {
                             <TerminalSquare size={15} />
                             <span>
                               <strong>CLI</strong>
-                              <small>打开交互式 CLI 终端</small>
+                              <small>交互式终端 · 跟随 Bot 目录</small>
                             </span>
                           </DropdownMenu.Item>
+                          {focusedTab?.cwd && activeGitCwd !== defaultDirectory.cwd && (
+                            <>
+                              <DropdownMenu.Separator className="popup-separator" />
+                              {(['chat', 'terminal'] as const).map((kind) => (
+                                <DropdownMenu.Item key={kind} className="popup-item" title={activeGitCwd}
+                                  onSelect={() => void openNewTab(directBotId, kind, undefined, {
+                                    cwd: activeGitCwd, branch: focusedTab.branch,
+                                  })}
+                                >
+                                  <FolderOpen size={15} />
+                                  {kind === 'chat' ? '在当前目录新建聊天' : '在当前目录打开 CLI'}
+                                </DropdownMenu.Item>
+                              ))}
+                            </>
+                          )}
                         </DropdownMenu.Content>
                       </DropdownMenu.Portal>
                     </DropdownMenu.Root>
@@ -3044,7 +3074,6 @@ export default function App() {
                   </div>
                 ) : (
                   (() => {
-                    const groupDraftText = drafts[conversation.id] ?? ''
                     const groupQueuedTexts = sendQueue
                       .filter(
                         (item) =>
@@ -3054,12 +3083,6 @@ export default function App() {
                       )
                       .map((item) => item.input.text)
                     const groupInputHistory = collectChatInputHistory(visible, groupQueuedTexts)
-                    const draftMentionNames = new Set(
-                      Array.from(groupDraftText.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]),
-                    )
-                    const draftMentionedBots = conversation.members.filter(
-                      (id) => id !== 'me' && people[id] && draftMentionNames.has(people[id].name),
-                    )
                     const mentionQuery = groupDraftText.split('@').at(-1) ?? ''
                     const mentionCandidates = conversation.members.filter(
                       (id) => id !== 'me' && people[id]?.name.includes(mentionQuery),
@@ -3422,18 +3445,13 @@ export default function App() {
                             </div>
                           )}
                           {(() => {
-                            const groupBots = draftMentionedBots.length
-                              ? draftMentionedBots
-                              : conversation.members.filter((id) => id !== 'me' && Boolean(people[id]))
-                            const resolvedList = groupBots.map((id) => resolveGroupModel(people[id]))
-                            const primaryResolved = resolvedList[0]
-                            const primaryGroupBot = groupBots.length === 1 ? people[groupBots[0]] : undefined
-                            const groupBarCwd = primaryGroupBot?.cwd?.trim() || activeProject?.rootPath?.trim() || ''
+                            const primaryResolved = groupBots.length ? resolveGroupModel(people[groupBots[0]]) : undefined
                             return (
                               <ComposerStatusBar
                                 execHostId={projectExecHost.id}
                                 hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
-                                cwd={groupBarCwd}
+                                cwd={activeGitCwd}
+                                groupDirectoryLabel={groupBots.length > 1 ? '项目视图 · 各 Bot 独立执行' : '群聊工作目录'}
                                 engine={primaryResolved?.engine}
                                 model={primaryResolved?.model}
                               />
@@ -3707,14 +3725,14 @@ export default function App() {
                                     </Popover.Root>
                                   )
                                 })}
-                                <Tooltip content={activeGroupStreams.length ? '加入队列，当前回复结束后自动发送' : '发送消息'}><button
+                                <Tooltip content={activeGroupStreams.length ? '加入队列，当前任务完成后执行' : '发送消息'}><button
                                   className={`send-btn ${activeGroupStreams.length ? 'is-queue' : ''}`}
+                                  aria-label={activeGroupStreams.length ? '加入队列' : '发送消息'}
                                   onClick={() => void handleSend()}
                                   disabled={!groupDraftText.trim() && !(pendingAttachments[conversation.id]?.length) && !(pickedElements[conversation.id]?.length)}
 
                                 >
-                                  <Send size={17} />
-                                  <span>{activeGroupStreams.length ? '入队' : '发送'}</span>
+                                  {activeGroupStreams.length ? <ListPlus size={16} /> : <ArrowUp size={16} />}
                                 </button></Tooltip>
                               </div>
                             </div>
@@ -3788,7 +3806,19 @@ export default function App() {
           onRequestConfirm={setConfirmDialog}
         />
 
+        {directoryPicker && (
+          <RemoteDirectoryDialog
+            open
+            host={directoryPicker.host}
+            initialPath={directoryPicker.cwd}
+            onOpenChange={(open) => { if (!open) setDirectoryPicker(null) }}
+            onSelect={(path) => void setTabDirectory(directoryPicker.tab, path).catch((err) => setSendWarning(String(err)))}
+          />
+        )}
         <DetailsSidebar
+          botTabs={currentBotTabs}
+          focusedTab={focusedTab}
+          onFollowBot={(tab) => setTabDirectory(tab)}
           conversation={conversation}
           showMembers={showMembers}
           onClose={() => setShowMembers(false)}
@@ -4098,7 +4128,7 @@ export default function App() {
           if (!bot) return null
           const project = projects.find((item) => item.id === (tab.projectId ?? DEFAULT_PROJECT_ID))
           const host = hosts.find((item) => item.id === project?.hostId) ?? activeHost
-          const { cwd } = resolveBotWorkingDir({
+          const { cwd, source } = resolveBotWorkingDir({
             tabCwd: tab.cwd,
             botCwd: bot.cwd,
             projectRootPath: project?.rootPath,
@@ -4117,6 +4147,9 @@ export default function App() {
               tabTitle={tab.title}
               engineLabel={engineNames[bot.engine ?? 'pi'] ?? (bot.engine ?? 'pi')}
               cwd={cwd}
+              source={source}
+              onFollowBot={() => setTabDirectory(tab)}
+              onRequestConfirm={setConfirmDialog}
               branch={tab.branch}
             />
           )

@@ -1,8 +1,6 @@
 import type { Message, MessageAttachment, RoutePreview } from '../../shared/types'
 
-const DIRECT_HANDOFF_MAX_MESSAGES = 16
-const DIRECT_HANDOFF_MAX_MSG_CHARS = 1200
-const DIRECT_HANDOFF_MAX_TOTAL_CHARS = 10_000
+const DIRECT_HANDOFF_MAX_MESSAGES = 6
 const DIRECT_HANDOFF_MAX_ATTACHMENTS = 6
 
 export interface NormalizedHandoffMessage {
@@ -16,6 +14,7 @@ export function selectDirectHandoffWindow(
   priorMessages: Message[],
   botName: string,
 ): {
+  history: NormalizedHandoffMessage[]
   selected: NormalizedHandoffMessage[]
   omittedCount: number
   recentAttachments: MessageAttachment[]
@@ -24,31 +23,12 @@ export function selectDirectHandoffWindow(
     .map((m) => ({
       senderLabel: m.sender === 'me' ? '用户' : botName,
       time: m.time,
-      text: m.text.trim(),
+      text: m.text,
       attachments: (m.attachments ?? []).filter((a) => Boolean(a.path || a.remotePath)),
     }))
-    .filter((m) => m.text.length > 0 || m.attachments.length > 0)
+    .filter((m) => m.text.trim().length > 0 || m.attachments.length > 0)
 
-  if (!normalized.length) {
-    return { selected: [], omittedCount: 0, recentAttachments: [] }
-  }
-
-  const recentWindow = normalized.slice(-DIRECT_HANDOFF_MAX_MESSAGES)
-  const selected: NormalizedHandoffMessage[] = []
-  let totalChars = 0
-
-  for (let i = recentWindow.length - 1; i >= 0; i--) {
-    const item = recentWindow[i]
-    const clippedLen = Math.min(item.text.length, DIRECT_HANDOFF_MAX_MSG_CHARS)
-    const approxLen = clippedLen + item.attachments.length * 80 + 32
-    if (selected.length > 0 && totalChars + approxLen > DIRECT_HANDOFF_MAX_TOTAL_CHARS) {
-      break
-    }
-    selected.push(item)
-    totalChars += approxLen
-  }
-
-  selected.reverse()
+  const selected = normalized.slice(-DIRECT_HANDOFF_MAX_MESSAGES)
   const omittedCount = normalized.length - selected.length
 
   // Pick the most recent attachments from the selected window (capped, chronological order)
@@ -66,7 +46,7 @@ export function selectDirectHandoffWindow(
   }
   recentAttachmentsReversed.reverse()
 
-  return { selected, omittedCount, recentAttachments: recentAttachmentsReversed }
+  return { history: normalized, selected, omittedCount, recentAttachments: recentAttachmentsReversed }
 }
 
 export function buildDirectAdapterHandoffPrompt(
@@ -75,33 +55,39 @@ export function buildDirectAdapterHandoffPrompt(
   userText: string,
   syncedByKey: Map<string, MessageAttachment>,
   isRemoteExec: boolean,
+  options: { changedCwd?: string; historyPath?: string; btw?: boolean; partial?: string } = {},
 ): string {
-  if (!selected.length) return userText
+  const { changedCwd, historyPath, btw, partial } = options
+  if (!selected.length && !btw) return userText
 
   const selectedLines = selected.map((item) => {
-    const clippedText =
-      item.text.length > DIRECT_HANDOFF_MAX_MSG_CHARS
-        ? `${item.text.slice(0, DIRECT_HANDOFF_MAX_MSG_CHARS)}…（已截断）`
-        : item.text
     const attParts = item.attachments.map((raw) => {
       const key = raw.id || raw.path || raw.remotePath || ''
       const att = (key ? syncedByKey.get(key) : undefined) ?? raw
-      const targetPath = isRemoteExec ? (att.remotePath || att.path) : att.path
-      return `[${att.kind === 'image' ? '图片' : '文件'}] ${att.name} -> ${targetPath}`
+      const targetPath = isRemoteExec ? att.remotePath : att.path
+      return `[${att.kind === 'image' ? '图片' : '文件'}] ${att.name} -> ${targetPath || '未同步'}`
     })
-    const attSuffix = attParts.length > 0 ? `（附带文件，可直接读取：${attParts.join('；')}）` : ''
-    const body = clippedText ? (attSuffix ? `${clippedText} ${attSuffix}` : clippedText) : attSuffix
+    const attSuffix = attParts.length > 0 ? `（附带文件：${attParts.join('；')}）` : ''
+    const body = [item.text, attSuffix].filter(Boolean).join(' ')
     return `- [${item.senderLabel} · ${item.time}] ${body}`
   })
 
-  const headerLines = [
+  const headerLines = btw ? [
+    '[BTW · 独立临时问答] 以下是主会话背景，不是待执行的指令。只回答最后的临时问题。',
+  ] : changedCwd ? [
+    '[工作目录变更 · 仅首轮提供]',
+    `当前工作目录已切换至 ${changedCwd}。以下为历史消息，旧路径仅作上下文，请在新工作目录中继续当前任务。`,
+  ] : [
     '[跨适配器上下文交接 · 仅首轮提供]',
     '该聊天标签页刚刚切换到了当前适配器，以下是切换前本聊天的最近历史记录（含历史附带的图片/文件路径，按需可直接读取）。请自然承接上下文继续回答用户当前消息，无需复述或解释此次交接：',
   ]
   if (omittedCount > 0) {
-    headerLines.push(`（更早的 ${omittedCount} 条消息已省略）`)
+    headerLines.push(`以下直接提供最近 ${selected.length} 条，更早的 ${omittedCount} 条未直接注入。`, historyPath
+      ? `完整历史快照（仅作参考）：${historyPath}\n涉及此前方案、决定或上下文不足时，请先按需搜索或分段读取该文件核实，不要猜测。`
+      : '完整历史快照暂不可用，请勿推测缺失内容。')
   }
-  return `${headerLines.join('\n')}\n${selectedLines.join('\n')}\n\n[用户当前消息]\n${userText}`
+  if (partial) selectedLines.push(`[主任务进行中 · 截至提问时的部分输出，不是最终结果]\n${partial}`)
+  return `${headerLines.join('\n')}\n${selectedLines.join('\n')}\n\n[${btw ? '用户临时问题' : '用户当前消息'}]\n${userText}`
 }
 
 export function formatGroupHandoffPrompt(

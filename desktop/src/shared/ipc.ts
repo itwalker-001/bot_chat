@@ -151,6 +151,18 @@ export interface UpdateProjectPatch {
   logo?: string
 }
 
+export interface BtwInput {
+  tabId: string
+  requestId: string
+  question: string
+}
+
+export interface BtwDelta {
+  requestId: string
+  tabId: string
+  delta: string
+}
+
 export interface SendMessageInput {
   conversationId: string
   projectId?: string
@@ -423,6 +435,9 @@ export const IPC_CHANNELS = {
   CHAT_CHECK_HEALTH: 'chat:checkHealth',
   CHAT_LIST_MODELS: 'chat:listModels',
   CHAT_GET_QUOTA: 'chat:getQuota',
+  CHAT_BTW: 'chat:btw',
+  CHAT_BTW_DELTA: 'chat:btwDelta',
+  CHAT_BTW_STOP: 'chat:btwStop',
   CHAT_ABORT: 'chat:abort',
   CHAT_AGENT_EVENT: 'chat:agentEvent',
 
@@ -594,6 +609,9 @@ export interface DesktopApi {
     listModels(engine: EngineId, hostId?: string): Promise<ModelOption[]>
     getQuota(input: { engine: EngineId; model?: string; force?: boolean; hostId?: string }): Promise<EngineQuotaSnapshot>
     abort(sessionKey: string): Promise<void>
+    askBtw(input: BtwInput): Promise<{ text: string; stopped?: boolean }>
+    stopBtw(requestId: string): Promise<void>
+    onBtwDelta(cb: (ev: BtwDelta) => void): () => void
     onAgentEvent(cb: (ev: ScopedAgentEvent) => void): () => void
   }
   terminal: {

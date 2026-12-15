@@ -35,6 +35,32 @@ test('adapter discovery IPC honors the captured host even when the saved active 
   await assert.rejects(handlers.get('chat:listModels')(null, 'pi', 'missing-host'), /主机不存在/)
 })
 
+test('terminal resolves persisted overrides before Bot defaults; cwd edits do not abort active sessions', async () => {
+  const local = { id: 'local', kind: 'local' }
+  const tab = { projectId: 'p' }
+  const bot = { cwd: '/sub' }
+  let disposed = 0
+  mod.exports.registerIpcHandlers({
+    bootstrap: {}, hostsRegistry: { getLocalHost: () => local },
+    hostStore: {
+      getDirectTab: async () => tab, getBot: async () => bot, getProject: async () => ({ rootPath: '/parent' }),
+      updateBot: async (_, id, patch) => Object.assign(bot, patch),
+    },
+    adapterRegistry: { disposeBot: () => { disposed++ } },
+    ptyManager: { attach: ({ cwd }) => cwd },
+  })
+  const attach = () => handlers.get('terminal:attach')(null, { tabId: 'cli', botId: 'bot', cwd: '/stale' })
+  assert.equal(await attach(), '/sub')
+  await handlers.get('workspace:updateBot')(null, 'bot', { cwd: '/other' })
+  assert.equal(disposed, 0)
+  assert.equal(await attach(), '/other')
+  tab.cwd = '/fixed'
+  assert.equal(await attach(), '/fixed')
+  await handlers.get('workspace:updateBot')(null, 'bot', { cwd: '' })
+  delete tab.cwd
+  assert.equal(await attach(), '/parent')
+})
+
 test('git branch and quota IPC honor the explicit hostId over the saved active project host', async () => {
   const hosts = [{ id: 'local', kind: 'local' }, { id: 'host-a', kind: 'remote' }, { id: 'host-b', kind: 'remote' }]
   const calls = []
