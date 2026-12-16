@@ -58,14 +58,21 @@ export function upsertTab(db: Database.Database, tab: DirectTab): DirectTab {
       externalSessionId: nextSessionId ?? undefined,
     }
   } else {
-    const cnt = (db.prepare('SELECT COUNT(*) AS cnt FROM direct_tabs WHERE bot_id = ?').get(tab.botId) as { cnt: number }).cnt
+    const projId = tab.projectId ?? DEFAULT_PROJECT_ID
+    const nextOrder = (
+      db
+        .prepare(
+          'SELECT COALESCE(MAX(sort_order), -1) + 1 AS nextOrder FROM direct_tabs WHERE bot_id = ? AND project_id = ? AND COALESCE(archived, 0) = 0',
+        )
+        .get(tab.botId, projId) as { nextOrder: number }
+    ).nextOrder
     db.prepare(`
       INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, cwd, branch, external_session_id, handoff_json, sort_order, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       tab.id,
       tab.botId,
-      tab.projectId ?? DEFAULT_PROJECT_ID,
+      projId,
       tab.title,
       tab.kind,
       tab.engine ?? null,
@@ -75,11 +82,75 @@ export function upsertTab(db: Database.Database, tab: DirectTab): DirectTab {
       tab.branch?.trim() || null,
       tab.externalSessionId ?? null,
       tab.handoff ? JSON.stringify(tab.handoff) : null,
-      cnt,
+      nextOrder,
       new Date().toISOString(),
     )
     return tab
   }
+}
+
+export function reorderTabs(
+  db: Database.Database,
+  projectId: string,
+  botId: string,
+  tabIds: string[],
+): void {
+  const projId = projectId || DEFAULT_PROJECT_ID
+  const defId = defaultTabId(botId, projId)
+  const existingRows = db
+    .prepare(
+      'SELECT id FROM direct_tabs WHERE bot_id = ? AND project_id = ? AND COALESCE(archived, 0) = 0 ORDER BY sort_order ASC, created_at ASC',
+    )
+    .all(botId, projId) as Array<{ id: string }>
+  const existingSet = new Set(existingRows.map((r) => r.id))
+
+  const needsDefaultRow = tabIds.includes(defId) && !existingSet.has(defId)
+  if (needsDefaultRow) {
+    existingSet.add(defId)
+  }
+
+  const ordered: string[] = []
+  const seen = new Set<string>()
+  for (const id of tabIds) {
+    if (existingSet.has(id) && !seen.has(id)) {
+      ordered.push(id)
+      seen.add(id)
+    }
+  }
+  for (const row of existingRows) {
+    if (!seen.has(row.id)) {
+      ordered.push(row.id)
+    }
+  }
+
+  const updateOrder = db.prepare(
+    'UPDATE direct_tabs SET sort_order = ? WHERE id = ? AND bot_id = ? AND project_id = ?',
+  )
+  const tx = db.transaction(() => {
+    if (needsDefaultRow) {
+      const bot = db
+        .prepare('SELECT engine, model, thinking_level FROM bots WHERE id = ?')
+        .get(botId) as { engine?: string | null; model?: string | null; thinking_level?: string | null } | undefined
+      if (bot) {
+        db.prepare(`
+          INSERT OR IGNORE INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at)
+          VALUES (?, ?, ?, '主聊天', 'chat', ?, ?, ?, 0, ?)
+        `).run(
+          defId,
+          botId,
+          projId,
+          bot.engine ?? 'pi',
+          bot.model ?? null,
+          bot.thinking_level ?? null,
+          new Date().toISOString(),
+        )
+      }
+    }
+    ordered.forEach((id, idx) => {
+      updateOrder.run(idx, id, botId, projId)
+    })
+  })
+  tx()
 }
 
 export function closeTab(db: Database.Database, botId: string, tabId: string): void {
@@ -201,7 +272,15 @@ export function restoreSession(
   if (!row) return null
 
   if (row.archived) {
-    db.prepare('UPDATE direct_tabs SET archived = 0 WHERE id = ? AND bot_id = ?').run(tabId, botId)
+    const projId = row.project_id ? String(row.project_id) : DEFAULT_PROJECT_ID
+    const nextOrder = (
+      db
+        .prepare(
+          'SELECT COALESCE(MAX(sort_order), -1) + 1 AS nextOrder FROM direct_tabs WHERE bot_id = ? AND project_id = ? AND COALESCE(archived, 0) = 0',
+        )
+        .get(botId, projId) as { nextOrder: number }
+    ).nextOrder
+    db.prepare('UPDATE direct_tabs SET archived = 0, sort_order = ? WHERE id = ? AND bot_id = ?').run(nextOrder, tabId, botId)
   }
 
   const tab = mapTabRow(row)

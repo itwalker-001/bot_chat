@@ -1857,7 +1857,14 @@ body.is-dragging-project * {
   min-width: 0;
   flex: 1;
   overflow-x: auto;
-  padding: 4px 0;
+  padding: 4px 2px;
+}
+
+.direct-tab-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 .direct-tab {
@@ -1876,10 +1883,58 @@ body.is-dragging-project * {
   cursor: pointer;
   flex: none;
   user-select: none;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 
 .direct-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+.direct-tabs.is-reordering .direct-tab:not(.tab-active):not(.tab-visible):hover {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.direct-tab.is-dragging {
+  opacity: 0.35;
+}
+
+.direct-tab-drop-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--bg-sidebar), 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.direct-tab-drop-indicator.is-before {
+  left: -3.25px;
+}
+
+.direct-tab-drop-indicator.is-after {
+  right: -3.25px;
+}
+
+.direct-tab-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 2000;
+  background: var(--bg-active-solid);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  opacity: 0.94;
+  transition: none;
+}
+
+body.is-dragging-tab,
+body.is-dragging-tab * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
 
 .direct-tab.tab-visible {
   background: var(--bg-subtle);

@@ -73,6 +73,7 @@ const desktopApi: DesktopApi = {
     deleteGroup: (groupId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_GROUP, groupId),
     markRead: (conversationId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_MARK_READ, conversationId),
     upsertTab: (tab) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPSERT_TAB, tab),
+    reorderTabs: (projectId, botId, tabIds) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REORDER_TABS, projectId, botId, tabIds),
     closeTab: (botId, tabId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CLOSE_TAB, botId, tabId),
     listSessionHistory: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_SESSION_HISTORY, input),
     restoreSession: (botId, tabId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_RESTORE_SESSION, botId, tabId),

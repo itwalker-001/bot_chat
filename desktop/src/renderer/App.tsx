@@ -106,6 +106,7 @@ import { RemoteDirectoryDialog } from './components/RemoteDirectoryDialog'
 import { FilePreviewDialog } from './components/FilePreviewDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './components/ProjectDialogs'
 import { ProjectRailList } from './components/ProjectRailList'
+import { DirectTabList } from './components/DirectTabList'
 import { BotLibraryIcon, SkillsLibraryIcon } from './components/RailLibraryIcons'
 import { ToolPolicyDialog, formatToolPolicySummary } from './components/ToolPolicyDialog'
 import { ImageLightbox, MessageBubble, MessageExtras, MessageToolTrace } from './components/MessageCards'
@@ -2810,77 +2811,36 @@ export default function App() {
 
               {conversation.kind === 'direct' && directBotId && (
                 <div className="direct-tabbar" role="tablist" aria-label="Bot 聊天标签页">
-                  <div className="direct-tabs">
-                    {currentBotTabs.map((tab) => {
-                      const isPrimary = primaryTab?.id === tab.id
-                      const isSecondary = secondaryTab?.id === tab.id
-                      const isCurrentFocused =
-                        (isPrimary && (!isSplit || focusedPane === 'primary')) ||
-                        (isSecondary && focusedPane === 'secondary')
-                      const isTabBusy = streamingTabIds.has(tab.id)
-                      return (
-                        <Tooltip key={tab.id} content="双击重命名聊天"><div
-                          role="tab"
-                          aria-selected={isPrimary || isSecondary}
-                          className={`direct-tab ${isCurrentFocused ? 'tab-active' : isPrimary || isSecondary ? 'tab-visible' : ''} ${isTabBusy ? 'is-streaming' : ''}`}
-                          onClick={() => {
-                            setSessionHistoryOpen(false)
-                            void selectTab(directBotId, tab.id)
-                          }}
-                          onDoubleClick={() => {
-                            setEditingTabId(tab.id)
-                            setEditingTabTitle(tab.title)
-                          }}
-                          onContextMenu={(e) => {
-                            e.preventDefault()
-                            e.stopPropagation()
-                            setTabMenu({ botId: directBotId, tabId: tab.id, x: e.clientX, y: e.clientY })
-                          }}
-
-                        >
-                          {isTabBusy ? (
-                            <ActivityWave size={11} className="tab-stream-wave" />
-                          ) : tab.kind === 'terminal' ? (
-                            <TerminalSquare size={13} />
-                          ) : (
-                            <MessageCircle size={13} />
-                          )}
-                          {editingTabId === tab.id ? (
-                            <input
-                              className="tab-rename-input"
-                              autoFocus
-                              value={editingTabTitle}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) => setEditingTabTitle(e.target.value)}
-                              onBlur={() => void commitRenameTab()}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') void commitRenameTab()
-                                else if (e.key === 'Escape') setEditingTabId(null)
-                              }}
-                            />
-                          ) : (
-                            <span className="direct-tab-title">{tab.title}</span>
-                          )}
-                          {isSplit && (isPrimary || isSecondary) && (
-                            <span className="pane-badge">{isPrimary ? '左' : '右'}</span>
-                          )}
-                          {currentBotTabs.length > 1 && (
-                            <Tooltip content="关闭标签页" description="聊天保留在历史中"><button
-                              type="button"
-                              className="direct-tab-close"
-                              aria-label={`关闭标签页 ${tab.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleCloseTab(directBotId, tab.id)
-                              }}
-                            >
-                              <X size={12} />
-                            </button></Tooltip>
-                          )}
-                        </div></Tooltip>
-                      )
-                    })}
-                  </div>
+                  <DirectTabList
+                    tabs={currentBotTabs}
+                    primaryTabId={primaryTab?.id}
+                    secondaryTabId={secondaryTab?.id}
+                    isSplit={isSplit}
+                    focusedPane={focusedPane}
+                    streamingTabIds={streamingTabIds}
+                    editingTabId={editingTabId}
+                    editingTabTitle={editingTabTitle}
+                    onSelectTab={(tabId) => {
+                      setSessionHistoryOpen(false)
+                      void selectTab(directBotId, tabId)
+                    }}
+                    onStartRename={(tab) => {
+                      setEditingTabId(tab.id)
+                      setEditingTabTitle(tab.title)
+                    }}
+                    onChangeEditingTitle={setEditingTabTitle}
+                    onCommitRename={() => void commitRenameTab()}
+                    onCancelRename={() => setEditingTabId(null)}
+                    onContextMenu={(tabId, x, y) => {
+                      setTabMenu({ botId: directBotId, tabId, x, y })
+                    }}
+                    onCloseTab={(tabId) => void handleCloseTab(directBotId, tabId)}
+                    onReorderTabs={(tabIds) => {
+                      void store.reorderTabs(effectiveProjectId, directBotId, tabIds).catch((err) => {
+                        console.warn('reorderTabs failed', err)
+                      })
+                    }}
+                  />
                   <div className="direct-tab-actions">
                     <Tooltip content="查看与搜索历史聊天"><button
                       type="button"

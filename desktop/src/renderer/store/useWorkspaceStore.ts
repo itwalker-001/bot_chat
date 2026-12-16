@@ -132,6 +132,7 @@ interface WorkspaceState {
   deleteGroup(groupId: string): Promise<void>
   deleteArtifact(artifactId: string): Promise<void>
   upsertTab(tab: DirectTab): Promise<void>
+  reorderTabs(projectId: string, botId: string, tabIds: string[]): Promise<void>
   closeTab(botId: string, tabId: string, paneKey: string, nextPane: BotPaneState): Promise<void>
   closeTabs(botId: string, tabIds: string[], paneKey: string, nextPane: BotPaneState): Promise<void>
   listSessionHistory(projectId: string, botId: string, query?: string): Promise<SessionHistoryItem[]>
@@ -1170,6 +1171,41 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         directTabs: exists ? base.map((t) => (t.id === savedTab.id ? savedTab : t)) : [...base, savedTab],
       }
     })
+  },
+
+  async reorderTabs(projectId, botId, tabIds) {
+    const projId = projectId || DEFAULT_PROJECT_ID
+    const matches = (t: DirectTab) => t.botId === botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId
+    const reorderSlice = (allTabs: DirectTab[], desiredIds: string[]) => {
+      const scoped = allTabs.filter(matches)
+      const byId = new Map(scoped.map((t) => [t.id, t]))
+      const ordered: DirectTab[] = []
+      const seen = new Set<string>()
+      for (const id of desiredIds) {
+        const tab = byId.get(id)
+        if (tab && !seen.has(id)) {
+          ordered.push(tab)
+          seen.add(id)
+        }
+      }
+      for (const tab of scoped) {
+        if (!seen.has(tab.id)) ordered.push(tab)
+      }
+      let cursor = 0
+      const nextTabs = allTabs.map((t) => (matches(t) ? ordered[cursor++] : t))
+      return { nextTabs, orderedIds: ordered.map((t) => t.id) }
+    }
+
+    const prevScopedIds = get().directTabs.filter(matches).map((t) => t.id)
+    const { nextTabs, orderedIds } = reorderSlice(get().directTabs, tabIds)
+    if (orderedIds.length <= 1) return
+    set({ directTabs: nextTabs })
+    try {
+      await window.desktopApi.workspace.reorderTabs(projId, botId, orderedIds)
+    } catch (err) {
+      set((s) => ({ directTabs: reorderSlice(s.directTabs, prevScopedIds).nextTabs }))
+      throw err
+    }
   },
 
   async closeTab(botId, tabId, paneKey, nextPane) {

@@ -87,6 +87,13 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
     return hostStore.upsertTab(getStorageHost(), tab)
   })
 
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_REORDER_TABS,
+    async (_ev, projectId: string, botId: string, tabIds: string[]) => {
+      return hostStore.reorderTabs(getStorageHost(), projectId, botId, tabIds)
+    },
+  )
+
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CLOSE_TAB, async (_ev, botId: string, tabId: string) => {
     ptyManager.detach(tabId)
     orchestrator.btw.stopTab(tabId)

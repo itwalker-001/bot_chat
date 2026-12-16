@@ -382,6 +382,7 @@ export const IPC_CHANNELS = {
   WORKSPACE_DELETE_GROUP: 'workspace:deleteGroup',
   WORKSPACE_MARK_READ: 'workspace:markRead',
   WORKSPACE_UPSERT_TAB: 'workspace:upsertTab',
+  WORKSPACE_REORDER_TABS: 'workspace:reorderTabs',
   WORKSPACE_CLOSE_TAB: 'workspace:closeTab',
   WORKSPACE_LIST_SESSION_HISTORY: 'workspace:listSessionHistory',
   WORKSPACE_RESTORE_SESSION: 'workspace:restoreSession',
@@ -514,6 +515,7 @@ export interface DesktopApi {
     deleteGroup(groupId: string): Promise<void>
     markRead(conversationId: string): Promise<void>
     upsertTab(tab: DirectTab): Promise<DirectTab>
+    reorderTabs(projectId: string, botId: string, tabIds: string[]): Promise<void>
     closeTab(botId: string, tabId: string): Promise<void>
     listSessionHistory(input: { projectId: string; botId: string; query?: string }): Promise<SessionHistoryItem[]>
     restoreSession(botId: string, tabId: string): Promise<RestoredSessionResult | null>

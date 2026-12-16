@@ -85,6 +85,7 @@ export interface HostStore {
   deleteArtifact(host: HostConfig, artifactId: string): Promise<void>
   markRead(host: HostConfig, conversationId: string): Promise<void>
   upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab>
+  reorderTabs(host: HostConfig, projectId: string, botId: string, tabIds: string[]): Promise<void>
   closeTab(host: HostConfig, botId: string, tabId: string): Promise<void>
   listSessionHistory(
     host: HostConfig,
@@ -261,6 +262,10 @@ export class LocalSqliteHostStore implements HostStore {
 
   async upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab> {
     return tabsRepo.upsertTab(this.openDb(host), tab)
+  }
+
+  async reorderTabs(host: HostConfig, projectId: string, botId: string, tabIds: string[]): Promise<void> {
+    tabsRepo.reorderTabs(this.openDb(host), projectId, botId, tabIds)
   }
 
   async closeTab(host: HostConfig, botId: string, tabId: string): Promise<void> {
