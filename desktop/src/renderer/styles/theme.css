@@ -3172,7 +3172,8 @@ body.is-dragging-project * {
 }
 .composer-status-branch > span {
   min-width: 0;
-  line-height: 1;
+  /* overflow:hidden 用于省略号，行高过小会裁掉 y/g/p 等字母的下沿 */
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3395,8 +3396,10 @@ body.is-dragging-project * {
 }
 .composer-status-workspace {
   font-family: inherit;
-  max-width: 255px;
+  /* 空间足够时完整显示目录名，仅在状态栏拥挤时才靠 flex 收缩并省略 */
+  max-width: 440px;
 }
+.composer-status-workspace > span { flex: 0 1 auto; }
 .cwd-source {
   flex: none;
   white-space: nowrap;

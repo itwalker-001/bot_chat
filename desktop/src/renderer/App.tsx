@@ -2208,7 +2208,6 @@ export default function App() {
                 directory={{
                   source,
                   defaultCwd: defaultDirectory.cwd,
-                  projectCwd: activeProject?.rootPath?.trim(),
                   onFollow: () => setTabDirectory(tab),
                   onPick: () => pickTabDirectory(tab, effectiveCwd),
                   onOpenCli: () => openNewTab(botId, 'terminal', pane, { cwd: effectiveCwd, branch: tab.branch }),
@@ -2218,13 +2217,6 @@ export default function App() {
                 }}
                 onSelectWorktree={async (worktreePath, branch) => {
                   await setTabDirectory(tab, worktreePath, branch)
-                }}
-                onOpenWorktreeInNewTab={async (worktreePath, branch) => {
-                  await openNewTab(directBotId, 'chat', undefined, {
-                    title: branch || worktreePath.split(/[\\/]/).filter(Boolean).at(-1),
-                    cwd: worktreePath,
-                    branch,
-                  })
                 }}
               />
               <div

@@ -27,7 +27,6 @@ import { Tooltip } from './Tooltip'
 interface DirectoryActions {
   source: WorkingDirSource
   defaultCwd: string
-  projectCwd?: string
   onFollow: () => Promise<void>
   onPick: () => Promise<void>
   onOpenCli: () => Promise<string>
@@ -44,7 +43,6 @@ interface ComposerStatusBarProps {
   compact?: boolean
   onBranchChanged?: (branch: string) => void | Promise<void>
   onSelectWorktree?: (worktreePath: string, branch: string) => void | Promise<void>
-  onOpenWorktreeInNewTab?: (worktreePath: string, branch: string) => void | Promise<void>
 }
 
 function StatusSegmentView({
@@ -371,7 +369,6 @@ function GitWorkspacePopover({
   execHostId,
   hostReady,
   onSelectWorktree,
-  onOpenWorktreeInNewTab,
 }: {
   directory: DirectoryActions
   directoryError?: string
@@ -379,7 +376,6 @@ function GitWorkspacePopover({
   execHostId: string
   hostReady: boolean
   onSelectWorktree: (worktreePath: string, branch: string) => void | Promise<void>
-  onOpenWorktreeInNewTab?: (worktreePath: string, branch: string) => void | Promise<void>
 }) {
   const refreshGitBranch = useWorkspaceStore((s) => s.refreshGitBranch)
   const bumpStatusRefresh = useWorkspaceStore((s) => s.bumpStatusRefresh)
@@ -450,7 +446,7 @@ function GitWorkspacePopover({
     }
   }
 
-  async function handleCreate(openInNewTab: boolean) {
+  async function handleCreate() {
     const name = newDirectory.trim()
     if (!name || busy) return
     setCreating(true)
@@ -466,11 +462,7 @@ function GitWorkspacePopover({
         return
       }
       setNewDirectory('')
-      if (openInNewTab && onOpenWorktreeInNewTab) {
-        await onOpenWorktreeInNewTab(res.worktreePath, '')
-      } else {
-        await onSelectWorktree(res.worktreePath, '')
-      }
+      await onSelectWorktree(res.worktreePath, '')
       await refreshGitBranch(res.worktreePath, execHostId)
       bumpStatusRefresh()
       setOpen(false)
@@ -517,7 +509,6 @@ function GitWorkspacePopover({
 
   const worktrees = repoInfo?.worktrees ?? []
   const sourceLabel = workingDirLabels[directory.source]
-  const projectCwd = directory.projectCwd
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => {
@@ -565,26 +556,20 @@ function GitWorkspacePopover({
             </button></Tooltip>
           </div>
 
-          <code className="cwd-full-path">{cwd}</code>
-          {directory.source === 'tab' && <div className="cwd-full-path">Bot 默认目录：{directory.defaultCwd}</div>}
+          {!repoInfo?.isGitRepo && <code className="cwd-full-path">{cwd}</code>}
           {directoryError && <div className="git-branch-error">{directoryError}</div>}
           <div className="cwd-actions">
-            <button type="button" disabled={busy || directory.source !== 'tab'} title={directory.defaultCwd}
-              onClick={() => void runDirectoryAction(directory.onFollow)}>
-              {directory.source === 'tab' ? '恢复跟随 Bot' : '✓ 跟随 Bot'}
-            </button>
-            {projectCwd && projectCwd !== cwd && (
-              <button type="button" disabled={busy} title={projectCwd}
-                onClick={() => void runDirectoryAction(() => onSelectWorktree(projectCwd, ''))}>固定到项目目录</button>
+            {directory.source === 'tab' && (
+              <button type="button" disabled={busy} title={`Bot 默认目录：${directory.defaultCwd}`}
+                onClick={() => void runDirectoryAction(directory.onFollow)}>恢复跟随 Bot</button>
             )}
             <button type="button" disabled={busy || !hostReady} onClick={() => void runDirectoryAction(directory.onPick)}>选择独立目录…</button>
             <button type="button" disabled={busy || !hostReady || Boolean(directoryError)} onClick={() => void runDirectoryAction(directory.onOpenCli)}>在此打开 CLI</button>
-            <button type="button" disabled={busy} onClick={() => void runDirectoryAction(() => navigator.clipboard.writeText(cwd))}>复制路径</button>
           </div>
           {error && <div className="git-branch-error">{error}</div>}
           {!hostReady ? <div className="git-branch-empty">执行主机未连接</div> :
             !loading && !repoInfo?.isGitRepo && !error && !directoryError && <div className="git-branch-empty">当前目录不是 Git 仓库</div>}
-          {hostReady && repoInfo?.isGitRepo && <strong className="git-workspace-explanation">Git Worktree · 选择后固定到此标签页</strong>}
+          {hostReady && repoInfo?.isGitRepo && <strong className="git-workspace-explanation">Git Worktree</strong>}
           {hostReady && (loading || repoInfo?.isGitRepo) && <div className="git-branch-list">
             {loading ? (
               <div className="git-branch-empty">
@@ -632,7 +617,8 @@ function GitWorkspacePopover({
             <input
               type="text"
               className="git-wt-create-input"
-              placeholder="输入工作目录后缀…"
+              placeholder="新建 Worktree：输入后缀，回车创建"
+              title="从当前提交创建，目录名为「主目录-当前分支名-后缀」"
               aria-label="工作目录后缀"
               value={newDirectory}
               disabled={busy}
@@ -643,31 +629,20 @@ function GitWorkspacePopover({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && newDirectory.trim() && !busy) {
                   e.preventDefault()
-                  void handleCreate(false)
+                  void handleCreate()
                 }
               }}
             />
-            <small className="git-workspace-explanation">从当前提交创建，目录格式为「主目录-当前分支名-自定义后缀」。</small>
             <div className="git-wt-create-actions">
               <button
                 type="button"
                 className="git-wt-btn-primary"
                 disabled={!newDirectory.trim() || busy}
-                onClick={() => void handleCreate(false)}
+                onClick={() => void handleCreate()}
               >
                 {creating ? <Loader2 size={11} className="spin" /> : <Plus size={11} />}
                 创建并切换
               </button>
-              {onOpenWorktreeInNewTab && (
-                <button
-                  type="button"
-                  className="git-wt-btn-secondary"
-                  disabled={!newDirectory.trim() || busy}
-                  onClick={() => void handleCreate(true)}
-                >
-                  创建并在新标签页打开
-                </button>
-              )}
             </div>
           </div>}
         </Popover.Content>
@@ -687,7 +662,6 @@ export function ComposerStatusBar({
   compact = false,
   onBranchChanged,
   onSelectWorktree,
-  onOpenWorktreeInNewTab,
 }: ComposerStatusBarProps) {
   const trimmedCwd = cwd.trim()
   const modelKey = model?.trim() ?? ''
@@ -752,7 +726,6 @@ export function ComposerStatusBar({
               execHostId={execHostId}
               hostReady={hostReady}
               onSelectWorktree={onSelectWorktree}
-              onOpenWorktreeInNewTab={onOpenWorktreeInNewTab}
             />
           )}
           {branchName && <GitBranchSwitcher
