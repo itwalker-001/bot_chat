@@ -26,6 +26,7 @@ import type { EngineQuotaSnapshot, GitBranchInfo } from '@shared/composer-status
 import { buildApprovalCardFromEvent } from '@shared/interactions'
 import { nextSendableItems, type QueuedSend, type SendInput } from './send-queue'
 import { StreamDeltaBatcher } from './stream-batcher'
+import { formatRemoteReadError, retryRemoteRead } from './ssh-retry'
 import {
   appendMessagesToBuckets,
   applyStreamBatchToBuckets,
@@ -268,34 +269,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const pending = pendingBranchReads.get(key)
     if (pending) return pending
     const read = async () => {
-      const started = Date.now()
-      const delays = [300, 800]
-      for (let attempt = 0; ; attempt++) {
-        try {
-          const info = await window.desktopApi.git.currentBranch(trimmed, execHostId)
-          set((s) => ({ gitBranchByKey: { ...s.gitBranchByKey, [key]: info } }))
-          if (attempt) console.info('git:currentBranch recovered', execHostId, attempt, Date.now() - started)
-          return
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err)
-          const remote = execHostId !== 'local'
-          const transient = remote && /channel open failure: open failed|\b(?:ECONNRESET|ETIMEDOUT|EPIPE)\b|not connected|connection (?:lost|closed|reset)/i.test(message)
-          console.warn('git:currentBranch failed', execHostId, attempt + 1, Date.now() - started, err)
-          if (transient && attempt < delays.length) {
-            await new Promise(resolve => setTimeout(resolve, delays[attempt] + Math.random() * 100))
-            continue
-          }
-          set((s) => {
-            const cached = transient ? s.gitBranchByKey[key] : undefined
-            const directoryError = transient
-              ? cached?.isGitRepo ? '暂时无法更新，显示上次结果，请刷新重试' : '远程连接暂时不可用，请刷新重试'
-              : remote && /authentication failed|all configured authentication methods failed/i.test(message)
-                ? '远程认证失败，请检查主机配置'
-                : `无法检查工作目录：${message.replace(/^Error invoking remote method .*?: Error: /, '')}`
-            return { gitBranchByKey: { ...s.gitBranchByKey, [key]: { ...(cached ?? { isGitRepo: false }), directoryError } } }
+      try {
+        const info = await retryRemoteRead(execHostId, 'git:currentBranch', () =>
+          window.desktopApi.git.currentBranch(trimmed, execHostId),
+        )
+        set((s) => ({ gitBranchByKey: { ...s.gitBranchByKey, [key]: info } }))
+      } catch (err) {
+        set((s) => {
+          const cached = s.gitBranchByKey[key]
+          const hasCachedState = Boolean(cached && !cached.directoryError && (cached.isGitRepo || !cached.refreshError))
+          const formatted = formatRemoteReadError(execHostId, err, {
+            hasCache: hasCachedState,
+            fallbackPrefix: '无法检查工作目录：',
           })
-          return
-        }
+          if (formatted.transient) {
+            return {
+              gitBranchByKey: {
+                ...s.gitBranchByKey,
+                [key]: hasCachedState
+                  ? { ...cached!, refreshError: formatted.message }
+                  : { isGitRepo: false, refreshError: formatted.message },
+              },
+            }
+          }
+          return { gitBranchByKey: { ...s.gitBranchByKey, [key]: { isGitRepo: false, directoryError: formatted.message } } }
+        })
       }
     }
     const task = read().finally(() => { pendingBranchReads.delete(key) })

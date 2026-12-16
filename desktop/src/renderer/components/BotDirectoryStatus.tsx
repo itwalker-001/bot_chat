@@ -24,9 +24,11 @@ export function BotDirectoryStatus({ host, cwd, tabs, focusedTab, onFollowBot }:
 
   return (
     <div className="bot-cwd-status">
-      <div title={cwd} className={ready && branch?.directoryError ? 'field-error' : ''}>
+      <div title={cwd} className={ready && (branch?.directoryError || branch?.refreshError) ? 'field-error' : ''}>
         {!ready ? '主机未连接，目录待验证' : !branch ? '正在检查工作目录…' : branch.directoryError ||
-          (branch.isGitRepo ? `Git 仓库 · ${branch.branch}` : '未检测到 Git 分支')}
+          (branch.isGitRepo
+            ? `Git 仓库 · ${branch.branch}${branch.refreshError ? `（${branch.refreshError}）` : ''}`
+            : branch.refreshError || '未检测到 Git 分支')}
       </div>
       <div>{tabs.length - fixedCount} 个标签页跟随 Bot · {fixedCount} 个使用独立目录</div>
       {focusedTab?.cwd && (

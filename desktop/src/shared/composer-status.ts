@@ -53,6 +53,8 @@ export interface EngineQuotaSnapshot {
 
 export interface GitBranchInfo {
   directoryError?: string
+  /** Transient refresh failure while showing cached/previous state. */
+  refreshError?: string
   isGitRepo: boolean
   branch?: string
 }

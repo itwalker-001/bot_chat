@@ -78,11 +78,33 @@ function buildAuthConfig(host: HostConfig, creds: { password?: string; passphras
   }
 }
 
+const MAX_CONCURRENT_EXEC_PER_HOST = 4
+const CHANNEL_OPEN_RETRY_DELAYS_MS = [150, 400]
+const CHANNEL_OPEN_FAILURE_RE = /channel open failure/i
+
+class ChannelOpenFailureError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ChannelOpenFailureError'
+  }
+}
+
+interface ExecWaiter {
+  grant: () => void
+  cancel: () => void
+}
+
+interface HostExecSemaphore {
+  active: number
+  waiters: ExecWaiter[]
+}
+
 export class SshPool {
   private readonly hostsRegistry: HostsRegistry
   private readonly onStatus: (hostId: string, status: HostStatus, reason?: string) => void
   private readonly connections = new Map<string, ActiveSshEntry>()
   private readonly connecting = new Map<string, Promise<Client>>()
+  private readonly execSemaphores = new Map<string, HostExecSemaphore>()
   private readonly remotePaths = new Map<string, string>()
   private readonly remoteHomes = new Map<string, string>()
   private readonly syncFingerprints = new Map<string, string>()
@@ -678,32 +700,170 @@ export class SshPool {
     this.syncFingerprints.delete(`${hostId}:dir:${remoteRootDir}`)
   }
 
-  async execCommand(hostId: string, command: string, timeoutMs = 10_000): Promise<{ stdout: string; stderr: string; code: number }> {
-    const client = await this.connect(hostId)
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`SSH 命令超时: ${command.slice(0, 60)}`)), timeoutMs)
-      client.exec(command, (err, stream) => {
-        if (err) {
-          clearTimeout(timer)
-          reject(err)
-          return
+  private async withExecSlot<T>(
+    hostId: string,
+    deadline: number,
+    command: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    let sem = this.execSemaphores.get(hostId)
+    if (!sem) {
+      sem = { active: 0, waiters: [] }
+      this.execSemaphores.set(hostId, sem)
+    }
+    if (sem.active < MAX_CONCURRENT_EXEC_PER_HOST) {
+      sem.active += 1
+    } else {
+      const waitBudget = deadline - Date.now()
+      if (waitBudget <= 0) {
+        if (sem.active === 0 && sem.waiters.length === 0) this.execSemaphores.delete(hostId)
+        throw new Error(`SSH 命令超时: ${command.slice(0, 60)}`)
+      }
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        const waiter: ExecWaiter = {
+          grant: () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolve()
+          },
+          cancel: () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            const idx = sem!.waiters.indexOf(waiter)
+            if (idx >= 0) sem!.waiters.splice(idx, 1)
+            if (sem!.active === 0 && sem!.waiters.length === 0) this.execSemaphores.delete(hostId)
+            reject(new Error(`SSH 命令超时: ${command.slice(0, 60)}`))
+          },
         }
-        let stdout = ''
-        let stderr = ''
-        stream.setEncoding('utf-8')
-        stream.on('data', (chunk: string) => {
-          stdout += chunk
-        })
-        stream.stderr.setEncoding('utf-8')
-        stream.stderr.on('data', (chunk: string) => {
-          stderr += chunk
-        })
-        stream.on('close', (code: number | null) => {
-          clearTimeout(timer)
-          resolve({ stdout, stderr, code: code ?? 0 })
-        })
+        const timer = setTimeout(() => waiter.cancel(), waitBudget)
+        sem!.waiters.push(waiter)
       })
+    }
+    try {
+      return await fn()
+    } finally {
+      const next = sem.waiters.shift()
+      if (next) {
+        next.grant()
+      } else {
+        sem.active -= 1
+        if (sem.active === 0) this.execSemaphores.delete(hostId)
+      }
+    }
+  }
+
+  private execOnce(
+    client: Client,
+    command: string,
+    timeoutMs: number,
+  ): Promise<{ stdout: string; stderr: string; code: number }> {
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let activeStream: ClientChannel | undefined
+      const cleanup = () => {
+        clearTimeout(timer)
+        client.removeListener?.('close', onClientClose)
+      }
+      const finishError = (err: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+      const onClientClose = () => {
+        try {
+          activeStream?.close()
+          activeStream?.destroy()
+        } catch {
+          // ignore
+        }
+        finishError(new Error('SSH connection closed'))
+      }
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        try {
+          activeStream?.close()
+          activeStream?.destroy()
+        } catch {
+          // ignore cleanup errors on timed-out channels
+        }
+        reject(new Error(`SSH 命令超时: ${command.slice(0, 60)}`))
+      }, Math.max(1, timeoutMs))
+
+      client.once?.('close', onClientClose)
+
+      try {
+        client.exec(command, (err, stream) => {
+          if (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            finishError(CHANNEL_OPEN_FAILURE_RE.test(msg) ? new ChannelOpenFailureError(msg) : err)
+            return
+          }
+          if (settled) {
+            try {
+              stream.close()
+              stream.destroy()
+            } catch {
+              // ignore
+            }
+            return
+          }
+          activeStream = stream
+          let stdout = ''
+          let stderr = ''
+          stream.setEncoding('utf-8')
+          stream.on('data', (chunk: string) => {
+            stdout += chunk
+          })
+          stream.stderr.setEncoding('utf-8')
+          stream.stderr.on('data', (chunk: string) => {
+            stderr += chunk
+          })
+          stream.on('error', (streamErr: Error) => {
+            finishError(streamErr)
+          })
+          stream.on('close', (code: number | null) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve({ stdout, stderr, code: code ?? 0 })
+          })
+        })
+      } catch (syncErr) {
+        finishError(syncErr instanceof Error ? syncErr : new Error(String(syncErr)))
+      }
     })
+  }
+
+  async execCommand(hostId: string, command: string, timeoutMs = 10_000): Promise<{ stdout: string; stderr: string; code: number }> {
+    const deadline = Date.now() + timeoutMs
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // Connect before acquiring an exec slot so slow handshakes never starve active channels.
+        const client = await this.connect(hostId)
+        return await this.withExecSlot(hostId, deadline, command, () => {
+          const remaining = deadline - Date.now()
+          if (remaining <= 0) throw new Error(`SSH 命令超时: ${command.slice(0, 60)}`)
+          return this.execOnce(client, command, remaining)
+        })
+      } catch (err) {
+        // Only retry when client.exec failed to open a channel before the remote command started.
+        if (err instanceof ChannelOpenFailureError && attempt < CHANNEL_OPEN_RETRY_DELAYS_MS.length) {
+          const delay = CHANNEL_OPEN_RETRY_DELAYS_MS[attempt] + Math.random() * 80
+          if (Date.now() + delay < deadline) {
+            console.warn('SSH channel open failed, retrying', hostId, attempt + 1, err.message)
+            await new Promise((resolve) => setTimeout(resolve, delay))
+            continue
+          }
+        }
+        throw err
+      }
+    }
   }
 
   async execStream(hostId: string, command: string): Promise<ClientChannel> {

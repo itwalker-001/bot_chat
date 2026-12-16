@@ -120,10 +120,17 @@ export class GitWorktreeService {
     }
   }
 
+  private assertRemoteConnected(host: HostConfig): void {
+    if (host.kind === 'remote' && (!this.sshPool || !this.sshPool.isConnected(host.id))) {
+      throw new Error('SSH not connected')
+    }
+  }
+
   async getCurrentBranch(host: HostConfig, cwd: string): Promise<GitBranchInfo> {
     if (!cwd?.trim()) {
       return { isGitRepo: false }
     }
+    this.assertRemoteConnected(host)
     const res = await this.runGit(host, cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
     if (res.code === 72) {
       return { isGitRepo: false, directoryError: `工作目录不可用，请检查路径和访问权限：${cwd}` }
@@ -233,7 +240,7 @@ export class GitWorktreeService {
         error: res.stderr.trim() || res.stdout.trim() || '切换分支失败',
       }
     }
-    const info = await this.getCurrentBranch(host, input.cwd)
+    const info = await this.getCurrentBranch(host, input.cwd).catch(() => ({ isGitRepo: false, branch: undefined }))
     return {
       ok: true,
       branch: info.branch ?? branch,
@@ -244,8 +251,10 @@ export class GitWorktreeService {
     if (!cwd?.trim()) {
       return { isGitRepo: false, worktrees: [] }
     }
+    this.assertRemoteConnected(host)
     const rootRes = await this.runGit(host, cwd, ['rev-parse', '--show-toplevel'])
     if (rootRes.code !== 0 || !rootRes.stdout.trim()) {
+      this.assertRemoteConnected(host)
       return { isGitRepo: false, worktrees: [] }
     }
     const repoRoot = rootRes.stdout.trim()
@@ -253,6 +262,9 @@ export class GitWorktreeService {
     const currentBranch = branchRes.code === 0 ? branchRes.stdout.trim().replace(/^refs\/heads\//, '') : 'HEAD'
 
     const listRes = await this.runGit(host, repoRoot, ['worktree', 'list', '--porcelain'])
+    if (listRes.code !== 0) {
+      this.assertRemoteConnected(host)
+    }
     const worktrees = listRes.code === 0 ? parseWorktreeList(listRes.stdout) : []
 
     return {

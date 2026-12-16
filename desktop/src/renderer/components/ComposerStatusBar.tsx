@@ -22,6 +22,13 @@ import type { GitRepoInfo } from '@shared/ipc'
 import { workingDirLabels, type WorkingDirSource } from '@shared/bot-cwd'
 import type { EngineId } from '@shared/types'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
+import {
+  formatRemoteReadError,
+  isAbortError,
+  isTransientRemoteError,
+  retryRemoteRead,
+  stripIpcErrorPrefix,
+} from '../store/ssh-retry'
 import { Tooltip } from './Tooltip'
 
 interface DirectoryActions {
@@ -120,37 +127,79 @@ function GitBranchSwitcher({
   const [occupiedLocalBranches, setOccupiedLocalBranches] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [error, setError] = useState('')
+  const [stale, setStale] = useState(false)
+  const hasCachedBranchesRef = useRef(false)
+  const loadReqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const loadBranches = useCallback(async () => {
     if (!cwd || !hostReady) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const reqId = ++loadReqRef.current
     setLoading(true)
     setError('')
     try {
-      const res = await window.desktopApi.git.listBranches(cwd, execHostId)
+      const res = await retryRemoteRead(
+        execHostId,
+        'git:listBranches',
+        () => window.desktopApi.git.listBranches(cwd, execHostId),
+        { signal: controller.signal },
+      )
+      if (reqId !== loadReqRef.current || controller.signal.aborted) return
       if (res.ok) {
+        hasCachedBranchesRef.current = true
+        setStale(false)
         setBranches(res.branches)
         setOccupiedLocalBranches(res.occupiedLocalBranches ?? [])
       } else {
-        setBranches([])
-        setOccupiedLocalBranches([])
-        setError(res.error ?? '读取分支列表失败')
+        const errMsg = res.error ?? '读取分支列表失败'
+        if (isTransientRemoteError(execHostId, errMsg) && hasCachedBranchesRef.current) {
+          setStale(true)
+          setError('暂时无法更新，显示上次结果，请刷新重试')
+        } else {
+          hasCachedBranchesRef.current = false
+          setStale(false)
+          setBranches([])
+          setOccupiedLocalBranches([])
+          setError(errMsg)
+        }
       }
     } catch (err) {
-      setBranches([])
-      setOccupiedLocalBranches([])
-      setError(err instanceof Error ? err.message : '读取分支列表失败')
+      if (isAbortError(err) || reqId !== loadReqRef.current || controller.signal.aborted) return
+      const formatted = formatRemoteReadError(execHostId, err, {
+        hasCache: hasCachedBranchesRef.current,
+        fallbackMessage: '读取分支列表失败',
+      })
+      if (formatted.transient && hasCachedBranchesRef.current) {
+        setStale(true)
+      } else {
+        hasCachedBranchesRef.current = false
+        setStale(false)
+        setBranches([])
+        setOccupiedLocalBranches([])
+      }
+      setError(formatted.message)
     } finally {
-      setLoading(false)
+      if (reqId === loadReqRef.current) setLoading(false)
     }
   }, [cwd, execHostId, hostReady])
 
   useEffect(() => {
-    if (open) {
+    if (open && hostReady) {
       setQuery('')
-      setError('')
       void loadBranches()
+    } else {
+      abortRef.current?.abort()
+      loadReqRef.current += 1
+      setLoading(false)
     }
-  }, [open, loadBranches])
+    return () => {
+      abortRef.current?.abort()
+      loadReqRef.current += 1
+    }
+  }, [open, hostReady, loadBranches])
 
   const trimmedQuery = query.trim()
   const lowerQuery = trimmedQuery.toLowerCase()
@@ -165,16 +214,16 @@ function GitBranchSwitcher({
       ? remotes.filter((b) => b.name.toLowerCase().includes(lowerQuery))
       : remotes
     const exactLocalExists = locals.some((b) => b.name === trimmedQuery) || occupiedLocalBranches.includes(trimmedQuery)
-    const validNewName = !loading && !error && Boolean(trimmedQuery) && !trimmedQuery.startsWith('-') && !/\s/.test(trimmedQuery) && !exactLocalExists
+    const validNewName = !loading && !error && !stale && Boolean(trimmedQuery) && !trimmedQuery.startsWith('-') && !/\s/.test(trimmedQuery) && !exactLocalExists
     return {
       localBranches: filteredLocals,
       remoteBranches: filteredRemotes,
       canCreateNew: validNewName,
     }
-  }, [branches, occupiedLocalBranches, loading, error, lowerQuery, trimmedQuery])
+  }, [branches, occupiedLocalBranches, loading, error, stale, lowerQuery, trimmedQuery])
 
   async function handleSelect(entry: { branch: string; isRemote?: boolean; create?: boolean }) {
-    if (switchingBranch || loading) return
+    if (switchingBranch || loading || stale) return
     if (!entry.create && !entry.isRemote && branches.some((branch) => branch.current && branch.name === entry.branch)) {
       setOpen(false)
       return
@@ -199,7 +248,7 @@ function GitBranchSwitcher({
         setError(res.error ?? '切换分支失败')
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换分支失败')
+      setError(err instanceof Error ? stripIpcErrorPrefix(err.message) : '切换分支失败')
     } finally {
       setSwitchingBranch(null)
     }
@@ -243,10 +292,10 @@ function GitBranchSwitcher({
               disabled={Boolean(switchingBranch)}
               onChange={(e) => {
                 setQuery(e.target.value)
-                setError('')
+                if (!stale) setError('')
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !switchingBranch) {
+                if (e.key === 'Enter' && !switchingBranch && !stale) {
                   e.preventDefault()
                   if (loading || occupiedLocalBranches.includes(trimmedQuery)) return
                   if (localBranches.length === 1 && !canCreateNew) {
@@ -269,10 +318,12 @@ function GitBranchSwitcher({
             </button></Tooltip>
           </div>
 
-          {error && <div className="git-branch-error">{error}</div>}
+          {(!hostReady ? '执行主机未连接' : error) && (
+            <div className="git-branch-error">{!hostReady ? '执行主机未连接' : error}</div>
+          )}
 
           <div className="git-branch-list">
-            {loading ? (
+            {loading && branches.length === 0 ? (
               <div className="git-branch-empty">
                 <Loader2 size={12} className="spin" /> 加载分支中…
               </div>
@@ -288,7 +339,7 @@ function GitBranchSwitcher({
                           key={`local:${b.name}`}
                           type="button"
                           className={`git-branch-item ${b.current ? 'is-current' : ''}`}
-                          disabled={Boolean(switchingBranch)}
+                          disabled={Boolean(switchingBranch) || stale}
                           onClick={() => void handleSelect({ branch: b.name })}
                         >
                           <GitBranch size={12} className="git-branch-item-icon" />
@@ -314,7 +365,7 @@ function GitBranchSwitcher({
                           key={`remote:${b.name}`}
                           type="button"
                           className="git-branch-item is-remote"
-                          disabled={Boolean(switchingBranch)}
+                          disabled={Boolean(switchingBranch) || stale}
                           onClick={() => void handleSelect({ branch: b.name, isRemote: true })}
                         >
                           <GitBranch size={12} className="git-branch-item-icon" />
@@ -365,6 +416,7 @@ function directoryName(directory: string): string {
 function GitWorkspacePopover({
   directory,
   directoryError,
+  refreshError,
   cwd,
   execHostId,
   hostReady,
@@ -372,6 +424,7 @@ function GitWorkspacePopover({
 }: {
   directory: DirectoryActions
   directoryError?: string
+  refreshError?: string
   cwd: string
   execHostId: string
   hostReady: boolean
@@ -383,32 +436,70 @@ function GitWorkspacePopover({
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [repoInfo, setRepoInfo] = useState<GitRepoInfo | null>(null)
+  const [stale, setStale] = useState(false)
   const [newDirectory, setNewDirectory] = useState('')
   const [creating, setCreating] = useState(false)
   const [removingPath, setRemovingPath] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const repoInfoRef = useRef<GitRepoInfo | null>(null)
+  const loadReqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const [selecting, setSelecting] = useState(false)
   const busy = creating || selecting || Boolean(removingPath)
 
   const loadRepo = useCallback(async (targetCwd: string) => {
     if (!targetCwd || !hostReady) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const reqId = ++loadReqRef.current
     setLoading(true)
     setError('')
     try {
-      const info = await window.desktopApi.git.inspect(targetCwd, execHostId)
+      const info = await retryRemoteRead(
+        execHostId,
+        'git:inspect',
+        () => window.desktopApi.git.inspect(targetCwd, execHostId),
+        { signal: controller.signal },
+      )
+      if (reqId !== loadReqRef.current || controller.signal.aborted) return
+      repoInfoRef.current = info
       setRepoInfo(info)
+      setStale(false)
       if (info.error) setError(info.error)
     } catch (err) {
-      setRepoInfo(null)
-      setError(err instanceof Error ? err.message : '读取 Worktree 信息失败')
+      if (isAbortError(err) || reqId !== loadReqRef.current || controller.signal.aborted) return
+      const hasCache = Boolean(repoInfoRef.current)
+      const formatted = formatRemoteReadError(execHostId, err, {
+        hasCache,
+        fallbackMessage: '读取 Worktree 信息失败',
+      })
+      if (formatted.transient && hasCache) {
+        setStale(true)
+      } else {
+        repoInfoRef.current = null
+        setRepoInfo(null)
+        setStale(false)
+      }
+      setError(formatted.message)
     } finally {
-      setLoading(false)
+      if (reqId === loadReqRef.current) setLoading(false)
     }
   }, [execHostId, hostReady])
 
   useEffect(() => {
-    if (open && hostReady) void loadRepo(cwd)
+    if (open && hostReady) {
+      void loadRepo(cwd)
+    } else {
+      abortRef.current?.abort()
+      loadReqRef.current += 1
+      setLoading(false)
+    }
+    return () => {
+      abortRef.current?.abort()
+      loadReqRef.current += 1
+    }
   }, [open, cwd, hostReady, loadRepo])
 
   async function runDirectoryAction(action: () => unknown) {
@@ -418,7 +509,7 @@ function GitWorkspacePopover({
       await action()
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(err instanceof Error ? stripIpcErrorPrefix(err.message) : String(err))
     } finally {
       setSelecting(false)
     }
@@ -440,7 +531,7 @@ function GitWorkspacePopover({
       bumpStatusRefresh()
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换工作目录失败')
+      setError(err instanceof Error ? stripIpcErrorPrefix(err.message) : '切换工作目录失败')
     } finally {
       setSelecting(false)
     }
@@ -448,7 +539,7 @@ function GitWorkspacePopover({
 
   async function handleCreate() {
     const name = newDirectory.trim()
-    if (!name || busy) return
+    if (!name || busy || stale) return
     setCreating(true)
     setError('')
     try {
@@ -467,7 +558,7 @@ function GitWorkspacePopover({
       bumpStatusRefresh()
       setOpen(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建 Worktree 失败')
+      setError(err instanceof Error ? stripIpcErrorPrefix(err.message) : '创建 Worktree 失败')
     } finally {
       setCreating(false)
     }
@@ -475,7 +566,7 @@ function GitWorkspacePopover({
 
   async function handleRemove(worktreePath: string) {
     const repoRoot = repoInfo?.repoRoot
-    if (!repoRoot || busy) return
+    if (!repoRoot || busy || stale) return
     setRemovingPath(worktreePath)
     setError('')
     try {
@@ -501,7 +592,7 @@ function GitWorkspacePopover({
       bumpStatusRefresh()
       await loadRepo(removingCurrent ? mainEntry?.path || repoRoot : cwd)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '移除 Worktree 失败')
+      setError(err instanceof Error ? stripIpcErrorPrefix(err.message) : '移除 Worktree 失败')
     } finally {
       setRemovingPath(null)
     }
@@ -509,6 +600,7 @@ function GitWorkspacePopover({
 
   const worktrees = repoInfo?.worktrees ?? []
   const sourceLabel = workingDirLabels[directory.source]
+  const statusError = directoryError || refreshError
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => {
@@ -516,7 +608,7 @@ function GitWorkspacePopover({
       setOpen(next)
     }}>
       <Tooltip
-        content={directoryError || `${sourceLabel}：${cwd}`}
+        content={statusError || `${sourceLabel}：${cwd}`}
         description={directory.source === 'tab' ? `Bot 默认目录：${directory.defaultCwd}` : '随 Bot 配置更新'}
       >
         <Popover.Trigger asChild>
@@ -557,7 +649,7 @@ function GitWorkspacePopover({
           </div>
 
           {!repoInfo?.isGitRepo && <code className="cwd-full-path">{cwd}</code>}
-          {directoryError && <div className="git-branch-error">{directoryError}</div>}
+          {statusError && <div className="git-branch-error">{statusError}</div>}
           <div className="cwd-actions">
             {directory.source === 'tab' && (
               <button type="button" disabled={busy} title={`Bot 默认目录：${directory.defaultCwd}`}
@@ -566,12 +658,14 @@ function GitWorkspacePopover({
             <button type="button" disabled={busy || !hostReady} onClick={() => void runDirectoryAction(directory.onPick)}>选择独立目录…</button>
             <button type="button" disabled={busy || !hostReady || Boolean(directoryError)} onClick={() => void runDirectoryAction(directory.onOpenCli)}>在此打开 CLI</button>
           </div>
-          {error && <div className="git-branch-error">{error}</div>}
+          {(!hostReady ? '执行主机未连接' : error) && (
+            <div className="git-branch-error">{!hostReady ? '执行主机未连接' : error}</div>
+          )}
           {!hostReady ? <div className="git-branch-empty">执行主机未连接</div> :
-            !loading && !repoInfo?.isGitRepo && !error && !directoryError && <div className="git-branch-empty">当前目录不是 Git 仓库</div>}
+            !loading && !repoInfo?.isGitRepo && !error && !statusError && <div className="git-branch-empty">当前目录不是 Git 仓库</div>}
           {hostReady && repoInfo?.isGitRepo && <strong className="git-workspace-explanation">Git Worktree</strong>}
-          {hostReady && (loading || repoInfo?.isGitRepo) && <div className="git-branch-list">
-            {loading ? (
+          {hostReady && ((loading && !repoInfo) || repoInfo?.isGitRepo) && <div className="git-branch-list">
+            {loading && !repoInfo ? (
               <div className="git-branch-empty">
                 <Loader2 size={12} className="spin" /> 读取工作树中…
               </div>
@@ -601,7 +695,7 @@ function GitWorkspacePopover({
                       <Tooltip content="移除此 Worktree"><button
                         type="button"
                         className="git-wt-remove-btn"
-                        disabled={busy}
+                        disabled={busy || stale}
                         onClick={() => void handleRemove(wt.path)}
                       >
                         {isRemoving ? <Loader2 size={11} className="spin" /> : <Trash2 size={11} />}
@@ -621,13 +715,13 @@ function GitWorkspacePopover({
               title="从当前提交创建，目录名为「主目录-当前分支名-后缀」"
               aria-label="工作目录后缀"
               value={newDirectory}
-              disabled={busy}
+              disabled={busy || stale}
               onChange={(e) => {
                 setNewDirectory(e.target.value)
-                setError('')
+                if (!stale) setError('')
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && newDirectory.trim() && !busy) {
+                if (e.key === 'Enter' && newDirectory.trim() && !busy && !stale) {
                   e.preventDefault()
                   void handleCreate()
                 }
@@ -637,7 +731,7 @@ function GitWorkspacePopover({
               <button
                 type="button"
                 className="git-wt-btn-primary"
-                disabled={!newDirectory.trim() || busy}
+                disabled={!newDirectory.trim() || busy || stale}
                 onClick={() => void handleCreate()}
               >
                 {creating ? <Loader2 size={11} className="spin" /> : <Plus size={11} />}
@@ -710,7 +804,7 @@ export function ComposerStatusBar({
       {(directory || showGroupDirectory || branchName) && (
         <div className="composer-status-left">
           {showGroupDirectory && (
-            <Tooltip content={`${groupDirectoryLabel}：${trimmedCwd}`}>
+            <Tooltip content={branchInfo?.directoryError || branchInfo?.refreshError || `${groupDirectoryLabel}：${trimmedCwd}`}>
               <span className="composer-status-branch composer-status-workspace">
                 <Folder size={11} /> <span>{branchInfo?.directoryError ? '⚠ 目录不可用' : directoryName(trimmedCwd)}</span>
               </span>
@@ -722,6 +816,7 @@ export function ComposerStatusBar({
               key={`worktree:${branchKey}`}
               directory={directory}
               directoryError={branchInfo?.directoryError}
+              refreshError={branchInfo?.refreshError}
               cwd={trimmedCwd}
               execHostId={execHostId}
               hostReady={hostReady}

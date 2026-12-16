@@ -31,7 +31,7 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
   ipcMain.handle(IPC_CHANNELS.GIT_CURRENT_BRANCH, async (_ev, cwd: string, hostId?: string) => {
     const execHost = await resolveExecHost(hostId)
     if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
-      return { isGitRepo: false }
+      throw new Error('SSH not connected')
     }
     return gitWorktree.getCurrentBranch(execHost, cwd)
   })
