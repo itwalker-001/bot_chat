@@ -95,6 +95,52 @@ test('Antigravity model discovery uses the execution host proxy', async (t) => {
   assert.match(command, /export AGY_CLI_DISABLE_AUTO_UPDATE=.*true/)
 })
 
+test('Antigravity quota lookup uses the execution host proxy', async (t) => {
+  const commands = []
+  const adapter = new AgyAdapter({
+    isConnected: () => true,
+    async resolveRemotePath() { return '' },
+    async execCommand(hostId, command) {
+      commands.push({ hostId, command })
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          command: {
+            name: 'usage',
+            data: {
+              groups: [{
+                name: 'Gemini Models',
+                buckets: [
+                  { id: 'gemini-5h', name: 'Five Hour Limit Remaining', remaining_fraction: 0.88 },
+                  { id: 'gemini-weekly', name: 'Weekly Limit Remaining', remaining_fraction: 0.91 },
+                ],
+              }],
+            },
+          },
+        }),
+      }
+    },
+  }, {
+    getResolvedConfig: () => ({ officialEnabled: true, activeProfileId: 'official', relays: [] }),
+  })
+  t.after(() => adapter.disposeAll())
+  const snap = await adapter.getQuotaUsage(
+    { id: 'remote', kind: 'remote', agentProxyUrl: proxyA, remoteNoProxy: 'localhost,.internal' },
+    'official:gemini-4-neon',
+    true,
+  )
+  assert.equal(snap.available, true)
+  assert.deepEqual(snap.segments?.map((s) => s.label), ['5h', '7d'])
+  assert.equal(commands.length, 1)
+  const [{ hostId, command }] = commands
+  assert.equal(hostId, 'remote')
+  assert.match(command, /usage/)
+  for (const key of keys) assert.ok(command.includes('export ' + key + '='))
+  assert.ok(command.includes(proxyA))
+  assert.match(command, /export NO_PROXY=.*localhost,\.internal/)
+  assert.match(command, /export AGY_CLI_DISABLE_AUTO_UPDATE=.*true/)
+})
+
 class TestAdapter extends BaseAgentAdapter {
   getCapabilities() { return { hotModelSwitch: false } }
   async buildSpawnSpec(input) {
