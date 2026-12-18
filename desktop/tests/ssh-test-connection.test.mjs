@@ -100,3 +100,49 @@ test('key authentication through ProxyJump closes both temporary clients even on
   await assert.rejects(pool.testConnection({ ...input, passphrase: 'invalid' }), /invalid passphrase/)
   assert.equal(closed, 4)
 })
+
+test('password auth falls back to keyboard-interactive for servers like ESXi', { timeout: 10000 }, async t => {
+  const { registry } = makeRegistry(t)
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const server = new ssh2.Server({ hostKeys: [privateKey.export({ type: 'pkcs1', format: 'pem' })] })
+  let accepted = 0
+  let promptCalls = 0
+  const clients = new Set()
+  server.on('connection', client => {
+    clients.add(client)
+    client.on('close', () => clients.delete(client))
+    client.on('authentication', ctx => {
+      if (ctx.method !== 'keyboard-interactive') {
+        return ctx.reject(['publickey', 'keyboard-interactive'])
+      }
+      if (ctx.username !== 'test') return ctx.reject(['publickey', 'keyboard-interactive'])
+      ctx.prompt('Password: ', answers => {
+        promptCalls++
+        if (answers[0] === 'fixture') {
+          accepted++
+          ctx.accept()
+        } else {
+          ctx.reject(['publickey', 'keyboard-interactive'])
+        }
+      })
+    })
+  })
+  const pool = new SshPool(registry, () => {})
+  t.after(() => {
+    pool.disconnectAll()
+    for (const client of clients) client.end()
+    server.close()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const input = { ...draft, port: String(server.address().port), password: 'fixture' }
+  await pool.testConnection(input)
+  const { host } = registry.upsert(input)
+  await pool.connect(host.id)
+  assert.equal(accepted, 2)
+  await assert.rejects(
+    pool.testConnection({ ...input, id: host.id, password: 'wrong' }),
+    /authentication methods failed/,
+  )
+  assert.equal(promptCalls, 3)
+})

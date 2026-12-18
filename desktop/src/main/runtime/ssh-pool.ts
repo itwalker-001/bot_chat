@@ -71,7 +71,10 @@ type Credentials = { password?: string; passphrase?: string }
 
 function buildAuthConfig(host: ConnectionSettings, creds: Credentials): Partial<ConnectConfig> {
   if (host.authMethod === 'password') {
-    return { password: creds.password }
+    return {
+      password: creds.password,
+      tryKeyboard: creds.password !== undefined,
+    }
   }
   const keyPath = expandTilde(host.keyPath || '~/.ssh/id_ed25519')
   if (!fs.existsSync(keyPath)) {
@@ -81,6 +84,19 @@ function buildAuthConfig(host: ConnectionSettings, creds: Credentials): Partial<
     privateKey: fs.readFileSync(keyPath),
     ...(creds.passphrase ? { passphrase: creds.passphrase } : {}),
   }
+}
+
+function attachKeyboardInteractive(client: Client, password?: string): void {
+  if (password === undefined) return
+  let answered = false
+  client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+    if (!prompts.length || answered) {
+      finish([])
+      return
+    }
+    answered = true
+    finish(prompts.map(() => password))
+  })
 }
 
 const MAX_CONCURRENT_EXEC_PER_HOST = 4
@@ -193,10 +209,12 @@ export class SshPool {
 
     try {
       const authCfg = buildAuthConfig(host, creds)
+      const kbdPassword = host.authMethod === 'password' ? creds.password : undefined
 
       if (host.proxyJump?.trim()) {
         const jump = parseProxyJump(host.proxyJump)
         jumpClient = new Client()
+        attachKeyboardInteractive(jumpClient, kbdPassword)
         await new Promise<void>((resolve, reject) => {
           jumpClient!
             .once('ready', () => resolve())
@@ -222,6 +240,7 @@ export class SshPool {
         })
       }
 
+      attachKeyboardInteractive(client, kbdPassword)
       await new Promise<void>((resolve, reject) => {
         client
           .once('ready', () => resolve())
