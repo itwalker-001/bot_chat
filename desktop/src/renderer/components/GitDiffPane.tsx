@@ -1,4 +1,5 @@
-import { MultiFileDiff, type FileContents } from '@pierre/diffs/react'
+import { MultiFileDiff, Virtualizer, WorkerPoolContextProvider, type FileContents } from '@pierre/diffs/react'
+import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 import {
   AlertCircle,
   Check,
@@ -17,10 +18,27 @@ import {
   WrapText,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GitChangeEntry, GitFileDiffResult } from '../../shared/git-changes'
 import { DiffLineStats, getGitEntryKey } from './GitChangesSidebar'
 import { Tooltip } from './Tooltip'
+
+const AUTO_EXPAND_THRESHOLD = 5
+const AUTO_EXPAND_INITIAL_COUNT = 3
+const WORD_DIFF_MAX_CHARS = 120_000
+
+const DIFF_WORKER_POOL_OPTIONS = {
+  workerFactory: () => new DiffWorker(),
+  poolSize: 2,
+  totalASTLRUCacheSize: 20,
+}
+
+const DIFF_HIGHLIGHTER_OPTIONS = {
+  theme: {
+    dark: 'github-dark-default' as const,
+    light: 'github-light-default' as const,
+  },
+}
 
 export interface GitDiffPaneState {
   scopeKey?: string
@@ -66,7 +84,7 @@ function splitPathPrefix(filePath: string): { prefix: string; fileName: string }
   return { prefix: filePath.slice(0, idx + 1), fileName: filePath.slice(idx + 1) }
 }
 
-function PierreDiffContent({
+const PierreDiffContent = memo(function PierreDiffContent({
   diff,
   diffStyle,
   wordWrap,
@@ -77,6 +95,9 @@ function PierreDiffContent({
   wordWrap: boolean
   themeMode: 'light' | 'dark'
 }) {
+  const totalChars = (diff.oldContent?.length ?? 0) + (diff.newContent?.length ?? 0)
+  const disableWordDiff = totalChars > WORD_DIFF_MAX_CHARS
+
   const options = useMemo(
     () => ({
       diffStyle,
@@ -87,10 +108,32 @@ function PierreDiffContent({
       themeType: themeMode,
       overflow: wordWrap ? ('wrap' as const) : ('scroll' as const),
       disableFileHeader: true,
-      lineDiffType: 'word' as const,
+      lineDiffType: disableWordDiff ? ('none' as const) : ('word' as const),
       hunkSeparators: 'line-info' as const,
     }),
-    [diffStyle, wordWrap, themeMode],
+    [diffStyle, wordWrap, themeMode, disableWordDiff],
+  )
+
+  const oldFile: FileContents | null = useMemo(
+    () =>
+      diff.oldContent !== undefined
+        ? {
+            name: diff.oldPath || diff.path,
+            contents: diff.oldContent,
+          }
+        : null,
+    [diff.oldPath, diff.path, diff.oldContent],
+  )
+
+  const newFile: FileContents | null = useMemo(
+    () =>
+      diff.newContent !== undefined
+        ? {
+            name: diff.path,
+            contents: diff.newContent,
+          }
+        : null,
+    [diff.path, diff.newContent],
   )
 
   if (diff.kind === 'too-large') {
@@ -139,22 +182,6 @@ function PierreDiffContent({
     )
   }
 
-  const oldFile: FileContents | null =
-    diff.oldContent !== undefined
-      ? {
-          name: diff.oldPath || diff.path,
-          contents: diff.oldContent,
-        }
-      : null
-
-  const newFile: FileContents | null =
-    diff.newContent !== undefined
-      ? {
-          name: diff.path,
-          contents: diff.newContent,
-        }
-      : null
-
   if (!oldFile && !newFile) {
     return (
       <div className="git-diff-notice">
@@ -174,9 +201,9 @@ function PierreDiffContent({
       )}
     </div>
   )
-}
+})
 
-export function GitDiffPane({
+export const GitDiffPane = memo(function GitDiffPane({
   state,
   cwd,
   hostId,
@@ -194,9 +221,31 @@ export function GitDiffPane({
   const [diffStyle, setDiffStyle] = useState<'unified' | 'split'>('unified')
   const [wordWrap, setWordWrap] = useState(false)
   const [loadedMap, setLoadedMap] = useState<Record<string, LoadedDiffState>>({})
-  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => new Set())
+  const [collapsedState, setCollapsedState] = useState<{ scopeSig: string; keys: Set<string> }>(() => ({
+    scopeSig: '',
+    keys: new Set(),
+  }))
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const requestIdRef = useRef(0)
+  const loadedMapRef = useRef(loadedMap)
+  loadedMapRef.current = loadedMap
+
+  const scopeSig = useMemo(
+    () =>
+      state.open
+        ? `${cwd}|${hostId ?? ''}|${state.mode}|${state.entries.map((e) => getGitEntryKey(e)).join(',')}`
+        : '',
+    [state.open, state.mode, state.entries, cwd, hostId],
+  )
+
+  const collapsedKeys = useMemo(() => {
+    if (!state.open) return new Set<string>()
+    if (collapsedState.scopeSig === scopeSig) return collapsedState.keys
+    if (state.mode === 'all' && state.entries.length > AUTO_EXPAND_THRESHOLD) {
+      return new Set(state.entries.slice(AUTO_EXPAND_INITIAL_COUNT).map((e) => getGitEntryKey(e)))
+    }
+    return new Set<string>()
+  }, [state.open, state.mode, state.entries, scopeSig, collapsedState])
 
   const loadEntryDiff = useCallback(
     async (entry: GitChangeEntry) => {
@@ -235,15 +284,46 @@ export function GitDiffPane({
     [cwd, hostId],
   )
 
+  // Release cached file contents & base64 images when the pane closes or scope changes.
+  useEffect(() => {
+    if (!state.open) {
+      requestIdRef.current++
+      setLoadedMap({})
+      setCollapsedState({ scopeSig: '', keys: new Set() })
+      return
+    }
+    const activeKeys = new Set(state.entries.map((e) => getGitEntryKey(e)))
+    setLoadedMap((prev) => {
+      const next: Record<string, LoadedDiffState> = {}
+      let changed = false
+      for (const [k, v] of Object.entries(prev)) {
+        if (activeKeys.has(k)) next[k] = v
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [state.open, state.entries, cwd, hostId])
+
+  // Load only currently expanded entries; force reload on explicit refresh or scope change.
+  const prevRefreshSigRef = useRef('')
   useEffect(() => {
     if (!state.open || !cwd || state.entries.length === 0) return
+    const refreshSig = `${scopeSig}|${refreshTick}`
+    const isForceRefresh = prevRefreshSigRef.current !== refreshSig
+    prevRefreshSigRef.current = refreshSig
+
     const currentReq = ++requestIdRef.current
     let cancelled = false
 
     const run = async () => {
-      // Load sequentially in small batches to keep SSH/local responsive
-      const entries = state.entries.slice(0, 40)
-      for (const entry of entries) {
+      const targets = state.entries.filter((entry) => {
+        const key = getGitEntryKey(entry)
+        if (collapsedKeys.has(key)) return false
+        if (isForceRefresh) return true
+        const existing = loadedMapRef.current[key]
+        return !existing || (!existing.loading && !existing.result && !existing.error)
+      })
+      for (const entry of targets) {
         if (cancelled || requestIdRef.current !== currentReq) return
         await loadEntryDiff(entry)
       }
@@ -252,7 +332,7 @@ export function GitDiffPane({
     return () => {
       cancelled = true
     }
-  }, [state.open, state.entries, cwd, hostId, refreshTick, loadEntryDiff])
+  }, [state.open, state.entries, scopeSig, collapsedKeys, cwd, hostId, refreshTick, loadEntryDiff])
 
   if (!state.open) return null
 
@@ -276,18 +356,19 @@ export function GitDiffPane({
 
   const toggleCollapseAll = () => {
     if (allCollapsed) {
-      setCollapsedKeys(new Set())
+      setCollapsedState({ scopeSig, keys: new Set() })
     } else {
-      setCollapsedKeys(new Set(entries.map((e) => getGitEntryKey(e))))
+      setCollapsedState({ scopeSig, keys: new Set(entries.map((e) => getGitEntryKey(e))) })
     }
   }
 
   const toggleSection = (key: string) => {
-    setCollapsedKeys((prev) => {
-      const next = new Set(prev)
+    setCollapsedState((prev) => {
+      const base = prev.scopeSig === scopeSig ? prev.keys : collapsedKeys
+      const next = new Set(base)
       if (next.has(key)) next.delete(key)
       else next.add(key)
-      return next
+      return { scopeSig, keys: next }
     })
   }
 
@@ -400,92 +481,97 @@ export function GitDiffPane({
         </div>
       </div>
 
-      <div className="git-diff-scroll">
-        {entries.length === 0 ? (
-          <div className="git-diff-empty">
-            <FileDiff size={24} />
-            <strong>当前范围已无文件改动</strong>
-            <span>可能已提交、撤销，或工作区已清理干净。</span>
-          </div>
-        ) : (
-          entries.map((entry) => {
-            const key = getGitEntryKey(entry)
-            const loaded = loadedMap[key]
-            const collapsed = collapsedKeys.has(key)
-            const { prefix, fileName } = splitPathPrefix(entry.path)
-            const added = entry.added ?? loaded?.result?.added
-            const removed = entry.removed ?? loaded?.result?.removed
+      <WorkerPoolContextProvider
+        poolOptions={DIFF_WORKER_POOL_OPTIONS}
+        highlighterOptions={DIFF_HIGHLIGHTER_OPTIONS}
+      >
+        <Virtualizer className="git-diff-scroll" contentClassName="git-diff-scroll-content">
+          {entries.length === 0 ? (
+            <div className="git-diff-empty">
+              <FileDiff size={24} />
+              <strong>当前范围已无文件改动</strong>
+              <span>可能已提交、撤销，或工作区已清理干净。</span>
+            </div>
+          ) : (
+            entries.map((entry) => {
+              const key = getGitEntryKey(entry)
+              const loaded = loadedMap[key]
+              const collapsed = collapsedKeys.has(key)
+              const { prefix, fileName } = splitPathPrefix(entry.path)
+              const added = entry.added ?? loaded?.result?.added
+              const removed = entry.removed ?? loaded?.result?.removed
 
-            return (
-              <div className="git-diff-section" key={key}>
-                <div
-                  className="git-diff-section-header"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => toggleSection(key)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      toggleSection(key)
-                    }
-                  }}
-                >
-                  <span className="git-diff-section-chevron">
-                    {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                  </span>
-                  <Tooltip content={entry.path}><span className="git-diff-section-path" >
-                    {prefix && <span className="git-diff-path-prefix">{prefix}</span>}
-                    <span className="git-diff-path-file">{fileName}</span>
-                  </span></Tooltip>
+              return (
+                <div className="git-diff-section" key={key}>
                   <div
-                    className="git-diff-section-right"
-                    onClick={(e) => e.stopPropagation()}
+                    className="git-diff-section-header"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggleSection(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        toggleSection(key)
+                      }
+                    }}
                   >
-                    <DiffLineStats added={added} removed={removed} />
-                    <Tooltip content={copiedKey === key ? '已复制路径' : '复制文件路径'}><button
-                      type="button"
-                      className="git-row-action-btn"
-                      onClick={() => void handleCopyPath(entry.path, key)}
+                    <span className="git-diff-section-chevron">
+                      {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                    </span>
+                    <Tooltip content={entry.path}><span className="git-diff-section-path" >
+                      {prefix && <span className="git-diff-path-prefix">{prefix}</span>}
+                      <span className="git-diff-path-file">{fileName}</span>
+                    </span></Tooltip>
+                    <div
+                      className="git-diff-section-right"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      {copiedKey === key ? <Check size={12} /> : <Copy size={12} />}
-                    </button></Tooltip>
+                      <DiffLineStats added={added} removed={removed} />
+                      <Tooltip content={copiedKey === key ? '已复制路径' : '复制文件路径'}><button
+                        type="button"
+                        className="git-row-action-btn"
+                        onClick={() => void handleCopyPath(entry.path, key)}
+                      >
+                        {copiedKey === key ? <Check size={12} /> : <Copy size={12} />}
+                      </button></Tooltip>
+                    </div>
                   </div>
-                </div>
 
-                {!collapsed && (
-                  <div className="git-diff-section-body">
-                    {!loaded || loaded.loading ? (
-                      <div className="git-diff-loading">
-                        <Loader2 size={14} className="spin-icon" />
-                        <span>正在加载 Diff...</span>
-                      </div>
-                    ) : loaded.error ? (
-                      <div className="git-diff-error">
-                        <AlertCircle size={14} />
-                        <span>{loaded.error}</span>
-                        <button
-                          type="button"
-                          className="git-empty-action"
-                          onClick={() => void loadEntryDiff(entry)}
-                        >
-                          重试
-                        </button>
-                      </div>
-                    ) : loaded.result ? (
-                      <PierreDiffContent
-                        diff={loaded.result}
-                        diffStyle={diffStyle}
-                        wordWrap={wordWrap}
-                        themeMode={themeMode}
-                      />
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            )
-          })
-        )}
-      </div>
+                  {!collapsed && (
+                    <div className="git-diff-section-body">
+                      {!loaded || loaded.loading ? (
+                        <div className="git-diff-loading">
+                          <Loader2 size={14} className="spin-icon" />
+                          <span>正在加载 Diff...</span>
+                        </div>
+                      ) : loaded.error ? (
+                        <div className="git-diff-error">
+                          <AlertCircle size={14} />
+                          <span>{loaded.error}</span>
+                          <button
+                            type="button"
+                            className="git-empty-action"
+                            onClick={() => void loadEntryDiff(entry)}
+                          >
+                            重试
+                          </button>
+                        </div>
+                      ) : loaded.result ? (
+                        <PierreDiffContent
+                          diff={loaded.result}
+                          diffStyle={diffStyle}
+                          wordWrap={wordWrap}
+                          themeMode={themeMode}
+                        />
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </Virtualizer>
+      </WorkerPoolContextProvider>
     </section>
   )
-}
+})

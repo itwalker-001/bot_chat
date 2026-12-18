@@ -4445,6 +4445,11 @@ body.is-dragging-tab * {
   line-height: 1.2;
 }
 
+.composer-queue-head .is-error-icon {
+  color: var(--danger-text);
+  flex: none;
+}
+
 .activity-spinner.is-paused svg {
   animation: none;
   opacity: 0.45;
@@ -4492,21 +4497,29 @@ body.is-dragging-tab * {
   white-space: nowrap;
 }
 
-.composer-queue-badge {
+.composer-queue-status {
   flex: none;
-  font-size: 10px;
-  font-weight: 550;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
   color: var(--text-muted);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1px 5px;
+}
+
+.composer-queue-status.is-sending {
+  color: var(--accent-text);
+}
+
+.composer-queue-status.is-error {
+  color: var(--danger-text);
 }
 
 .composer-queue-item-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex: none;
 }
 
@@ -4525,6 +4538,11 @@ body.is-dragging-tab * {
   font-weight: 540;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.queue-item-btn.is-icon {
+  width: 22px;
+  padding: 0;
 }
 
 .queue-item-btn:hover {
@@ -10088,6 +10106,10 @@ body.is-dragging-tab * {
   min-height: 0;
   overflow: auto;
   background: var(--bg-app);
+}
+
+.git-diff-scroll-content {
+  min-height: 100%;
 }
 
 .git-diff-empty {

@@ -4,6 +4,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import {
+  AlertCircle,
   ArrowRight,
   BookOpen,
   Bot,
@@ -12,6 +13,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Clock,
   Code2,
   Columns2,
   Copy,
@@ -1597,15 +1599,65 @@ export default function App() {
     )
   }
 
+  function editQueuedMessage(item: (typeof sendQueue)[number]) {
+    if (item.status === 'sending') return
+    const key = item.input.tabId ?? item.input.conversationId
+    store.cancelQueuedMessage(item.id)
+    if (item.input.text) {
+      setDrafts((ds) => {
+        const existing = ds[key] ?? ''
+        const next = existing.trim() ? `${item.input.text}\n${existing}` : item.input.text
+        return { ...ds, [key]: next }
+      })
+      resetInputHistory(key)
+    }
+    if (item.input.attachments?.length) {
+      setPendingAttachments((prev) => {
+        const existing = prev[key] ?? []
+        const seen = new Set(existing.map((a) => a.id))
+        const merged = [...existing, ...item.input.attachments!.filter((a) => !seen.has(a.id))]
+        return { ...prev, [key]: merged }
+      })
+    }
+    if (item.input.targetHostIds?.length) {
+      setSelectedTargetHosts((prev) => {
+        const existing = prev[key] ?? []
+        const merged = Array.from(new Set([...existing, ...item.input.targetHostIds!]))
+        return { ...prev, [key]: merged }
+      })
+    }
+    if (!item.input.tabId && item.input.pinnedArtifacts?.length) {
+      setPinnedArtifacts((prev) => {
+        const existing = prev[item.input.conversationId] ?? []
+        const seen = new Set(existing.map((a) => a.id))
+        const merged = [...existing, ...item.input.pinnedArtifacts!.filter((a) => !seen.has(a.id))]
+        return { ...prev, [item.input.conversationId]: merged }
+      })
+    }
+    requestAnimationFrame(() => {
+      const input = item.input.tabId ? directInputRefs.current[item.input.tabId] : groupInputRef.current
+      if (!input) return
+      input.focus()
+      const pos = input.value.length
+      input.setSelectionRange(pos, pos)
+    })
+  }
+
   function renderSendQueue(conversationId: string, tabId?: string) {
     const queue = sendQueue.filter((q) => q.hostId === activeHostId &&
-      q.input.conversationId === conversationId && q.input.tabId === tabId)
+      q.input.conversationId === conversationId && q.input.tabId === tabId &&
+      q.status !== 'sending')
     if (!queue.length) return null
+    const hasWaiting = queue.some((q) => q.status === 'waiting')
     return (
       <div className="composer-queue" role="region" aria-label="待发送消息">
         <div className="composer-queue-head">
-          <ActivitySpinner size={12} />
-          <span>待发送 {queue.length} 条 · 当前回复结束后按顺序发送</span>
+          {hasWaiting ? <ActivitySpinner size={12} /> : <AlertCircle size={12} className="is-error-icon" />}
+          <span>
+            {hasWaiting
+              ? `待发送 ${queue.length} 条 · 当前回复结束后按顺序发送`
+              : `发送失败 ${queue.length} 条 · 可重试或退回编辑`}
+          </span>
         </div>
         <div className="composer-queue-list">
           {queue.map((item, index) => (
@@ -1615,18 +1667,36 @@ export default function App() {
                 {item.input.text || '附件消息'}
                 {item.input.attachments?.length ? `（${item.input.attachments.length} 个附件）` : ''}
               </span></Tooltip>
-              <Tooltip content={item.error}><span className="composer-queue-badge" >
-                {item.status === 'error' ? '发送失败' : item.status === 'sending' ? '发送中' : '等待中'}
-              </span></Tooltip>
-              {item.status !== 'sending' && (
-                <span className="composer-queue-item-actions">
-                  {item.status === 'error' && (
-                    <button className="queue-item-btn is-primary" onClick={() => store.retryQueuedMessage(item.id)}>重试</button>
-                  )}
-                  <button className="queue-item-btn is-danger" aria-label="移除待发送消息"
-                    onClick={() => store.cancelQueuedMessage(item.id)}><X size={12} /></button>
+              <Tooltip content={item.status === 'error' ? (item.error || '发送失败') : '等待中'}>
+                <span
+                  className={`composer-queue-status is-${item.status}`}
+                  aria-label={item.status === 'error' ? '发送失败' : '等待中'}
+                >
+                  {item.status === 'error' ? <AlertCircle size={13} /> : <Clock size={12} />}
                 </span>
-              )}
+              </Tooltip>
+              <span className="composer-queue-item-actions">
+                {item.status === 'error' && (
+                  <Tooltip content="重试发送"><button
+                    type="button"
+                    className="queue-item-btn is-icon is-primary"
+                    aria-label="重试发送"
+                    onClick={() => store.retryQueuedMessage(item.id)}
+                  ><RotateCw size={12} /></button></Tooltip>
+                )}
+                <Tooltip content="退回输入框编辑"><button
+                  type="button"
+                  className="queue-item-btn is-icon"
+                  aria-label="退回输入框编辑"
+                  onClick={() => editQueuedMessage(item)}
+                ><Pencil size={12} /></button></Tooltip>
+                <Tooltip content="移除待发送消息"><button
+                  type="button"
+                  className="queue-item-btn is-icon is-danger"
+                  aria-label="移除待发送消息"
+                  onClick={() => store.cancelQueuedMessage(item.id)}
+                ><X size={12} /></button></Tooltip>
+              </span>
             </div>
           ))}
         </div>
