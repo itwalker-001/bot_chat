@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { normalizeRemoteAgentProxyUrl, normalizeRemoteNoProxy } from '../../shared/network-proxy'
+import { canReuseSshCredentials } from '../../shared/ssh-credentials'
 import type { HostConfig, HostStatus } from '../../shared/types'
 import type { HostProfilePatch, UpsertHostInput } from '../../shared/ipc'
 
@@ -177,6 +178,10 @@ export class HostsRegistry {
       const idx = this.state.hosts.findIndex((h) => h.id === input.id)
       if (idx >= 0) {
         const prev = this.state.hosts[idx]
+        const reuse = canReuseSshCredentials(prev, input)
+        if (!reuse && input.authMethod === 'password' && !input.password?.trim()) {
+          throw new Error('连接信息已变更，请重新输入密码')
+        }
         const updated: StoredHostRecord = {
           ...prev,
           name,
@@ -188,7 +193,7 @@ export class HostsRegistry {
           keyPath: input.authMethod === 'key' ? input.keyPath?.trim() : undefined,
           hasPassphrase:
             input.authMethod === 'key'
-              ? Boolean(input.passphrase?.trim()) || Boolean(prev.hasPassphrase)
+              ? Boolean(input.passphrase?.trim()) || (reuse && Boolean(prev.hasPassphrase))
               : false,
           encryptedPassword:
             input.authMethod === 'password'
@@ -200,7 +205,7 @@ export class HostsRegistry {
             input.authMethod === 'key'
               ? input.passphrase?.trim()
                 ? this.cipher.encrypt(input.passphrase.trim())
-                : prev.encryptedPassphrase
+                : reuse ? prev.encryptedPassphrase : undefined
               : undefined,
           proxyJump: input.proxyJump?.trim() || undefined,
           agentProxyUrl: prev.kind === 'remote'

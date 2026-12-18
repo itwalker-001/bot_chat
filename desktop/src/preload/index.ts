@@ -41,6 +41,7 @@ const desktopApi: DesktopApi = {
     upsert: (input) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_UPSERT, input),
     remove: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_REMOVE, hostId),
     updateProfile: (hostId, patch) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_UPDATE_PROFILE, hostId, patch),
+    testConnection: (input) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_TEST_CONNECTION, input),
     connect: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_CONNECT, hostId),
     disconnect: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_DISCONNECT, hostId),
     onStatusChange: (cb) => {

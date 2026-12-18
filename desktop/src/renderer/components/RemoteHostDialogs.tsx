@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   ChevronDown,
@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import type { UpsertHostInput } from '../../shared/ipc'
+import { canReuseSshCredentials } from '../../shared/ssh-credentials'
 import { normalizeRemoteAgentProxyUrl, normalizeRemoteNoProxy } from '../../shared/network-proxy'
 import type { AuthMethod, HostConfig, Project } from '../../shared/types'
 import type { ConfirmDialogState } from './BotSkillsDialog'
@@ -67,6 +68,8 @@ export function RemoteHostDialogs({
   const [remoteNoProxy, setRemoteNoProxy] = useState('')
   const [connKeepAlive, setConnKeepAlive] = useState('30')
   const [connError, setConnError] = useState('')
+  const [testState, setTestState] = useState<'idle' | 'testing' | 'success'>('idle')
+  const testId = useRef(0)
   const [connAdvancedOpen, setConnAdvancedOpen] = useState(false)
 
   useEffect(() => {
@@ -108,14 +111,56 @@ export function RemoteHostDialogs({
 
   const editingHostId = editingHost?.id ?? null
   const connPreview = `${connUser.trim() || 'user'}@${connHost.trim() || 'host'}:${connPort.trim() || '22'}`
+  const draft: UpsertHostInput = {
+    id: editingHostId ?? undefined,
+    name: connAlias.trim() || connHost.trim(),
+    host: connHost.trim(),
+    port: connPort.trim() || '22',
+    username: connUser.trim(),
+    authMethod: connAuth,
+    password: connAuth === 'password' ? connPassword.trim() || undefined : undefined,
+    keyPath: connAuth === 'key' ? connKeyPath.trim() : undefined,
+    passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
+    proxyJump: connProxyJump.trim() || undefined,
+    keepAliveSec: connKeepAlive.trim() || undefined,
+  }
+  const reuseCredentials = canReuseSshCredentials(editingHost, draft)
   const canSubmitConnection = Boolean(
-    connHost.trim() &&
-      connUser.trim() &&
-      (connAuth === 'password' ? Boolean(editingHostId) || Boolean(connPassword.trim()) : connKeyPath.trim()),
+    draft.host && draft.username && testState !== 'testing' &&
+      (connAuth === 'password' ? reuseCredentials || draft.password : draft.keyPath),
   )
+
+  // Ignore late results after the dialog closes or the user changes the draft.
+  useEffect(() => {
+    testId.current++
+    setTestState('idle')
+    setConnError('')
+  }, [connectOpen, editingHostId, connHost, connPort, connUser, connAuth, connPassword, connKeyPath, connPassphrase, connProxyJump, connKeepAlive])
+
+  async function testConnection() {
+    if (!canSubmitConnection) return
+    const id = ++testId.current
+    setTestState('testing')
+    setConnError('')
+    try {
+      const result = await window.desktopApi.hosts.testConnection(draft)
+      if (id !== testId.current) return
+      if (!result.ok) throw new Error(result.error)
+      setTestState('success')
+    } catch (err) {
+      if (id !== testId.current) return
+      setTestState('idle')
+      setConnError(`连接失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
 
   async function submitConnection() {
     if (!canSubmitConnection) return
+    setTestState('idle')
+    if (!/^\d+$/.test(draft.port) || Number(draft.port) < 1 || Number(draft.port) > 65535) {
+      setConnError('SSH 端口应为 1–65535 的整数')
+      return
+    }
     const proxy = normalizeRemoteAgentProxyUrl(agentProxyUrl)
     if (!proxy.ok) {
       setConnError(proxy.message)
@@ -129,19 +174,9 @@ export function RemoteHostDialogs({
     setConnError('')
     try {
       await onUpsertHost({
-        id: editingHostId ?? undefined,
-        name: connAlias.trim() || connHost.trim(),
-        host: connHost.trim(),
-        port: connPort.trim() || '22',
-        username: connUser.trim(),
-        authMethod: connAuth,
-        password: connAuth === 'password' ? connPassword.trim() || undefined : undefined,
-        keyPath: connAuth === 'key' ? connKeyPath.trim() : undefined,
-        passphrase: connAuth === 'key' ? connPassphrase.trim() || undefined : undefined,
-        proxyJump: connProxyJump.trim() || undefined,
+        ...draft,
         agentProxyUrl: proxy.value,
         remoteNoProxy: noProxy.value,
-        keepAliveSec: connKeepAlive.trim() || undefined,
       })
       onConnectOpenChange(false)
     } catch (err) {
@@ -372,7 +407,7 @@ export function RemoteHostDialogs({
                       aria-label="密码"
                       type={showConnPassword ? 'text' : 'password'}
                       className="field-input mono-input"
-                      placeholder={editingHostId ? '留空则保留原密码' : '输入登录密码'}
+                      placeholder={reuseCredentials ? '留空则保留原密码' : editingHostId ? '连接信息已变更，请重新输入密码' : '输入登录密码'}
                       value={connPassword}
                       onChange={(e) => setConnPassword(e.target.value)}
                       onKeyDown={(e) => {
@@ -423,7 +458,7 @@ export function RemoteHostDialogs({
                         aria-label="私钥口令（可选）"
                         type={showConnPassphrase ? 'text' : 'password'}
                         className="field-input mono-input"
-                        placeholder="私钥口令 Passphrase（可选）"
+                        placeholder={reuseCredentials && editingHost?.hasPassphrase ? '留空则保留原私钥口令' : '私钥口令 Passphrase（可选）'}
                         value={connPassphrase}
                         onChange={(e) => setConnPassphrase(e.target.value)}
                         onKeyDown={(e) => {
@@ -477,8 +512,6 @@ export function RemoteHostDialogs({
                   逗号分隔；留空沿用远端 NO_PROXY。保存后下一轮聊天生效，已打开的终端需重开。
                 </p>
               </div>
-            </div>
-            <div className="connect-advanced">
               <button
                 type="button"
                 className="advanced-toggle"
@@ -531,7 +564,16 @@ export function RemoteHostDialogs({
               )}
             </div>
             <div className="connect-footer">
-              {connError && <p className="field-hint is-error connect-error">{connError}</p>}
+              {connError && <p role="alert" className="field-hint is-error connect-result">{connError}</p>}
+              {testState === 'success' && <p role="status" className="field-hint is-ok connect-result">SSH 连接成功</p>}
+              <button
+                type="button"
+                className="connect-test"
+                disabled={!canSubmitConnection}
+                onClick={() => void testConnection()}
+              >
+                <Plug size={14} /> {testState === 'testing' ? '测试中…' : '测试连接'}
+              </button>
               <Dialog.Close asChild>
                 <button type="button" className="connect-cancel">
                   取消

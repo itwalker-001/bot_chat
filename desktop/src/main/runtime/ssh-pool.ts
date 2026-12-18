@@ -2,6 +2,8 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import type { UpsertHostInput } from '../../shared/ipc'
+import { canReuseSshCredentials } from '../../shared/ssh-credentials'
 import type { HostConfig, HostStatus } from '../../shared/types'
 import { expandTilde } from './path-resolver'
 import type { HostsRegistry } from '../storage/hosts-registry'
@@ -64,7 +66,10 @@ function parseProxyJump(spec: string): { username: string; host: string; port: n
   return { username, host: rest, port: 22 }
 }
 
-function buildAuthConfig(host: HostConfig, creds: { password?: string; passphrase?: string }): Partial<ConnectConfig> {
+type ConnectionSettings = Pick<HostConfig, 'host' | 'port' | 'username' | 'authMethod' | 'keyPath' | 'proxyJump' | 'keepAliveSec'>
+type Credentials = { password?: string; passphrase?: string }
+
+function buildAuthConfig(host: ConnectionSettings, creds: Credentials): Partial<ConnectConfig> {
   if (host.authMethod === 'password') {
     return { password: creds.password }
   }
@@ -152,20 +157,37 @@ export class SshPool {
     }
   }
 
-  private async establish(host: HostConfig): Promise<Client> {
-    this.hostsRegistry.setStatus(host.id, 'connecting')
-    this.onStatus(host.id, 'connecting')
-
-    const creds = this.hostsRegistry.getDecryptedCredentials(host.id)
-    const keepaliveSec = Math.max(5, Number(host.keepAliveSec || '30') || 30)
-    const targetPort = Number(host.port || '22') || 22
-    const targetHost = host.host?.trim()
-    if (!targetHost) {
-      this.hostsRegistry.setStatus(host.id, 'disconnected')
-      this.onStatus(host.id, 'disconnected', '主机地址为空')
-      throw new Error('远程主机地址不能为空')
+  /** Authenticate the draft on a separate transport, never touching live sessions. */
+  async testConnection(input: UpsertHostInput): Promise<void> {
+    if (!input.username.trim()) throw new Error('用户名不能为空')
+    const isPassword = input.authMethod === 'password'
+    if (!isPassword && !input.keyPath?.trim()) throw new Error('请选择 SSH 私钥文件')
+    let secret = (isPassword ? input.password : input.passphrase)?.trim()
+    if (!secret && input.id && canReuseSshCredentials(this.hostsRegistry.getHost(input.id), input)) {
+      const saved = this.hostsRegistry.getDecryptedCredentials(input.id)
+      secret = isPassword ? saved.password : saved.passphrase
     }
+    if (isPassword && !secret) throw new Error('请重新输入登录密码')
+    const { client, jumpClient } = await this.openConnection(
+      { ...input, username: input.username.trim(), keyPath: input.keyPath?.trim() },
+      isPassword ? { password: secret } : { passphrase: secret },
+    )
+    try {
+      client.end()
+    } finally {
+      jumpClient?.end()
+    }
+  }
 
+  private async openConnection(host: ConnectionSettings, creds: Credentials): Promise<ActiveSshEntry> {
+    const keepaliveSec = Math.max(5, Number(host.keepAliveSec || '30') || 30)
+    const port = host.port?.trim() || '22'
+    const targetPort = Number(port)
+    if (!/^\d+$/.test(port) || targetPort < 1 || targetPort > 65535) throw new Error('SSH 端口应为 1–65535 的整数')
+    const targetHost = host.host?.trim()
+    if (!targetHost) throw new Error('远程主机地址不能为空')
+
+    const client = new Client()
     let jumpClient: Client | undefined
     let sock: ClientChannel | undefined
 
@@ -178,7 +200,8 @@ export class SshPool {
         await new Promise<void>((resolve, reject) => {
           jumpClient!
             .once('ready', () => resolve())
-            .once('error', (err) => reject(new Error(`跳板机连接失败：${err.message}`)))
+            .once('close', () => reject(new Error('跳板机连接已关闭')))
+            .on('error', (err) => reject(new Error(`跳板机连接失败：${err.message}`)))
             .connect({
               host: jump.host,
               port: jump.port,
@@ -190,18 +213,20 @@ export class SshPool {
             })
         })
         sock = await new Promise<ClientChannel>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('ProxyJump 转发超时')), 15_000)
           jumpClient!.forwardOut('127.0.0.1', 0, targetHost, targetPort, (err, stream) => {
+            clearTimeout(timer)
             if (err) reject(new Error(`ProxyJump 转发失败：${err.message}`))
             else resolve(stream)
           })
         })
       }
 
-      const client = new Client()
       await new Promise<void>((resolve, reject) => {
         client
           .once('ready', () => resolve())
-          .once('error', (err) => reject(err))
+          .once('close', () => reject(new Error('SSH 认证完成前连接已关闭')))
+          .on('error', reject)
           .connect({
             ...(sock ? { sock } : { host: targetHost, port: targetPort }),
             username: host.username || 'root',
@@ -212,6 +237,20 @@ export class SshPool {
           })
       })
 
+      return { client, jumpClient }
+    } catch (err) {
+      client.end()
+      jumpClient?.end()
+      throw err
+    }
+  }
+
+  private async establish(host: HostConfig): Promise<Client> {
+    this.hostsRegistry.setStatus(host.id, 'connecting')
+    this.onStatus(host.id, 'connecting')
+    try {
+      const creds = this.hostsRegistry.getDecryptedCredentials(host.id)
+      const { client, jumpClient } = await this.openConnection(host, creds)
       client.on('close', () => {
         if (this.connections.get(host.id)?.client === client) {
           this.connections.delete(host.id)
@@ -237,7 +276,6 @@ export class SshPool {
       this.onStatus(host.id, 'connected')
       return client
     } catch (err) {
-      jumpClient?.end()
       const msg = err instanceof Error ? err.message : String(err)
       this.hostsRegistry.setStatus(host.id, 'disconnected')
       this.onStatus(host.id, 'disconnected', msg)

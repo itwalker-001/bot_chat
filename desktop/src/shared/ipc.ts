@@ -360,6 +360,7 @@ export const IPC_CHANNELS = {
   HOSTS_UPSERT: 'hosts:upsert',
   HOSTS_REMOVE: 'hosts:remove',
   HOSTS_UPDATE_PROFILE: 'hosts:updateProfile',
+  HOSTS_TEST_CONNECTION: 'hosts:testConnection',
   HOSTS_CONNECT: 'hosts:connect',
   HOSTS_DISCONNECT: 'hosts:disconnect',
   HOSTS_STATUS_CHANGED: 'hosts:statusChanged',
@@ -480,6 +481,7 @@ export interface DesktopApi {
     list(): Promise<{ hosts: HostConfig[]; activeHostId: string }>
     switch(hostId: string): Promise<{ hosts: HostConfig[]; activeHostId: string; snapshot: HostDbSnapshot }>
     upsert(input: UpsertHostInput): Promise<{ host: HostConfig; hosts: HostConfig[]; activeHostId: string; snapshot?: HostDbSnapshot }>
+    testConnection(input: UpsertHostInput): Promise<{ ok: true } | { ok: false; error: string }>
     remove(hostId: string): Promise<{ hosts: HostConfig[]; activeHostId: string; snapshot: HostDbSnapshot }>
     updateProfile(hostId: string, patch: HostProfilePatch): Promise<{ host: HostConfig; hosts: HostConfig[] }>
     connect(hostId: string): Promise<{ status: HostStatus; error?: string }>

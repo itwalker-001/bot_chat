@@ -56,6 +56,21 @@ export function registerHostIpcHandlers(ctx: IpcRegisterContext): void {
     },
   )
 
+  ipcMain.handle(IPC_CHANNELS.HOSTS_TEST_CONNECTION, async (_ev, input: UpsertHostInput) => {
+    try {
+      await sshPool.testConnection(input)
+      return { ok: true }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return {
+        ok: false,
+        error: message
+          .replace('All configured authentication methods failed', 'SSH 认证失败，请检查用户名和密码或私钥')
+          .replace('Timed out while waiting for handshake', 'SSH 握手超时'),
+      }
+    }
+  })
+
   // Real ssh2 connect / disconnect
   ipcMain.handle(IPC_CHANNELS.HOSTS_CONNECT, async (_ev, hostId: string) => {
     const target = hostsRegistry.getHost(hostId)

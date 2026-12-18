@@ -55,6 +55,7 @@ import {
 } from 'lucide-react'
 import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
 import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
+import { MAX_ATTACHMENT_BYTES, formatAttachmentSize } from '@shared/attachment-limits'
 import {
   DEFAULT_PROJECT_ID,
   SKILL_CURATOR_BOT_ID,
@@ -206,6 +207,8 @@ export default function App() {
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, MessageAttachment[]>>({})
   const [composerLightbox, setComposerLightbox] = useState<{ src: string; name: string } | null>(null)
   const [dragOverKey, setDragOverKey] = useState<string | null>(null)
+  const [attachmentNotice, setAttachmentNotice] = useState<{ key: string; text: string } | null>(null)
+  const attachmentNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [showMembers, setShowMembers] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('bot-chat-details-open')
@@ -1353,10 +1356,22 @@ export default function App() {
     })
   }
 
+  function showAttachmentNotice(key: string, text: string) {
+    if (attachmentNoticeTimer.current) clearTimeout(attachmentNoticeTimer.current)
+    setAttachmentNotice({ key, text })
+    attachmentNoticeTimer.current = setTimeout(() => setAttachmentNotice(null), 6000)
+  }
+
   async function addFilesToComposer(key: string, files: File[]) {
     const saved: MessageAttachment[] = []
+    const tooLarge: string[] = []
+    const failed: string[] = []
     for (const file of files) {
-      if (file.size > 20 * 1024 * 1024) continue
+      const displayName = file.name || '未命名文件'
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        tooLarge.push(`${displayName}（${formatAttachmentSize(file.size)}）`)
+        continue
+      }
       try {
         const base64 = await readFileAsBase64(file)
         const att = await store.saveAttachment({
@@ -1366,9 +1381,13 @@ export default function App() {
         })
         saved.push(att)
       } catch {
-        // ignore individual file read errors
+        failed.push(displayName)
       }
     }
+    const notices: string[] = []
+    if (tooLarge.length) notices.push(`拖拽或粘贴时，单个文件不能超过 ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)}。如需添加，请点击附件按钮选择。已跳过：${tooLarge.join('、')}`)
+    if (failed.length) notices.push(`读取失败：${failed.join('、')}`)
+    if (notices.length) showAttachmentNotice(key, notices.join('；'))
     if (saved.length > 0) {
       setPendingAttachments((prev) => ({
         ...prev,
@@ -1407,9 +1426,17 @@ export default function App() {
   }
 
   function renderPendingAttachments(key: string) {
-    const list = pendingAttachments[key]
-    if (!list?.length) return null
+    const list = pendingAttachments[key] ?? []
+    const notice = attachmentNotice?.key === key ? attachmentNotice.text : null
+    if (!list.length && !notice) return null
     return (
+      <>
+      {notice && (
+        <div className="composer-attach-notice" role="alert">
+          <span>{notice}</span>
+          <button type="button" aria-label="关闭提示" onClick={() => setAttachmentNotice(null)}><X size={11} /></button>
+        </div>
+      )}
       <div className="composer-attachments">
         {list.map((att) => (
           <div className={`composer-attach-item ${att.kind === 'image' ? 'is-image' : ''}`} key={att.id}>
@@ -1438,6 +1465,7 @@ export default function App() {
           </div>
         ))}
       </div>
+      </>
     )
   }
 
