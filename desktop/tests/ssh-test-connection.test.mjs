@@ -146,3 +146,98 @@ test('password auth falls back to keyboard-interactive for servers like ESXi', {
   )
   assert.equal(promptCalls, 3)
 })
+
+test('SshPool auto-reconnects after unexpected drop when host comes back online', { timeout: 5000 }, async t => {
+  const { registry } = makeRegistry(t)
+  const { host } = registry.upsert({ ...draft, password: 'fixture' })
+  const statuses = []
+  let attempts = 0
+  let firstClient
+  class MockClient extends EventEmitter {
+    connect() {
+      attempts++
+      queueMicrotask(() => {
+        if (attempts === 1) {
+          firstClient = this
+          this.emit('ready')
+        } else if (attempts <= 3) {
+          this.emit('error', new Error('connect ECONNREFUSED 127.0.0.1:22'))
+        } else {
+          this.emit('ready')
+        }
+      })
+    }
+    end() {}
+  }
+  const { SshPool: Pool } = loadTs('../src/main/runtime/ssh-pool.ts', { mocks: { ssh2: { Client: MockClient } } })
+  let resolveReconnected
+  let keepAlive
+  const reconnected = new Promise((resolve, reject) => {
+    resolveReconnected = resolve
+    keepAlive = setTimeout(() => reject(new Error('timed out waiting for reconnect')), 2000)
+  })
+  t.after(() => clearTimeout(keepAlive))
+  const pool = new Pool(registry, (_id, status) => {
+    statuses.push(status)
+    if (status === 'connected' && attempts >= 4) {
+      clearTimeout(keepAlive)
+      resolveReconnected()
+    }
+  }, { reconnectDelaysMs: [15, 15, 15] })
+  t.after(() => pool.disconnectAll())
+
+  await pool.connect(host.id)
+  assert.equal(pool.isConnected(host.id), true)
+
+  // Simulate host reboot/shutdown dropping the active socket
+  firstClient.emit('close')
+  assert.equal(pool.isConnected(host.id), false)
+  assert.equal(pool.hasAutoReconnect(host.id), true)
+
+  await reconnected
+  assert.equal(pool.isConnected(host.id), true)
+  assert.equal(attempts, 4)
+  assert.deepEqual(statuses, ['connecting', 'connected', 'disconnected', 'connected'])
+})
+
+test('SshPool stops auto-reconnect on manual disconnect or auth failure', { timeout: 5000 }, async t => {
+  const { registry } = makeRegistry(t)
+  const { host } = registry.upsert({ ...draft, password: 'fixture' })
+  let attempts = 0
+  let activeClient
+  class MockClient extends EventEmitter {
+    connect() {
+      attempts++
+      queueMicrotask(() => {
+        if (attempts === 1) {
+          activeClient = this
+          this.emit('ready')
+        } else {
+          const err = new Error('All configured authentication methods failed')
+          err.level = 'client-authentication'
+          this.emit('error', err)
+        }
+      })
+    }
+    end() {}
+  }
+  const { SshPool: Pool } = loadTs('../src/main/runtime/ssh-pool.ts', { mocks: { ssh2: { Client: MockClient } } })
+  const pool = new Pool(registry, () => {}, { reconnectDelaysMs: [15, 15] })
+  t.after(() => pool.disconnectAll())
+
+  await pool.connect(host.id)
+  activeClient.emit('close')
+  await new Promise(r => setTimeout(r, 80))
+  // Auth failure must stop retrying immediately after a single attempt
+  assert.equal(attempts, 2)
+  assert.equal(pool.hasAutoReconnect(host.id), false)
+
+  // Manual disconnect must never schedule reconnect
+  attempts = 0
+  await pool.connect(host.id)
+  pool.disconnect(host.id)
+  activeClient.emit('close')
+  await new Promise(r => setTimeout(r, 50))
+  assert.equal(attempts, 1)
+  assert.equal(pool.hasAutoReconnect(host.id), false)
+})

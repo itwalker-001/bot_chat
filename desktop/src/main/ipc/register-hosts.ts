@@ -29,8 +29,32 @@ export function registerHostIpcHandlers(ctx: IpcRegisterContext): void {
     return { hosts, activeHostId: storageHost.id, snapshot }
   })
 
-  ipcMain.handle(IPC_CHANNELS.HOSTS_UPSERT, (_ev, input: UpsertHostInput) => {
+  ipcMain.handle(IPC_CHANNELS.HOSTS_UPSERT, async (_ev, input: UpsertHostInput) => {
+    const prev = input.id ? hostsRegistry.getHost(input.id) : undefined
+    const wasConnectedOrReconnecting = Boolean(
+      prev && (sshPool.isConnected(prev.id) || sshPool.hasAutoReconnect(prev.id)),
+    )
     const { host } = hostsRegistry.upsert(input)
+
+    const sshConfigChanged =
+      Boolean(prev && host.kind === 'remote') &&
+      (prev!.host !== host.host ||
+        (prev!.port || '22') !== (host.port || '22') ||
+        prev!.username !== host.username ||
+        prev!.authMethod !== host.authMethod ||
+        (prev!.keyPath || '') !== (host.keyPath || '') ||
+        (prev!.proxyJump || '') !== (host.proxyJump || '') ||
+        (prev!.keepAliveSec || '') !== (host.keepAliveSec || '') ||
+        Boolean(input.password?.trim()) ||
+        Boolean(input.passphrase?.trim()))
+
+    if (sshConfigChanged && wasConnectedOrReconnecting) {
+      ptyManager.disposeHost(host.id)
+      await adapterRegistry.disposeHost(host.id)
+      sshPool.disconnect(host.id)
+      void sshPool.connect(host.id).catch(() => {})
+    }
+
     const { hosts } = hostsRegistry.list()
     return { host, hosts, activeHostId: 'local' }
   })

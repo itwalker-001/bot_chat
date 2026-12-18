@@ -102,6 +102,19 @@ function attachKeyboardInteractive(client: Client, password?: string): void {
 const MAX_CONCURRENT_EXEC_PER_HOST = 4
 const CHANNEL_OPEN_RETRY_DELAYS_MS = [150, 400]
 const CHANNEL_OPEN_FAILURE_RE = /channel open failure/i
+const DEFAULT_RECONNECT_DELAYS_MS = [5_000, 10_000, 20_000, 30_000, 60_000]
+
+function isNonRetryableSshError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const rec = err as { level?: unknown; message?: unknown }
+  if (rec.level === 'client-authentication') return true
+  const msg = typeof rec.message === 'string' ? rec.message : ''
+  return /All configured authentication methods failed|找不到 SSH 私钥文件|SSH 端口应为|远程主机地址不能为空/i.test(msg)
+}
+
+export interface SshPoolOptions {
+  reconnectDelaysMs?: number[]
+}
 
 class ChannelOpenFailureError extends Error {
   constructor(message: string) {
@@ -123,8 +136,12 @@ interface HostExecSemaphore {
 export class SshPool {
   private readonly hostsRegistry: HostsRegistry
   private readonly onStatus: (hostId: string, status: HostStatus, reason?: string) => void
+  private readonly reconnectDelaysMs: number[]
   private readonly connections = new Map<string, ActiveSshEntry>()
   private readonly connecting = new Map<string, Promise<Client>>()
+  private readonly reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly reconnectAttempts = new Map<string, number>()
+  private readonly manuallyDisconnected = new Set<string>()
   private readonly execSemaphores = new Map<string, HostExecSemaphore>()
   private readonly remotePaths = new Map<string, string>()
   private readonly remoteHomes = new Map<string, string>()
@@ -143,16 +160,78 @@ export class SshPool {
   constructor(
     hostsRegistry: HostsRegistry,
     onStatus: (hostId: string, status: HostStatus, reason?: string) => void,
+    options?: SshPoolOptions,
   ) {
     this.hostsRegistry = hostsRegistry
     this.onStatus = onStatus
+    this.reconnectDelaysMs = options?.reconnectDelaysMs?.length
+      ? options.reconnectDelaysMs
+      : DEFAULT_RECONNECT_DELAYS_MS
   }
 
   isConnected(hostId: string): boolean {
     return this.connections.has(hostId)
   }
 
+  hasAutoReconnect(hostId: string): boolean {
+    return this.reconnectTimers.has(hostId)
+  }
+
+  cancelAutoReconnect(hostId: string): void {
+    const timer = this.reconnectTimers.get(hostId)
+    if (timer) {
+      clearTimeout(timer)
+      this.reconnectTimers.delete(hostId)
+    }
+    this.reconnectAttempts.delete(hostId)
+  }
+
+  private scheduleAutoReconnect(hostId: string): void {
+    if (this.manuallyDisconnected.has(hostId)) return
+    if (this.connections.has(hostId) || this.connecting.has(hostId)) return
+    if (this.reconnectTimers.has(hostId)) return
+    const host = this.hostsRegistry.getHost(hostId)
+    if (!host || host.kind !== 'remote') return
+
+    const attempt = this.reconnectAttempts.get(hostId) ?? 0
+    const delayMs = this.reconnectDelaysMs[Math.min(attempt, this.reconnectDelaysMs.length - 1)]
+    this.reconnectAttempts.set(hostId, attempt + 1)
+
+    const timer = setTimeout(() => {
+      this.reconnectTimers.delete(hostId)
+      if (this.manuallyDisconnected.has(hostId) || this.connections.has(hostId)) return
+      const latestHost = this.hostsRegistry.getHost(hostId)
+      if (!latestHost || latestHost.kind !== 'remote') {
+        this.reconnectAttempts.delete(hostId)
+        return
+      }
+      const promise = this.establish(latestHost, { silent: true })
+      this.connecting.set(hostId, promise)
+      promise
+        .then(() => {
+          if (this.connecting.get(hostId) === promise) this.connecting.delete(hostId)
+          this.reconnectAttempts.delete(hostId)
+        })
+        .catch((err) => {
+          if (this.connecting.get(hostId) === promise) this.connecting.delete(hostId)
+          if (isNonRetryableSshError(err)) {
+            this.reconnectAttempts.delete(hostId)
+            const msg = err instanceof Error ? err.message : String(err)
+            this.hostsRegistry.setStatus(hostId, 'disconnected')
+            this.onStatus(hostId, 'disconnected', msg)
+            return
+          }
+          this.scheduleAutoReconnect(hostId)
+        })
+    }, delayMs)
+    timer.unref?.()
+    this.reconnectTimers.set(hostId, timer)
+  }
+
   async connect(hostId: string): Promise<Client> {
+    this.manuallyDisconnected.delete(hostId)
+    this.cancelAutoReconnect(hostId)
+
     const existing = this.connections.get(hostId)
     if (existing) return existing.client
 
@@ -164,12 +243,14 @@ export class SshPool {
       throw new Error(`无效的远程 SSH 主机：${hostId}`)
     }
 
-    const promise = this.establish(host)
+    const promise = this.establish(host, { silent: false })
     this.connecting.set(hostId, promise)
     try {
       return await promise
     } finally {
-      this.connecting.delete(hostId)
+      if (this.connecting.get(hostId) === promise) {
+        this.connecting.delete(hostId)
+      }
     }
   }
 
@@ -264,45 +345,53 @@ export class SshPool {
     }
   }
 
-  private async establish(host: HostConfig): Promise<Client> {
-    this.hostsRegistry.setStatus(host.id, 'connecting')
-    this.onStatus(host.id, 'connecting')
+  private async establish(host: HostConfig, opts: { silent?: boolean } = {}): Promise<Client> {
+    if (!opts.silent) {
+      this.hostsRegistry.setStatus(host.id, 'connecting')
+      this.onStatus(host.id, 'connecting')
+    }
     try {
       const creds = this.hostsRegistry.getDecryptedCredentials(host.id)
       const { client, jumpClient } = await this.openConnection(host, creds)
-      client.on('close', () => {
-        if (this.connections.get(host.id)?.client === client) {
-          this.connections.delete(host.id)
-          this.clearHostCaches(host.id)
-          jumpClient?.end()
-          this.hostsRegistry.setStatus(host.id, 'disconnected')
-          this.onStatus(host.id, 'disconnected')
-        }
-      })
+      if (this.manuallyDisconnected.has(host.id)) {
+        try { client.end() } catch { /* ignore */ }
+        try { jumpClient?.end() } catch { /* ignore */ }
+        throw new Error('SSH 连接已手动断开')
+      }
 
-      client.on('error', (err) => {
-        if (this.connections.get(host.id)?.client === client) {
-          this.connections.delete(host.id)
-          this.clearHostCaches(host.id)
-          jumpClient?.end()
-          this.hostsRegistry.setStatus(host.id, 'disconnected')
-          this.onStatus(host.id, 'disconnected', err.message)
+      const handleDrop = (reason?: string) => {
+        if (this.connections.get(host.id)?.client !== client) return
+        this.connections.delete(host.id)
+        this.clearHostCaches(host.id)
+        try { jumpClient?.end() } catch { /* ignore */ }
+        this.hostsRegistry.setStatus(host.id, 'disconnected')
+        this.onStatus(host.id, 'disconnected', reason)
+        if (!this.manuallyDisconnected.has(host.id)) {
+          this.scheduleAutoReconnect(host.id)
         }
-      })
+      }
+
+      client.on('close', () => handleDrop())
+      client.on('error', (err) => handleDrop(err.message))
 
       this.connections.set(host.id, { client, jumpClient })
+      this.reconnectAttempts.delete(host.id)
       this.hostsRegistry.setStatus(host.id, 'connected')
       this.onStatus(host.id, 'connected')
       return client
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      this.hostsRegistry.setStatus(host.id, 'disconnected')
-      this.onStatus(host.id, 'disconnected', msg)
+      if (!opts.silent) {
+        const msg = err instanceof Error ? err.message : String(err)
+        this.hostsRegistry.setStatus(host.id, 'disconnected')
+        this.onStatus(host.id, 'disconnected', msg)
+      }
       throw err
     }
   }
 
   disconnect(hostId: string): void {
+    this.manuallyDisconnected.add(hostId)
+    this.cancelAutoReconnect(hostId)
     const entry = this.connections.get(hostId)
     this.connections.delete(hostId)
     this.clearHostCaches(hostId)
@@ -323,6 +412,10 @@ export class SshPool {
   }
 
   disconnectAll(): void {
+    for (const hostId of Array.from(this.reconnectTimers.keys())) {
+      this.manuallyDisconnected.add(hostId)
+      this.cancelAutoReconnect(hostId)
+    }
     for (const hostId of Array.from(this.connections.keys())) {
       this.disconnect(hostId)
     }
