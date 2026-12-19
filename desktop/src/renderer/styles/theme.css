@@ -3162,9 +3162,11 @@ body.is-dragging-tab * {
   margin: 0 auto 6px;
   padding: 0 4px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 4px;
   min-height: 22px;
   font-size: 11px;
   line-height: 1;
@@ -3175,10 +3177,13 @@ body.is-dragging-tab * {
 
 .composer-status-left {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  column-gap: 4px;
+  row-gap: 2px;
   min-width: 0;
-  flex: 0 1 auto;
+  max-width: 100%;
+  flex: 1 1 auto;
 }
 
 .composer-status-branch {
@@ -3187,7 +3192,9 @@ body.is-dragging-tab * {
   gap: 4px;
   height: 22px;
   min-width: 0;
+  max-width: 100%;
   flex: 0 1 auto;
+  overflow: hidden;
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
@@ -3375,6 +3382,91 @@ body.is-dragging-tab * {
   font-weight: 600;
   color: var(--text-muted);
 }
+.composer-branch-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+.composer-branch-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  flex: none;
+  opacity: 0.65;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.composer-branch-copy-btn:hover {
+  opacity: 1;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.composer-branch-copy-btn.is-copied {
+  opacity: 1;
+  color: var(--success-text);
+}
+
+.git-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+}
+.git-branch-row:hover {
+  background: var(--bg-hover);
+}
+.git-branch-row.is-current {
+  background: var(--accent-soft);
+}
+.git-branch-row .git-branch-item {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  background: transparent;
+}
+.git-branch-row .git-branch-item:hover:not(:disabled) {
+  background: transparent;
+}
+.git-branch-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: none;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.git-branch-row:hover .git-branch-copy-btn,
+.git-branch-row:focus-within .git-branch-copy-btn,
+.git-branch-copy-btn.is-copied {
+  opacity: 1;
+}
+.git-branch-copy-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.git-branch-copy-btn.is-copied {
+  color: var(--success-text);
+}
+
 .git-branch-item {
   display: flex;
   align-items: center;
@@ -3703,12 +3795,13 @@ body.is-dragging-tab * {
 .composer-status-quota {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  column-gap: 7px;
+  row-gap: 4px;
   min-width: 0;
-  flex-shrink: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
   margin-left: auto;
-  flex-wrap: nowrap;
-  overflow: hidden;
+  flex-wrap: wrap;
 }
 
 .composer-quota-seg {

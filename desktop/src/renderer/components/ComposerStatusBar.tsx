@@ -3,6 +3,7 @@ import * as Popover from '@radix-ui/react-popover'
 import {
   Check,
   ChevronDown,
+  Copy,
   Folder,
   GitBranch,
   Loader2,
@@ -254,9 +255,34 @@ function GitBranchSwitcher({
     }
   }
 
-  const branchLabel = branchName === '(detached)' || branchName.startsWith('HEAD@') ? '未检出分支' : branchName
+  const [copiedBranchKey, setCopiedBranchKey] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  const copyBranchName = useCallback(async (name: string, key: string) => {
+    if (!name) return
+    try {
+      await navigator.clipboard.writeText(name)
+      setCopiedBranchKey(key)
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedBranchKey((prev) => (prev === key ? null : prev))
+      }, 1500)
+    } catch {
+      // ignore clipboard errors
+    }
+  }, [])
+
+  const isDetached = branchName === '(detached)' || branchName.startsWith('HEAD@')
+  const branchLabel = isDetached ? '未检出分支' : branchName
 
   return (
+    <span className="composer-branch-group">
     <Popover.Root open={open} onOpenChange={(next) => { if (!switchingBranch) setOpen(next) }}>
       <Tooltip content={`Git 分支：${branchLabel}`} description={`只在当前工作目录切换 · ${cwd}`}>
         <Popover.Trigger asChild>
@@ -334,22 +360,35 @@ function GitBranchSwitcher({
                     <div className="git-branch-group-label">本地分支</div>
                     {localBranches.map((b) => {
                       const isBusy = switchingBranch === b.name
+                      const copyKey = `local:${b.name}`
+                      const isCopied = copiedBranchKey === copyKey
                       return (
-                        <button
-                          key={`local:${b.name}`}
-                          type="button"
-                          className={`git-branch-item ${b.current ? 'is-current' : ''}`}
-                          disabled={Boolean(switchingBranch) || stale}
-                          onClick={() => void handleSelect({ branch: b.name })}
-                        >
-                          <GitBranch size={12} className="git-branch-item-icon" />
-                          <span className="git-branch-item-name">{b.name}</span>
-                          {isBusy ? (
-                            <Loader2 size={12} className="spin git-branch-item-check" />
-                          ) : b.current ? (
-                            <Check size={12} className="git-branch-item-check" />
-                          ) : null}
-                        </button>
+                        <div className={`git-branch-row ${b.current ? 'is-current' : ''}`} key={copyKey}>
+                          <button
+                            type="button"
+                            className={`git-branch-item ${b.current ? 'is-current' : ''}`}
+                            disabled={Boolean(switchingBranch) || stale}
+                            onClick={() => void handleSelect({ branch: b.name })}
+                          >
+                            <GitBranch size={12} className="git-branch-item-icon" />
+                            <span className="git-branch-item-name">{b.name}</span>
+                            {isBusy ? (
+                              <Loader2 size={12} className="spin git-branch-item-check" />
+                            ) : b.current ? (
+                              <Check size={12} className="git-branch-item-check" />
+                            ) : null}
+                          </button>
+                          <Tooltip content={isCopied ? '已复制分支名' : '复制分支名'}>
+                            <button
+                              type="button"
+                              className={`git-branch-copy-btn ${isCopied ? 'is-copied' : ''}`}
+                              aria-label={`复制分支名 ${b.name}`}
+                              onClick={() => void copyBranchName(b.name, copyKey)}
+                            >
+                              {isCopied ? <Check size={11} /> : <Copy size={11} />}
+                            </button>
+                          </Tooltip>
+                        </div>
                       )
                     })}
                   </>
@@ -360,22 +399,35 @@ function GitBranchSwitcher({
                     <div className="git-branch-group-label">远程分支</div>
                     {remoteBranches.map((b) => {
                       const isBusy = switchingBranch === b.name
+                      const copyKey = `remote:${b.name}`
+                      const isCopied = copiedBranchKey === copyKey
                       return (
-                        <button
-                          key={`remote:${b.name}`}
-                          type="button"
-                          className="git-branch-item is-remote"
-                          disabled={Boolean(switchingBranch) || stale}
-                          onClick={() => void handleSelect({ branch: b.name, isRemote: true })}
-                        >
-                          <GitBranch size={12} className="git-branch-item-icon" />
-                          <span className="git-branch-item-name">{b.name}</span>
-                          {isBusy ? (
-                            <Loader2 size={12} className="spin git-branch-item-check" />
-                          ) : (
-                            <span className="git-branch-remote-tag">远程</span>
-                          )}
-                        </button>
+                        <div className="git-branch-row" key={copyKey}>
+                          <button
+                            type="button"
+                            className="git-branch-item is-remote"
+                            disabled={Boolean(switchingBranch) || stale}
+                            onClick={() => void handleSelect({ branch: b.name, isRemote: true })}
+                          >
+                            <GitBranch size={12} className="git-branch-item-icon" />
+                            <span className="git-branch-item-name">{b.name}</span>
+                            {isBusy ? (
+                              <Loader2 size={12} className="spin git-branch-item-check" />
+                            ) : (
+                              <span className="git-branch-remote-tag">远程</span>
+                            )}
+                          </button>
+                          <Tooltip content={isCopied ? '已复制分支名' : '复制分支名'}>
+                            <button
+                              type="button"
+                              className={`git-branch-copy-btn ${isCopied ? 'is-copied' : ''}`}
+                              aria-label={`复制分支名 ${b.name}`}
+                              onClick={() => void copyBranchName(b.name, copyKey)}
+                            >
+                              {isCopied ? <Check size={11} /> : <Copy size={11} />}
+                            </button>
+                          </Tooltip>
+                        </div>
                       )
                     })}
                   </>
@@ -406,6 +458,19 @@ function GitBranchSwitcher({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+    {!isDetached && (
+      <Tooltip content={copiedBranchKey === 'current' ? '已复制分支名' : `复制分支名：${branchName}`}>
+        <button
+          type="button"
+          className={`composer-branch-copy-btn ${copiedBranchKey === 'current' ? 'is-copied' : ''}`}
+          aria-label={`复制当前分支名 ${branchName}`}
+          onClick={() => void copyBranchName(branchName, 'current')}
+        >
+          {copiedBranchKey === 'current' ? <Check size={11} /> : <Copy size={11} />}
+        </button>
+      </Tooltip>
+    )}
+    </span>
   )
 }
 
