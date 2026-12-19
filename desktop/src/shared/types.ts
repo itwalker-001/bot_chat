@@ -106,6 +106,21 @@ export interface Project {
 
 export type DirectTabKind = 'chat' | 'terminal'
 
+export interface SessionContextUsage {
+  /** Scope binding (engine + routeKey + hostId + cwd); stale usage is ignored after adapter/dir switches */
+  sessionScope: string
+  /** Latest turn prompt context size in tokens (input + cache read + cache creation) */
+  contextTokens: number
+  /** Model context window size in tokens if known */
+  contextWindow?: number
+  inputTokens?: number
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
+  outputTokens?: number
+  source: 'exact' | 'estimated'
+  updatedAt: number
+}
+
 export interface DirectTab {
   id: string
   botId: string
@@ -121,6 +136,7 @@ export interface DirectTab {
   sessionCwd?: string
   externalSessionId?: string
   handoff?: GroupHandoff
+  contextUsage?: SessionContextUsage
 }
 
 export interface BotPaneState {

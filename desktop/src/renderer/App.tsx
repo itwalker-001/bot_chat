@@ -2337,6 +2337,8 @@ export default function App() {
                 requestAnimationFrame(() => directInputRefs.current[tab.id]?.focus())
               }} />
               <ComposerStatusBar
+                tabId={tab.id}
+                messages={tabMessages}
                 execHostId={projectExecHost.id}
                 hostReady={projectExecHost.kind === 'local' || projectExecHost.status === 'connected'}
                 cwd={effectiveCwd}

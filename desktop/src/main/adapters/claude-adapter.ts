@@ -996,6 +996,8 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     }
 
     if (type === 'assistant' && msg.message && typeof msg.message === 'object') {
+      const messageObj = msg.message as Record<string, unknown>
+      if (messageObj.usage) this.reportContextUsageFromRecord(session, messageObj.usage)
       const isApiError = Boolean(msg.is_api_error_message) || Boolean(msg.error)
       if (msg.error === 'authentication_failed') this.authFailureThisTurn.set(session, runId)
       const message = msg.message as Record<string, unknown>
@@ -1069,6 +1071,25 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       if (sid && !session.externalSessionId) {
         session.externalSessionId = sid
         session.emit({ type: 'session_ready', externalSessionId: sid })
+      }
+      let resultContextWindow: number | undefined
+      if (msg.modelUsage && typeof msg.modelUsage === 'object') {
+        for (const entry of Object.values(msg.modelUsage as Record<string, unknown>)) {
+          const cw = entry && typeof entry === 'object' ? (entry as Record<string, unknown>).contextWindow : undefined
+          if (typeof cw === 'number' && Number.isFinite(cw) && cw > 0) {
+            resultContextWindow = cw
+            break
+          }
+        }
+      }
+      if (session.exactContextReportedRunId !== runId && msg.usage) {
+        this.reportContextUsageFromRecord(session, msg.usage, resultContextWindow)
+      } else if (resultContextWindow && session.lastContextTokens) {
+        this.reportContextUsage(session, {
+          contextTokens: session.lastContextTokens,
+          contextWindow: resultContextWindow,
+          source: 'exact',
+        })
       }
       const subtype = String(msg.subtype ?? '')
       const failed = Boolean(msg.is_error) || subtype.startsWith('error')

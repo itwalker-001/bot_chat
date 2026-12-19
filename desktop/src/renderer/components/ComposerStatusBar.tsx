@@ -19,9 +19,16 @@ import {
   type GitBranchEntry,
   type StatuslineSegment,
 } from '@shared/composer-status'
+import {
+  buildContextSessionScope,
+  estimateTextTokens,
+  inferModelContextWindow,
+  isSameNormalizedCwd,
+  summarizeContextUsage,
+} from '@shared/context-usage'
 import type { GitRepoInfo } from '@shared/ipc'
 import { workingDirLabels, type WorkingDirSource } from '@shared/bot-cwd'
-import type { EngineId } from '@shared/types'
+import type { EngineId, Message } from '@shared/types'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import {
   formatRemoteReadError,
@@ -41,6 +48,8 @@ interface DirectoryActions {
 }
 
 interface ComposerStatusBarProps {
+  tabId?: string
+  messages?: Message[]
   directory?: DirectoryActions
   groupDirectoryLabel?: string
   execHostId: string
@@ -53,13 +62,60 @@ interface ComposerStatusBarProps {
   onSelectWorktree?: (worktreePath: string, branch: string) => void | Promise<void>
 }
 
+function MiniRingPie({
+  pct,
+  tone,
+  minVisiblePct = 0,
+}: {
+  pct: number
+  tone: 'ok' | 'warn' | 'danger'
+  minVisiblePct?: number
+}) {
+  const clamped = Math.max(0, Math.min(100, pct))
+  const visualPct = clamped > 0 ? Math.max(minVisiblePct, clamped) : 0
+  const radius = 5.2
+  const circumference = 2 * Math.PI * radius
+  const dashOffset = circumference * (1 - visualPct / 100)
+  const palette =
+    tone === 'danger'
+      ? { stroke: '#dc2626', bg: 'rgba(220, 38, 38, 0.11)' }
+      : tone === 'warn'
+        ? { stroke: '#d97706', bg: 'rgba(217, 119, 6, 0.11)' }
+        : { stroke: '#16a34a', bg: 'rgba(22, 163, 74, 0.09)' }
+  return (
+    <svg className="composer-ctx-pie" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <circle
+        cx="7"
+        cy="7"
+        r={radius}
+        fill={palette.bg}
+        stroke="var(--border, #d4d7de)"
+        strokeWidth="1.6"
+      />
+      {visualPct > 0 && (
+        <circle
+          className={`composer-ctx-pie-fill tone-${tone}`}
+          cx="7"
+          cy="7"
+          r={radius}
+          fill="none"
+          stroke={palette.stroke}
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          transform="rotate(-90 7 7)"
+        />
+      )}
+    </svg>
+  )
+}
+
 function StatusSegmentView({
   segment,
-  compact,
   nowMs,
 }: {
   segment: StatuslineSegment
-  compact: boolean
   nowMs: number
 }) {
   if (segment.kind === 'metric') {
@@ -82,25 +138,23 @@ function StatusSegmentView({
 
   const tooltip = [segment.tooltip, resetText ? `重置 ${resetText}` : ''].filter(Boolean).join(' · ')
 
+  const showQuotaPct = pct !== null && tone !== 'ok'
+
   return (
     <Tooltip content={tooltip}><span className="composer-quota-seg" >
       <span className="composer-quota-label">{segment.label}</span>
       {pct !== null ? (
         <>
-          <span className="composer-quota-bar" aria-hidden="true">
-            <span
-              className={`composer-quota-fill tone-${tone}`}
-              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-            />
-          </span>
-          <span className={`composer-quota-pct tone-${tone}`}>{formatQuotaPct(pct)}</span>
+          <MiniRingPie pct={pct} tone={tone} minVisiblePct={pct > 0 ? 4 : 0} />
+          {showQuotaPct && (
+            <span className={`composer-quota-pct tone-${tone}`}>{formatQuotaPct(pct)}</span>
+          )}
         </>
       ) : segment.remainingAmount !== undefined ? (
         <span className="composer-quota-pct">{segment.remainingAmount}</span>
       ) : (
         <span className="composer-quota-muted">N/A</span>
       )}
-      {!compact && resetText && <span className="composer-quota-reset">{resetText}</span>}
     </span></Tooltip>
   )
 }
@@ -811,6 +865,8 @@ function GitWorkspacePopover({
 }
 
 export function ComposerStatusBar({
+  tabId,
+  messages,
   directory,
   groupDirectoryLabel,
   execHostId,
@@ -829,6 +885,7 @@ export function ComposerStatusBar({
 
   const branchInfo = useWorkspaceStore((s) => (branchKey ? s.gitBranchByKey[branchKey] : undefined))
   const quotaSnapshot = useWorkspaceStore((s) => (quotaKey ? s.quotaByKey[quotaKey] : undefined))
+  const rawContextUsage = useWorkspaceStore((s) => (tabId ? s.contextUsageByTab[tabId] : undefined))
   const statusRefreshTick = useWorkspaceStore((s) => s.statusRefreshTick)
   const refreshGitBranch = useWorkspaceStore((s) => s.refreshGitBranch)
   const refreshQuota = useWorkspaceStore((s) => s.refreshQuota)
@@ -856,8 +913,41 @@ export function ComposerStatusBar({
     return () => window.clearInterval(timer)
   }, [hasResetTimer])
 
+  const contextSummary = useMemo(() => {
+    if (rawContextUsage && engine) {
+      try {
+        const [uEngine, _uRoute, uHostId, uCwd] = JSON.parse(rawContextUsage.sessionScope) as [string, string, string, string]
+        if (uEngine === engine && uHostId === execHostId && isSameNormalizedCwd(uCwd, trimmedCwd)) {
+          const live = summarizeContextUsage(rawContextUsage)
+          if (live) return live
+        }
+      } catch {
+        // fall through to history estimate
+      }
+    }
+    if (!engine || !messages?.length) return null
+    let totalTokens = 0
+    for (const m of messages) {
+      if (m.text) totalTokens += estimateTextTokens(m.text)
+      if (m.tools?.length) {
+        for (const t of m.tools) {
+          if (t.target) totalTokens += estimateTextTokens(t.target)
+          if (t.output) totalTokens += estimateTextTokens(t.output)
+        }
+      }
+    }
+    if (totalTokens <= 0) return null
+    return summarizeContextUsage({
+      sessionScope: buildContextSessionScope({ engine, hostId: execHostId, cwd: trimmedCwd }),
+      contextTokens: totalTokens,
+      contextWindow: inferModelContextWindow(engine, modelKey || undefined),
+      source: 'estimated',
+      updatedAt: 0,
+    })
+  }, [rawContextUsage, engine, execHostId, trimmedCwd, messages, modelKey])
+
   const branchName = hostReady && branchInfo?.isGitRepo ? branchInfo.branch : undefined
-  const hasSegments = segments.length > 0
+  const hasSegments = segments.length > 0 || Boolean(contextSummary)
 
   const showGroupDirectory = Boolean(groupDirectoryLabel && trimmedCwd)
   if (!directory && !showGroupDirectory && !branchName && !hasSegments) {
@@ -900,10 +990,28 @@ export function ComposerStatusBar({
       )}
       {hasSegments && (
         <div className="composer-status-quota">
+          {contextSummary && (
+            <Tooltip content={contextSummary.tooltip}>
+              <span className="composer-quota-seg composer-ctx-seg" aria-label={`上下文占用 ${contextSummary.label}`}>
+                <span className="composer-quota-label">Ctx</span>
+                <MiniRingPie
+                  pct={contextSummary.pct !== null ? contextSummary.pct : 18}
+                  tone={contextSummary.tone}
+                  minVisiblePct={8}
+                />
+                {contextSummary.tone !== 'ok' && (
+                  <span className={`composer-quota-pct tone-${contextSummary.tone}`}>{contextSummary.shortLabel}</span>
+                )}
+              </span>
+            </Tooltip>
+          )}
+          {contextSummary && segments.length > 0 && (
+            <span className="composer-status-sep" aria-hidden="true" />
+          )}
           {segments.map((seg, idx) => (
             <Fragment key={seg.id}>
-              {idx > 0 && <span className="composer-status-sep" aria-hidden="true">|</span>}
-              <StatusSegmentView segment={seg} compact={compact} nowMs={nowMs} />
+              {idx > 0 && <span className="composer-status-sep" aria-hidden="true" />}
+              <StatusSegmentView segment={seg} nowMs={nowMs} />
             </Fragment>
           ))}
         </div>

@@ -12,7 +12,6 @@ import { buildQuotaBucketsSegments, parseAgyUsageJson, type EngineQuotaSnapshot 
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, ThinkingLevel } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
-import { buildRemoteProxyEnvPrefix } from '../runtime/remote-env'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
 import {
@@ -340,44 +339,11 @@ export class AgyAdapter extends BaseAgentAdapter {
     args: string[],
     env: Record<string, string>,
   ): Promise<ModelOption[]> {
-    const mergedEnv = { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
-    if (host.kind === 'remote') {
-      if (!this.sshPool || !this.sshPool.isConnected(host.id)) return []
-      try {
-        const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = buildRemoteProxyEnvPrefix(host, mergedEnv)
-        const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
-        const res = await this.sshPool.execCommand(host.id, `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`, 12_000)
-        if (res.code !== 0) return []
-        return parseAgyModelsOutput(res.stdout)
-      } catch {
-        return []
-      }
-    }
-
-    const bin = resolveExecutable('agy')
-    if (!bin) return []
-
-    return new Promise((resolve) => {
-      const cmd = unwrapWindowsCmdShim(bin, args)
-      execFile(
-        cmd.command,
-        cmd.args,
-        {
-          timeout: 25_000,
-          shell: cmd.shell,
-          windowsHide: true,
-          env: { ...process.env, PATH: resolveLoginShellPath(), ...mergedEnv },
-        },
-        (err, stdout) => {
-          if (err) {
-            resolve([])
-            return
-          }
-          resolve(parseAgyModelsOutput(String(stdout ?? '')))
-        },
-      )
+    const res = await this.runCliCommand(host, 'agy', args, {
+      env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+      timeoutMs: host.kind === 'remote' ? 12_000 : 25_000,
     })
+    return res.ok ? parseAgyModelsOutput(res.stdout) : []
   }
 
   private async runAgyUsageCommand(
@@ -385,59 +351,14 @@ export class AgyAdapter extends BaseAgentAdapter {
     args: string[],
     env: Record<string, string>,
   ): Promise<EngineQuotaSnapshot> {
-    const mergedEnv = { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
-    if (host.kind === 'remote') {
-      if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
-        return { available: false, buckets: {}, fetchedAt: Date.now() }
-      }
-      try {
-        const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = buildRemoteProxyEnvPrefix(host, mergedEnv)
-        const cmdLine = ['agy', ...args].map(shellQuote).join(' ')
-        const res = await this.sshPool.execCommand(
-          host.id,
-          `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cmdLine}`)}`,
-          15_000,
-        )
-        if (res.code !== 0) {
-          return { available: false, buckets: {}, fetchedAt: Date.now(), error: res.stderr.trim() || undefined }
-        }
-        return parseAgyUsageJson(res.stdout)
-      } catch (err) {
-        return {
-          available: false,
-          buckets: {},
-          fetchedAt: Date.now(),
-          error: err instanceof Error ? err.message : String(err),
-        }
-      }
-    }
-
-    const bin = resolveExecutable('agy')
-    if (!bin) {
-      return { available: false, buckets: {}, fetchedAt: Date.now() }
-    }
-
-    return new Promise((resolve) => {
-      const cmd = unwrapWindowsCmdShim(bin, args)
-      execFile(
-        cmd.command,
-        cmd.args,
-        {
-          timeout: 15_000,
-          shell: cmd.shell,
-          windowsHide: true,
-          env: { ...process.env, PATH: resolveLoginShellPath(), ...mergedEnv },
-        },
-        (err, stdout) => {
-          if (err) {
-            resolve({ available: false, buckets: {}, fetchedAt: Date.now(), error: err.message })
-            return
-          }
-          resolve(parseAgyUsageJson(String(stdout ?? '')))
-        },
-      )
+    const res = await this.runCliCommand(host, 'agy', args, {
+      env: { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+      timeoutMs: 15_000,
     })
+    if (!res.ok) {
+      return { available: false, buckets: {}, fetchedAt: Date.now(), error: res.error }
+    }
+    return parseAgyUsageJson(res.stdout)
   }
 
   override async getQuotaUsage(host: HostConfig, model?: string, force = false): Promise<EngineQuotaSnapshot> {
@@ -1008,6 +929,7 @@ export class AgyAdapter extends BaseAgentAdapter {
       .then((res) => {
         if (session.activeRunId !== runId) return
         const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
+        if (rec?.usage) this.reportContextUsageFromRecord(session, rec.usage)
         const stopReason = typeof rec?.stopReason === 'string' ? rec.stopReason : ''
         const stopNotice = describeAbnormalAcpStopReason(stopReason)
         this.cancelPendingInteractions(session)

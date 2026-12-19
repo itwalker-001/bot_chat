@@ -3807,14 +3807,34 @@ body.is-dragging-tab * {
 .composer-quota-seg {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  height: 22px;
+  line-height: 1;
   white-space: nowrap;
   min-width: 0;
 }
 
+.composer-ctx-seg {
+  gap: 4px;
+}
+
+.composer-ctx-pie {
+  display: block;
+  flex: none;
+  transform: translateY(-0.5px);
+}
+
+.composer-ctx-pie-fill {
+  transition: stroke-dashoffset 200ms ease, stroke 160ms ease;
+}
+
 .composer-quota-label {
+  display: inline-flex;
+  align-items: center;
   color: var(--text-muted);
   font-weight: 500;
+  font-size: 11px;
+  line-height: 1;
 }
 
 .composer-quota-bar {
@@ -3841,8 +3861,11 @@ body.is-dragging-tab * {
 .composer-quota-fill.tone-danger { background: var(--danger); }
 
 .composer-quota-pct {
+  display: inline-flex;
+  align-items: center;
   font-weight: 600;
-  font-size: 10.5px;
+  font-size: 11px;
+  line-height: 1;
 }
 .composer-quota-pct.tone-ok { color: var(--success-text); }
 .composer-quota-pct.tone-warn { color: var(--warning-text); }
@@ -3859,8 +3882,11 @@ body.is-dragging-tab * {
 }
 
 .composer-status-sep {
-  color: var(--border-strong);
-  font-size: 10px;
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  background: var(--border-strong);
+  opacity: 0.75;
   flex: none;
 }
 

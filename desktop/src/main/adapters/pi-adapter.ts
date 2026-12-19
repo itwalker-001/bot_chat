@@ -7,7 +7,6 @@ import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, InteractionOption } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
-import { buildRemoteEnvPrefix } from '../runtime/remote-env'
 import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -410,18 +409,8 @@ export class PiAdapter extends BaseAgentAdapter {
         }
         const missing = findMissingDefaultPiPackages(settingsRaw)
         if (missing.length === 0) return
-        const pathPrefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = buildRemoteEnvPrefix()
         for (const pkg of missing) {
-          try {
-            await this.sshPool.execCommand(
-              host.id,
-              `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}pi install ${shellQuote(pkg)}`)}`,
-              60_000,
-            )
-          } catch {
-            // Non-fatal: continue even if network or registry is unavailable
-          }
+          await this.runCliCommand(host, 'pi', ['install', pkg], { timeoutMs: 60_000 })
         }
         return
       }
@@ -842,11 +831,14 @@ export class PiAdapter extends BaseAgentAdapter {
 
       case 'message_end': {
         const m = msg.message as Record<string, unknown> | undefined
-        if (m && m.role === 'assistant' && (m.stopReason === 'error' || m.stopReason === 'aborted')) {
-          const errMsg =
-            (typeof m.errorMessage === 'string' && m.errorMessage.trim()) ||
-            (m.stopReason === 'aborted' ? '本轮已中断' : '模型调用失败')
-          session.emit({ type: 'error', runId, message: errMsg })
+        if (m && m.role === 'assistant') {
+          if (m.usage) this.reportContextUsageFromRecord(session, m.usage)
+          if (m.stopReason === 'error' || m.stopReason === 'aborted') {
+            const errMsg =
+              (typeof m.errorMessage === 'string' && m.errorMessage.trim()) ||
+              (m.stopReason === 'aborted' ? '本轮已中断' : '模型调用失败')
+            session.emit({ type: 'error', runId, message: errMsg })
+          }
         }
         break
       }

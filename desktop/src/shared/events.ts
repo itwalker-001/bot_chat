@@ -1,4 +1,4 @@
-import type { InteractionOption, InteractionQuestion, ThinkingLevel } from './types'
+import type { InteractionOption, InteractionQuestion, SessionContextUsage, ThinkingLevel } from './types'
 
 export interface AdapterCapabilities {
   streaming: boolean
@@ -60,6 +60,7 @@ export type AgentEvent =
       reason?: string
     }
   | { type: 'status_notice'; runId?: string; text: string }
+  | { type: 'context_usage'; runId?: string; usage: SessionContextUsage }
   | { type: 'turn_end'; runId: string; aborted?: boolean; finalText?: string; failed?: boolean }
   | { type: 'error'; runId?: string; message: string }
 

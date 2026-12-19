@@ -13,7 +13,6 @@ import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
-import { buildRemoteEnvPrefix } from '../runtime/remote-env'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore } from '../storage/cli-relay-store'
 import {
@@ -290,36 +289,12 @@ export class GeminiAdapter extends BaseAgentAdapter {
   private async listOfficialModels(host: HostConfig, isolateOfficial: boolean): Promise<ModelOption[]> {
     const configuredModel = isolateOfficial ? '' : await this.readConfiguredModel(host)
     try {
-      let raw: string
-      if (host.kind === 'remote') {
-        if (!this.sshPool?.isConnected(host.id)) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
-        const prefix = await this.buildRemotePathPrefix(host.id)
-        const envPrefix = isolateOfficial
-          ? buildRemoteEnvPrefix(OFFICIAL_GEMINI_ENV)
-          : buildRemoteEnvPrefix()
-        const result = await this.sshPool.execCommand(
-          host.id,
-          `bash -lc ${shellQuote(`${prefix}${envPrefix}gemini --list-models`)}`,
-          15000,
-        )
-        if (result.code !== 0) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
-        raw = result.stdout
-      } else {
-        const bin = resolveExecutable('gemini')
-        if (!bin) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
-        const cmd = unwrapWindowsCmdShim(bin, ['--list-models'])
-        const result = await execFileAsync(cmd.command, cmd.args, {
-          timeout: 15000,
-          shell: cmd.shell,
-          windowsHide: true,
-          env: {
-            ...process.env,
-            PATH: resolveLoginShellPath(),
-            ...(isolateOfficial ? OFFICIAL_GEMINI_ENV : {}),
-          },
-        })
-        raw = result.stdout
-      }
+      const result = await this.runCliCommand(host, 'gemini', ['--list-models'], {
+        env: isolateOfficial ? OFFICIAL_GEMINI_ENV : undefined,
+        timeoutMs: 15_000,
+      })
+      if (!result.ok) return pinConfiguredModel(FALLBACK_MODELS, configuredModel)
+      const raw = result.stdout
       const models = parseGeminiModels(raw)
       return pinConfiguredModel(models.length ? models : FALLBACK_MODELS, configuredModel)
     } catch {
@@ -664,6 +639,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
       .then((res) => {
         if (session.activeRunId !== runId) return
         const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
+        if (rec?.usage) this.reportContextUsageFromRecord(session, rec.usage)
         const stopReason = typeof rec?.stopReason === 'string' ? rec.stopReason : ''
         const stopNotice = describeAbnormalAcpStopReason(stopReason)
         cancelPendingAcpInteractions(session, this.pendingInteractions)

@@ -1,22 +1,30 @@
+import { execFile } from 'child_process'
 import crypto from 'crypto'
 import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import { resolveEffectiveModelRoute, type CliRelayEngine } from '../../shared/cli-relay'
+import {
+  buildContextSessionScope,
+  estimateTextTokens,
+  inferModelContextWindow,
+} from '../../shared/context-usage'
 import type { AdapterCapabilities, AdapterHealth, AgentEvent, ModelOption } from '../../shared/events'
 import type {
   EngineId,
   HostConfig,
   InteractionQuestionAnswer,
   MessageAttachment,
+  SessionContextUsage,
   ThinkingLevel,
   ToolPermissionPolicy,
 } from '../../shared/types'
+import { resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
 import {
   createRemoteSshRelayFetch,
   sharedRelayBalanceClient,
   type RelayBalanceClient,
   type RelayFetchLike,
 } from '../runtime/relay-balance'
-import { buildRemoteProxyEnvPrefix } from '../runtime/remote-env'
+import { buildRemoteEnvPrefix, buildRemoteProxyEnvPrefix } from '../runtime/remote-env'
 import { remoteCd, requireLocalDirectory, requireRemoteDirectory } from '../runtime/working-directory'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
@@ -86,6 +94,37 @@ export interface ManagedSession {
   pendingRequests: Map<string, PendingRpcRequest>
   stderrTail: string[]
   externalSessionId?: string
+  lastContextTokens?: number
+  exactContextReportedRunId?: string
+}
+
+export interface RunCliCommandOptions {
+  env?: Record<string, string>
+  timeoutMs?: number
+  maxBuffer?: number
+  /** Inject the host's configured remote HTTP(S)/NO_PROXY exports (default: true). */
+  useRemoteProxy?: boolean
+  cwd?: string
+}
+
+export interface RunCliCommandResult {
+  ok: boolean
+  code: number
+  stdout: string
+  stderr: string
+  notFound?: boolean
+  notConnected?: boolean
+  error?: string
+}
+
+export interface RawContextUsageInput {
+  contextTokens?: number
+  contextWindow?: number
+  inputTokens?: number
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
+  outputTokens?: number
+  source?: 'exact' | 'estimated'
 }
 
 const IDLE_TTL_MS = 15 * 60 * 1000
@@ -188,6 +227,185 @@ export abstract class BaseAgentAdapter {
     if (!this.sshPool) return ''
     const remotePath = await this.sshPool.resolveRemotePath(hostId)
     return remotePath ? `export PATH=${shellQuote(remotePath)}; ` : ''
+  }
+
+  /**
+   * Centralized short-lived CLI runner for health checks, model discovery, quota queries, etc.
+   * Automatically handles local executable lookup, Windows `.cmd` shim unwrapping, remote PATH
+   * resolution, and remote host proxy injection (`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`).
+   */
+  protected async runCliCommand(
+    host: HostConfig,
+    bin: string,
+    args: string[],
+    options: RunCliCommandOptions = {},
+  ): Promise<RunCliCommandResult> {
+    const timeoutMs = options.timeoutMs ?? 15_000
+    const env = options.env
+    const useRemoteProxy = options.useRemoteProxy !== false
+
+    if (host.kind === 'remote') {
+      if (!this.sshPool || !this.sshPool.isConnected(host.id)) {
+        return { ok: false, code: -1, stdout: '', stderr: '', notConnected: true }
+      }
+      try {
+        const pathPrefix = await this.buildRemotePathPrefix(host.id)
+        const envPrefix = useRemoteProxy
+          ? buildRemoteProxyEnvPrefix(host, env)
+          : buildRemoteEnvPrefix(env)
+        const cdPrefix = options.cwd ? `${remoteCd(options.cwd)}; ` : ''
+        const cmdLine = [bin, ...args].map(shellQuote).join(' ')
+        const res = await this.sshPool.execCommand(
+          host.id,
+          `bash -lc ${shellQuote(`${pathPrefix}${envPrefix}${cdPrefix}${cmdLine}`)}`,
+          timeoutMs,
+        )
+        return {
+          ok: res.code === 0,
+          code: res.code,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          error: res.code === 0 ? undefined : res.stderr.trim() || `退出码 ${res.code}`,
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return { ok: false, code: -1, stdout: '', stderr: '', error: message }
+      }
+    }
+
+    const resolvedBin = resolveExecutable(bin)
+    if (!resolvedBin) {
+      return { ok: false, code: -1, stdout: '', stderr: '', notFound: true, error: `找不到可执行文件：${bin}` }
+    }
+
+    return new Promise<RunCliCommandResult>((resolve) => {
+      const cmd = unwrapWindowsCmdShim(resolvedBin, args)
+      execFile(
+        cmd.command,
+        cmd.args,
+        {
+          timeout: timeoutMs,
+          maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
+          shell: cmd.shell,
+          windowsHide: true,
+          ...(options.cwd ? { cwd: options.cwd } : {}),
+          env: { ...process.env, PATH: resolveLoginShellPath(), ...(env ?? {}) },
+        },
+        (err, stdout, stderr) => {
+          const out = String(stdout ?? '')
+          const errOut = String(stderr ?? '')
+          if (err) {
+            const rawCode = (err as NodeJS.ErrnoException & { code?: number | string }).code
+            const code = typeof rawCode === 'number' ? rawCode : 1
+            resolve({
+              ok: false,
+              code,
+              stdout: out,
+              stderr: errOut,
+              error: errOut.trim() || err.message,
+            })
+            return
+          }
+          resolve({ ok: true, code: 0, stdout: out, stderr: errOut })
+        },
+      )
+    })
+  }
+
+  protected resolveModelContextWindow(_hostId: string, model?: string): number | undefined {
+    return inferModelContextWindow(this.id, model)
+  }
+
+  protected reportContextUsage(session: ManagedSession, raw: RawContextUsageInput): void {
+    const num = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined
+
+    const inputTokens = num(raw.inputTokens)
+    const cacheReadTokens = num(raw.cacheReadTokens)
+    const cacheCreationTokens = num(raw.cacheCreationTokens)
+    const outputTokens = num(raw.outputTokens)
+    const derivedContext =
+      (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0)
+    const contextTokens = num(raw.contextTokens) ?? (derivedContext > 0 ? derivedContext : undefined)
+    if (!contextTokens || contextTokens <= 0) return
+
+    const contextWindow =
+      num(raw.contextWindow) ?? this.resolveModelContextWindow(session.hostId, session.model)
+    const source = raw.source ?? 'exact'
+    if (source === 'exact' && session.activeRunId) {
+      session.exactContextReportedRunId = session.activeRunId
+    }
+    session.lastContextTokens = contextTokens
+
+    const usage: SessionContextUsage = {
+      sessionScope: buildContextSessionScope({
+        engine: this.id,
+        routeKey: session.routeKey,
+        hostId: session.hostId,
+        cwd: session.cwd,
+      }),
+      contextTokens,
+      ...(contextWindow && contextWindow > 0 ? { contextWindow } : {}),
+      ...(inputTokens !== undefined ? { inputTokens } : {}),
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+      source,
+      updatedAt: Date.now(),
+    }
+    session.emit({ type: 'context_usage', runId: session.activeRunId ?? undefined, usage })
+  }
+
+  /**
+   * Convenience parser for common CLI usage objects (Anthropic / OpenAI / ACP / Pi).
+   */
+  protected reportContextUsageFromRecord(
+    session: ManagedSession,
+    raw: unknown,
+    contextWindowOverride?: number,
+  ): void {
+    if (!raw || typeof raw !== 'object') return
+    const r = raw as Record<string, unknown>
+    const pick = (...keys: string[]): number | undefined => {
+      for (const k of keys) {
+        const v = r[k]
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v
+      }
+      return undefined
+    }
+    const inputTokens = pick('input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens', 'input')
+    const cacheReadTokens = pick(
+      'cache_read_input_tokens',
+      'cache_read_tokens',
+      'cached_input_tokens',
+      'cachedInputTokens',
+      'cachedReadTokens',
+      'cacheReadTokens',
+      'cacheRead',
+    )
+    const cacheCreationTokens = pick(
+      'cache_creation_input_tokens',
+      'cache_creation_tokens',
+      'cacheCreationTokens',
+      'cacheWrite',
+    )
+    const outputTokens = pick('output_tokens', 'outputTokens', 'completion_tokens', 'completionTokens', 'output')
+    const contextWindow = contextWindowOverride ?? pick('contextWindow', 'context_window', 'modelContextWindow')
+    const explicitContext = pick('contextTokens', 'context_tokens')
+    // When only totalTokens is reported (no input breakdown), fall back to totalTokens.
+    const fallbackTotal =
+      inputTokens === undefined && cacheReadTokens === undefined && cacheCreationTokens === undefined
+        ? pick('total_tokens', 'totalTokens')
+        : undefined
+    this.reportContextUsage(session, {
+      contextTokens: explicitContext ?? fallbackTotal,
+      contextWindow,
+      inputTokens,
+      cacheReadTokens,
+      cacheCreationTokens,
+      outputTokens,
+      source: 'exact',
+    })
   }
 
   protected async createTransport(spec: SpawnSpec, host: HostConfig): Promise<ProcessTransport> {
@@ -365,8 +583,28 @@ export abstract class BaseAgentAdapter {
     const runId = crypto.randomUUID()
     let finishTurn!: () => void
     session.turnEnded = new Promise<void>((resolve) => { finishTurn = resolve })
+    const estimatedPromptTokens = estimateTextTokens(input.promptText)
+    let turnOutputText = ''
     session.emit = (event) => {
-      if (event.type === 'turn_end' && event.runId === runId) finishTurn()
+      if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+        turnOutputText += event.delta
+      }
+      if (event.type === 'turn_end' && event.runId === runId) {
+        if (!event.aborted && !event.failed && session.exactContextReportedRunId !== runId) {
+          const outTokens = estimateTextTokens(event.finalText || turnOutputText)
+          const prev = session.lastContextTokens ?? 0
+          const total = prev + estimatedPromptTokens + outTokens
+          if (total > 0) {
+            this.reportContextUsage(session, {
+              contextTokens: total,
+              inputTokens: estimatedPromptTokens,
+              outputTokens: outTokens,
+              source: 'estimated',
+            })
+          }
+        }
+        finishTurn()
+      }
       emit(event)
     }
     session.activeRunId = runId

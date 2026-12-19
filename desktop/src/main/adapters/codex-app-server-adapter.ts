@@ -428,6 +428,12 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     }
     if (method === 'turn/started') {
       state.turnId = str(record(params.turn).id)
+    } else if (method === 'thread/tokenUsage/updated') {
+      const tokenUsage = record(params.tokenUsage)
+      const last = record(tokenUsage.last)
+      const total = record(tokenUsage.total)
+      const contextWindow = typeof tokenUsage.modelContextWindow === 'number' ? tokenUsage.modelContextWindow : undefined
+      this.reportContextUsageFromRecord(session, Object.keys(last).length ? last : total, contextWindow)
     } else if (method === 'turn/completed') {
       const status = str(record(params.turn).status)
       for (const [id, prompt] of state.prompts) {

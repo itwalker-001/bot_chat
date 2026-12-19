@@ -20,6 +20,7 @@ import {
   type Person,
   type Project,
   type ProxyConfig,
+  type SessionContextUsage,
 } from '@shared/types'
 import type { ModelOption, ScopedAgentEvent } from '@shared/events'
 import type { EngineQuotaSnapshot, GitBranchInfo } from '@shared/composer-status'
@@ -88,6 +89,7 @@ interface WorkspaceState {
   adapterRevision: number
   gitBranchByKey: Record<string, GitBranchInfo>
   quotaByKey: Record<string, EngineQuotaSnapshot>
+  contextUsageByTab: Record<string, SessionContextUsage>
   statusRefreshTick: number
   /** Map<sessionKey, { messageId, conversationId, tabId?, botId }> */
   activeStreams: Record<string, { messageId: string; conversationId: string; tabId?: string; botId: string }>
@@ -216,6 +218,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   adapterRevision: 0,
   gitBranchByKey: {},
   quotaByKey: {},
+  contextUsageByTab: {},
   statusRefreshTick: 0,
   activeStreams: {},
   remoteProxyBySession: {},
@@ -526,6 +529,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           const nextStreams = { ...s.activeStreams }
           let nextBuckets = pickBucketState(s)
           let nextTabs = s.directTabs
+          let nextContextUsage = s.contextUsageByTab
 
           switch (event.type) {
             case 'session_ready':
@@ -533,6 +537,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 nextTabs = s.directTabs.map((t) =>
                   t.id === tabId ? { ...t, externalSessionId: event.externalSessionId } : t,
                 )
+              }
+              break
+            case 'context_usage':
+              if (tabId) {
+                nextContextUsage = { ...s.contextUsageByTab, [tabId]: event.usage }
               }
               break
             case 'turn_start':
@@ -612,7 +621,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             default:
               break
           }
-          return { activeStreams: nextStreams, ...nextBuckets, directTabs: nextTabs }
+          return {
+            activeStreams: nextStreams,
+            ...nextBuckets,
+            directTabs: nextTabs,
+            contextUsageByTab: nextContextUsage,
+          }
         })
         if (event.type === 'turn_end') {
           set((s) => ({ statusRefreshTick: s.statusRefreshTick + 1 }))
