@@ -346,6 +346,7 @@ export const IPC_CHANNELS = {
   WINDOW_STATE_CHANGED: 'window:stateChanged',
   WINDOW_OPEN_EXTERNAL: 'window:openExternal',
   WINDOW_COPY_IMAGE: 'window:copyImage',
+  WINDOW_COPY_MESSAGE: 'window:copyMessage',
 
   STORAGE_GET_INFO: 'storage:getInfo',
   STORAGE_PICK_DIR: 'storage:pickDir',
@@ -461,6 +462,7 @@ export interface DesktopApi {
     onStateChange(cb: (state: { maximized: boolean }) => void): () => void
     openExternal(url: string): Promise<void>
     copyImage(dataUrl: string): Promise<boolean>
+    copyMessage(input: { text?: string; attachments?: MessageAttachment[] }): Promise<boolean>
   }
   storage: {
     getInfo(): Promise<StorageInfo>

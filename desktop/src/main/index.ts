@@ -2,6 +2,8 @@ import fs from 'fs'
 import path from 'path'
 import { app, BrowserWindow, clipboard, ipcMain, nativeImage, protocol, safeStorage, session, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
+import { encodeMessageClipboardHtml } from '../shared/message-clipboard'
+import type { MessageAttachment } from '../shared/types'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
 import { GitWorktreeService } from './runtime/git-worktree'
@@ -334,6 +336,56 @@ app.whenReady().then(() => {
       return false
     }
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_COPY_MESSAGE,
+    (_ev, input: { text?: string; attachments?: MessageAttachment[] }) => {
+      try {
+        const text = typeof input?.text === 'string' ? input.text : ''
+        const attachments = Array.isArray(input?.attachments) ? input.attachments : []
+        if (!text && attachments.length === 0) return false
+
+        let firstImage: Electron.NativeImage | undefined
+        for (const att of attachments) {
+          if (att?.kind !== 'image') continue
+          let img: Electron.NativeImage | undefined
+          if (att.previewDataUrl?.startsWith('data:image/')) {
+            img = nativeImage.createFromDataURL(att.previewDataUrl)
+          } else {
+            const candidatePath =
+              (att.previewDataUrl ? fileStore.resolveAttachmentAssetPath(att.previewDataUrl) : null) ||
+              att.path
+            if (candidatePath && fs.existsSync(candidatePath)) {
+              img = nativeImage.createFromPath(candidatePath)
+            }
+          }
+          if (img && !img.isEmpty()) {
+            firstImage = img
+            break
+          }
+        }
+
+        const plainText =
+          text.trim().length > 0
+            ? text
+            : firstImage
+              ? ''
+              : attachments.map((a) => a.name).filter(Boolean).join('\n')
+
+        const writeData: Electron.Data = {}
+        if (plainText) writeData.text = plainText
+        if (firstImage) writeData.image = firstImage
+        if (attachments.length > 0) {
+          writeData.html = encodeMessageClipboardHtml({ text, attachments })
+        }
+        if (!writeData.text && !writeData.image && !writeData.html) return false
+        clipboard.write(writeData)
+        return true
+      } catch {
+        return false
+      }
+    },
+  )
 
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {

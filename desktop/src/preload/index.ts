@@ -22,6 +22,7 @@ const desktopApi: DesktopApi = {
     },
     openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, url),
     copyImage: (dataUrl) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_COPY_IMAGE, dataUrl),
+    copyMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_COPY_MESSAGE, input),
   },
   storage: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),

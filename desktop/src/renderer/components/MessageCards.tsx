@@ -230,14 +230,42 @@ function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre
   )
 }
 
-function MessageCopyButton({ text }: { text: string }) {
-  const { copied, triggerCopy } = useCopyState()
+function MessageCopyButton({ text, attachments }: { text: string; attachments?: MessageAttachment[] }) {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const handleCopy = async () => {
+    const hasAttachments = Boolean(attachments?.length)
+    if (!text && !hasAttachments) return
+    let ok = false
+    if (hasAttachments && window.desktopApi?.window?.copyMessage) {
+      try {
+        ok = await window.desktopApi.window.copyMessage({ text, attachments })
+      } catch {
+        ok = false
+      }
+    }
+    if (!ok && text) {
+      ok = await copyToClipboard(text)
+    }
+    if (!ok) return
+    setCopied(true)
+    if (timerRef.current) window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => setCopied(false), 1800)
+  }
+
   return (
     <Tooltip content={copied ? '已复制消息' : '复制消息'}><button
       type="button"
       className={`msg-copy-btn ${copied ? 'is-copied' : ''}`}
       aria-label={copied ? '已复制消息' : '复制消息'}
-      onClick={() => void triggerCopy(text)}
+      onClick={() => void handleCopy()}
     >
       {copied ? (
         <>
@@ -397,15 +425,16 @@ export const MessageBubble = memo(function MessageBubble({
             </ReactMarkdown>
           ) : null}
         </div>
-        {hasText && (
+        {(hasText || Boolean(message.attachments?.length)) && (
           <div className="bubble-actions">
-            <MessageCopyButton text={message.text} />
+            <MessageCopyButton text={message.text} attachments={message.attachments} />
           </div>
         )}
       </div>
     )
   }
   const hasText = Boolean(message.text.trim())
+  const hasAttachments = Boolean(message.attachments?.length)
   const isThinkingOnly = Boolean(message.streaming && !hasText)
   const isStreamingWithText = Boolean(message.streaming && hasText)
   const hasRunningTool = Boolean(message.tools?.some((t) => t.status === 'running'))
@@ -419,9 +448,9 @@ export const MessageBubble = memo(function MessageBubble({
         {isThinkingOnly && <StreamThinkingIndicator hasRunningTool={hasRunningTool} />}
         {isStreamingWithText && <div className="stream-progress-bar" aria-label="生成中" />}
       </div>
-      {hasText && !message.streaming && (
+      {(hasText || hasAttachments) && !message.streaming && (
         <div className="bubble-actions">
-          <MessageCopyButton text={message.text} />
+          <MessageCopyButton text={message.text} attachments={message.attachments} />
         </div>
       )}
     </div>

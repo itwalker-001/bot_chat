@@ -58,6 +58,7 @@ import {
 import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
 import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
 import { MAX_ATTACHMENT_BYTES, formatAttachmentSize } from '@shared/attachment-limits'
+import { decodeMessageClipboardHtml } from '@shared/message-clipboard'
 import {
   DEFAULT_PROJECT_ID,
   SKILL_CURATOR_BOT_ID,
@@ -1415,7 +1416,41 @@ export default function App() {
     }))
   }
 
+  function insertTextAtCursor(key: string, inputEl: HTMLTextAreaElement, insertText: string) {
+    if (!insertText) return
+    const start = inputEl.selectionStart ?? inputEl.value.length
+    const end = inputEl.selectionEnd ?? start
+    const nextValue = `${inputEl.value.slice(0, start)}${insertText}${inputEl.value.slice(end)}`
+    const nextCursor = start + insertText.length
+    setDrafts((ds) => ({ ...ds, [key]: nextValue }))
+    resetInputHistory(key)
+    requestAnimationFrame(() => {
+      inputEl.focus()
+      inputEl.setSelectionRange(nextCursor, nextCursor)
+    })
+  }
+
   function handleComposerPaste(key: string, e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const html = e.clipboardData?.getData('text/html') ?? ''
+    const decoded = decodeMessageClipboardHtml(html)
+    if (decoded && decoded.attachments.length > 0) {
+      e.preventDefault()
+      const stamp = Date.now()
+      const restored = decoded.attachments.map((att, idx) => ({
+        ...att,
+        id: `${att.id}-paste-${stamp}-${idx}`,
+      }))
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [key]: [...(prev[key] ?? []), ...restored],
+      }))
+      const pasteText = e.clipboardData?.getData('text/plain') || decoded.text || ''
+      if (pasteText) {
+        insertTextAtCursor(key, e.currentTarget, pasteText)
+      }
+      return
+    }
+
     const items = Array.from(e.clipboardData?.items ?? [])
     const files = items
       .filter((it) => it.kind === 'file')
@@ -1424,6 +1459,10 @@ export default function App() {
     if (files.length > 0) {
       e.preventDefault()
       void addFilesToComposer(key, files)
+      const plainText = e.clipboardData?.getData('text/plain') ?? ''
+      if (plainText && !files.some((f) => f.name && f.name === plainText.trim())) {
+        insertTextAtCursor(key, e.currentTarget, plainText)
+      }
     }
   }
 
