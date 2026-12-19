@@ -1,11 +1,18 @@
+import { useMemo, useState } from 'react'
 import {
+  ArrowUpRight,
+  Check,
   ChevronRight,
   Code2,
+  Copy,
+  CornerDownLeft,
   FileText,
   GitCommitHorizontal,
   Paperclip,
+  Search,
   ShieldCheck,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   X,
@@ -14,6 +21,7 @@ import type {
   ArtifactRef,
   Conversation,
   DirectTab,
+  FavoriteMessage,
   GroupDraft,
   HostConfig,
   Message,
@@ -46,8 +54,12 @@ export interface DetailsSidebarProps {
   soul: Record<string, string>
   memory: Record<string, string>
   botSkillsCount: number
-  botDetailTab: 'info' | 'appearance'
-  onBotDetailTabChange: (tab: 'info' | 'appearance') => void
+  botDetailTab: 'info' | 'appearance' | 'favorites'
+  onBotDetailTabChange: (tab: 'info' | 'appearance' | 'favorites') => void
+  favorites: FavoriteMessage[]
+  onRemoveFavorite: (favoriteId: string) => void
+  onInsertFavorite: (fav: FavoriteMessage) => void
+  onJumpToFavorite: (fav: FavoriteMessage) => void
   logoError: string
   onReadLogo: (file: File | undefined, onRead: (value: string) => void) => void
   onPickLocalDir: () => Promise<string | null>
@@ -84,6 +96,10 @@ export function DetailsSidebar({
   botSkillsCount,
   botDetailTab,
   onBotDetailTabChange,
+  favorites,
+  onRemoveFavorite,
+  onInsertFavorite,
+  onJumpToFavorite,
   logoError,
   onReadLogo,
   onPickLocalDir,
@@ -99,6 +115,55 @@ export function DetailsSidebar({
   onOpenToolPolicyModal,
   onRequestConfirm,
 }: DetailsSidebarProps) {
+  const [favQuery, setFavQuery] = useState('')
+  const [favScope, setFavScope] = useState<'bot' | 'project'>('bot')
+  const [copiedFavId, setCopiedFavId] = useState<string | null>(null)
+
+  const currentProjectId = activeProject?.id ?? conversation?.projectId ?? ''
+  const projectFavorites = useMemo(
+    () => favorites.filter((f) => !currentProjectId || f.projectId === currentProjectId),
+    [favorites, currentProjectId],
+  )
+  const botFavoritesCount = useMemo(
+    () => projectFavorites.filter((f) => f.botId === activeBotId).length,
+    [projectFavorites, activeBotId],
+  )
+  const filteredFavorites = useMemo(() => {
+    const base = favScope === 'bot' ? projectFavorites.filter((f) => f.botId === activeBotId) : projectFavorites
+    const q = favQuery.trim().toLowerCase()
+    if (!q) return base
+    return base.filter((f) => {
+      if (f.text.toLowerCase().includes(q)) return true
+      if (f.senderName.toLowerCase().includes(q)) return true
+      if (f.attachments?.some((a) => a.name.toLowerCase().includes(q))) return true
+      return false
+    })
+  }, [projectFavorites, favScope, activeBotId, favQuery])
+
+  const handleCopyFavorite = async (fav: FavoriteMessage) => {
+    let ok = false
+    if (fav.attachments?.length && window.desktopApi?.window?.copyMessage) {
+      try {
+        ok = await window.desktopApi.window.copyMessage({ text: fav.text, attachments: fav.attachments })
+      } catch {
+        ok = false
+      }
+    }
+    if (!ok && fav.text) {
+      try {
+        await navigator.clipboard.writeText(fav.text)
+        ok = true
+      } catch {
+        ok = false
+      }
+    }
+    if (!ok) return
+    setCopiedFavId(fav.id)
+    window.setTimeout(() => {
+      setCopiedFavId((prev) => (prev === fav.id ? null : prev))
+    }, 1500)
+  }
+
   if (!showMembers || !conversation) return null
 
   if (conversation.kind === 'group') {
@@ -300,8 +365,119 @@ export function DetailsSidebar({
         >
           外观
         </button>
+        <button
+          role="tab"
+          aria-selected={botDetailTab === 'favorites'}
+          className={botDetailTab === 'favorites' ? 'tab-active' : ''}
+          onClick={() => onBotDetailTabChange('favorites')}
+        >
+          收藏{botFavoritesCount > 0 ? ` ${botFavoritesCount}` : ''}
+        </button>
       </div>
       <div className="settings-content">
+        {botDetailTab === 'favorites' && (
+          <section className="settings-favorites">
+            <div className="fav-search-row">
+              <Search size={13} className="fav-search-icon" />
+              <input
+                type="text"
+                className="fav-search-input"
+                placeholder="搜索收藏内容、命令或附件…"
+                value={favQuery}
+                onChange={(e) => setFavQuery(e.target.value)}
+              />
+              {favQuery && (
+                <button
+                  type="button"
+                  className="fav-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => setFavQuery('')}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <div className="fav-scope-row" role="group" aria-label="收藏范围">
+              <button
+                type="button"
+                className={favScope === 'bot' ? 'is-active' : ''}
+                onClick={() => setFavScope('bot')}
+              >
+                当前 Bot ({botFavoritesCount})
+              </button>
+              <button
+                type="button"
+                className={favScope === 'project' ? 'is-active' : ''}
+                onClick={() => setFavScope('project')}
+              >
+                本项目 ({projectFavorites.length})
+              </button>
+            </div>
+            {filteredFavorites.length === 0 ? (
+              <div className="fav-empty">
+                <Star size={18} />
+                <span>{favQuery ? '没有匹配的收藏记录' : '暂无收藏消息'}</span>
+                <small>点击任意消息下方的「收藏」按钮即可保存，方便随时检索、复制或引用。</small>
+              </div>
+            ) : (
+              <div className="fav-list">
+                {filteredFavorites.map((fav) => {
+                  const date = new Date(fav.createdAt)
+                  const timeLabel = `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+                  const isCopied = copiedFavId === fav.id
+                  return (
+                    <div className="fav-card" key={fav.id}>
+                      <div className="fav-card-head">
+                        <span className="fav-card-sender">{fav.senderName || people[fav.sender]?.name || fav.sender}</span>
+                        <span className="fav-card-time">{timeLabel}</span>
+                      </div>
+                      {fav.text && <div className="fav-card-text">{fav.text}</div>}
+                      {fav.attachments?.length ? (
+                        <div className="fav-card-atts">
+                          {fav.attachments.map((att) => (
+                            <span className="fav-card-att" key={att.id}>
+                              <Paperclip size={10} /> {att.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="fav-card-actions">
+                        <Tooltip content={isCopied ? '已复制' : '复制内容'}>
+                          <button type="button" onClick={() => void handleCopyFavorite(fav)}>
+                            {isCopied ? <Check size={11} /> : <Copy size={11} />}
+                            <span>{isCopied ? '已复制' : '复制'}</span>
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="引用到当前输入框">
+                          <button type="button" onClick={() => onInsertFavorite(fav)}>
+                            <CornerDownLeft size={11} />
+                            <span>引用</span>
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="定位到原消息">
+                          <button type="button" onClick={() => onJumpToFavorite(fav)}>
+                            <ArrowUpRight size={11} />
+                            <span>定位</span>
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="取消收藏">
+                          <button
+                            type="button"
+                            className="is-danger"
+                            aria-label="取消收藏"
+                            onClick={() => onRemoveFavorite(fav.id)}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </Tooltip>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        )}
         {botDetailTab === 'appearance' && (
           <section className="settings-appearance">
             <div className="field-label">头像</div>

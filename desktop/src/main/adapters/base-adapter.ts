@@ -59,6 +59,33 @@ export interface AdapterSendInput {
   signal?: AbortSignal
 }
 
+export interface AdapterCompactInput {
+  sessionKey: string
+  host: HostConfig
+  botId: string
+  cwd: string
+  model?: string
+  routeKey?: string
+  thinkingLevel?: ThinkingLevel
+  systemPrompt?: string
+  externalSessionId?: string
+  sessionDir?: string
+  skillsDir?: string
+  wikiIndexPaths?: string[]
+  toolPolicy?: ToolPermissionPolicy
+  guardExtensionPath?: string
+  customInstructions?: string
+  signal?: AbortSignal
+}
+
+export interface AdapterCompactResult {
+  ok: boolean
+  unsupported?: boolean
+  message: string
+  tokensBefore?: number
+  tokensAfter?: number
+}
+
 export interface InteractionReply {
   requestId: string
   confirmed?: boolean
@@ -626,6 +653,53 @@ export abstract class BaseAgentAdapter {
     }
   }
 
+  async compactSession(input: AdapterCompactInput, emit: (event: AgentEvent) => void): Promise<AdapterCompactResult> {
+    if (!this.supportsManualCompact()) {
+      return {
+        ok: false,
+        unsupported: true,
+        message: this.getUnsupportedCompactMessage(),
+      }
+    }
+    input.signal?.throwIfAborted()
+    const existing = this.sessions.get(input.sessionKey)
+    if (existing && existing.transport.isAlive() && existing.busy) {
+      return {
+        ok: false,
+        message: '当前会话仍在处理任务，请等待完成后再压缩上下文',
+      }
+    }
+    if ((!existing || !existing.transport.isAlive()) && !input.externalSessionId) {
+      return {
+        ok: false,
+        message: '当前尚未建立底层会话，暂无可压缩的上下文',
+      }
+    }
+
+    const session = await this.ensureSession({ ...input, promptText: '' }, emit)
+    input.signal?.throwIfAborted()
+    const runId = `compact-${crypto.randomUUID()}`
+    session.emit = emit
+    session.activeRunId = runId
+    session.busy = true
+    session.lastUsedAt = Date.now()
+    try {
+      const result = await this.dispatchCompact(session, input, runId)
+      if (result.ok && typeof result.tokensAfter === 'number' && result.tokensAfter > 0) {
+        this.reportContextUsage(session, {
+          contextTokens: result.tokensAfter,
+          source: 'exact',
+        })
+      }
+      return result
+    } finally {
+      if (session.activeRunId === runId) {
+        session.busy = false
+        session.activeRunId = null
+      }
+    }
+  }
+
   async abort(sessionKey: string): Promise<void> {
     const session = this.sessions.get(sessionKey)
     if (!session || !session.transport.isAlive()) return
@@ -717,6 +791,26 @@ export abstract class BaseAgentAdapter {
   }
 
   // --- Subclass protocol hooks ---
+  protected supportsManualCompact(): boolean {
+    return false
+  }
+
+  protected getUnsupportedCompactMessage(): string {
+    return `当前适配器（${this.id}）暂不支持手动压缩上下文`
+  }
+
+  protected async dispatchCompact(
+    _session: ManagedSession,
+    _input: AdapterCompactInput,
+    _runId: string,
+  ): Promise<AdapterCompactResult> {
+    return {
+      ok: false,
+      unsupported: true,
+      message: this.getUnsupportedCompactMessage(),
+    }
+  }
+
   protected abstract buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec>
   protected async onSessionStarted(_session: ManagedSession, _input: AdapterSendInput): Promise<void> {}
   protected async dispatchSetModel(_session: ManagedSession, _model: string): Promise<void> {}

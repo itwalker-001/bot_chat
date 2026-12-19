@@ -25,6 +25,7 @@ import type {
   Conversation,
   DirectTab,
   EngineId,
+  FavoriteMessage,
   GroupDraft,
   HostConfig,
   HostDbSnapshot,
@@ -338,6 +339,18 @@ export type FilePreviewResult =
   | { ok: true; path: string; content: string; markdown: boolean; line?: number; column?: number; previewUrl?: string; imageDataUrl?: string }
   | { ok: false; error: string }
 
+export interface ToggleFavoriteMessageInput {
+  projectId: string
+  botId: string
+  conversationId: string
+  tabId?: string
+  messageId: string
+  sender: string
+  senderName: string
+  text: string
+  attachments?: MessageAttachment[]
+}
+
 export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
@@ -391,6 +404,8 @@ export const IPC_CHANNELS = {
   WORKSPACE_DELETE_SESSION: 'workspace:deleteSession',
   WORKSPACE_LOAD_OLDER_MESSAGES: 'workspace:loadOlderMessages',
   WORKSPACE_UPDATE_PANE: 'workspace:updatePane',
+  WORKSPACE_TOGGLE_FAVORITE: 'workspace:toggleFavorite',
+  WORKSPACE_REMOVE_FAVORITE: 'workspace:removeFavorite',
   WORKSPACE_SEND_MESSAGE: 'workspace:sendMessage',
   WORKSPACE_RETRY_GROUP_BOT: 'workspace:retryGroupBot',
   WORKSPACE_RESOLVE_APPROVAL: 'workspace:resolveApproval',
@@ -441,6 +456,7 @@ export const IPC_CHANNELS = {
   CHAT_BTW: 'chat:btw',
   CHAT_BTW_DELTA: 'chat:btwDelta',
   CHAT_BTW_STOP: 'chat:btwStop',
+  CHAT_COMPACT: 'chat:compact',
   CHAT_ABORT: 'chat:abort',
   CHAT_AGENT_EVENT: 'chat:agentEvent',
 
@@ -526,6 +542,8 @@ export interface DesktopApi {
     deleteSession(botId: string, tabId: string): Promise<void>
     loadOlderMessages(input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult>
     updatePaneState(botId: string, pane: BotPaneState): Promise<void>
+    toggleFavorite(input: ToggleFavoriteMessageInput): Promise<{ favorited: boolean; item?: FavoriteMessage; favorites: FavoriteMessage[] }>
+    removeFavorite(favoriteId: string): Promise<{ favorites: FavoriteMessage[] }>
     sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
     retryGroupBot(input: { userMessageId: string; botId: string }): Promise<{ assistantMessage: Message; sessionKey: string }>
     resolveApproval(input: {
@@ -614,6 +632,19 @@ export interface DesktopApi {
     checkHealth(engine: EngineId, hostId?: string): Promise<AdapterHealth>
     listModels(engine: EngineId, hostId?: string): Promise<ModelOption[]>
     getQuota(input: { engine: EngineId; model?: string; force?: boolean; hostId?: string }): Promise<EngineQuotaSnapshot>
+    compact(input: {
+      conversationId: string
+      projectId?: string
+      botId: string
+      tabId: string
+      customInstructions?: string
+    }): Promise<{
+      ok: boolean
+      unsupported?: boolean
+      message: string
+      tokensBefore?: number
+      tokensAfter?: number
+    }>
     abort(sessionKey: string): Promise<void>
     askBtw(input: BtwInput): Promise<{ text: string; stopped?: boolean }>
     stopBtw(requestId: string): Promise<void>

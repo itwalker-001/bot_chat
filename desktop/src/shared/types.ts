@@ -324,6 +324,20 @@ export interface Message {
   statusNotice?: string
 }
 
+export interface FavoriteMessage {
+  id: string
+  projectId: string
+  botId: string
+  conversationId: string
+  tabId?: string
+  messageId: string
+  sender: string
+  senderName: string
+  text: string
+  attachments?: MessageAttachment[]
+  createdAt: number
+}
+
 export interface HostDbSnapshot {
   projects: Project[]
   activeProjectId: string
@@ -336,6 +350,7 @@ export interface HostDbSnapshot {
   memory: Record<string, string>
   directTabs: DirectTab[]
   paneState: Record<string, BotPaneState>
+  favorites?: FavoriteMessage[]
 }
 
 export const INITIAL_MESSAGE_PAGE_SIZE = 80

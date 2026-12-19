@@ -105,6 +105,23 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_message
 
 CREATE INDEX IF NOT EXISTS idx_messages_tab_created
   ON messages(tab_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS favorite_messages (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  tab_id TEXT,
+  message_id TEXT NOT NULL UNIQUE,
+  sender TEXT NOT NULL,
+  sender_name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_favorites_project_created
+  ON favorite_messages(project_id, created_at DESC);
 `
 
 function seedInitialData(db: Database.Database, host: HostConfig, fileStore: BotFileStore): void {

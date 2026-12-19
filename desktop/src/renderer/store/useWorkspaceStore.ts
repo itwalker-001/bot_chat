@@ -11,6 +11,7 @@ import {
   type Conversation,
   type DirectTab,
   type EngineId,
+  type FavoriteMessage,
   type GroupDraft,
   type HostConfig,
   type HostDbSnapshot,
@@ -81,6 +82,7 @@ interface WorkspaceState {
   memory: Record<string, string>
   directTabs: DirectTab[]
   paneState: Record<string, BotPaneState>
+  favorites: FavoriteMessage[]
   selectedConversationId: string
   selectedConversationByProject: Record<string, string>
   activeBotId: string
@@ -147,6 +149,8 @@ interface WorkspaceState {
     beforeMessageId: string
   }): Promise<number>
   updatePaneState(paneKey: string, pane: BotPaneState): Promise<void>
+  toggleFavorite(input: import('@shared/ipc').ToggleFavoriteMessageInput): Promise<boolean>
+  removeFavorite(favoriteId: string): Promise<void>
   sendQueue: QueuedSend[]
   enqueueMessage(input: SendInput): void
   drainSendQueue(): void
@@ -210,6 +214,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   memory: {},
   directTabs: [],
   paneState: {},
+  favorites: [],
   selectedConversationId: '',
   selectedConversationByProject: {},
   activeBotId: '',
@@ -377,6 +382,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       memory: snapshot.memory,
       directTabs: snapshot.directTabs,
       paneState: snapshot.paneState,
+      favorites: snapshot.favorites ?? [],
       selectedConversationId,
       selectedConversationByProject: nextByProject,
       activeBotId,
@@ -1334,6 +1340,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   async updatePaneState(paneKey, pane) {
     set((s) => ({ paneState: { ...s.paneState, [paneKey]: pane } }))
     await window.desktopApi.workspace.updatePaneState(paneKey, pane)
+  },
+
+  async toggleFavorite(input) {
+    const res = await window.desktopApi.workspace.toggleFavorite(input)
+    set({ favorites: res.favorites })
+    return res.favorited
+  },
+
+  async removeFavorite(favoriteId) {
+    const res = await window.desktopApi.workspace.removeFavorite(favoriteId)
+    set({ favorites: res.favorites })
   },
 
   enqueueMessage(input) {

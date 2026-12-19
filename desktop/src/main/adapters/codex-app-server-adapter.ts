@@ -15,10 +15,21 @@ import {
   resolveLocalSessionCwd,
   resolveSessionCwd,
 } from './adapter-utils'
-import type { AdapterSendInput, InteractionReply, ManagedSession } from './base-adapter'
+import type {
+  AdapterCompactInput,
+  AdapterCompactResult,
+  AdapterSendInput,
+  InteractionReply,
+  ManagedSession,
+} from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }
+type PendingCompact = {
+  resolve: (result: AdapterCompactResult) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
 type Prompt = { id: string | number; runId: string; method: string; questions?: InteractionQuestion[]; availableDecisions?: string[] }
 type State = {
   nextId: number
@@ -30,6 +41,7 @@ type State = {
   systemInjected: boolean
   policy: ToolPermissionPolicy | undefined
   turnId?: string
+  pendingCompact?: PendingCompact
 }
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -193,6 +205,12 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       pending.reject(new Error('Codex app-server 已退出'))
     }
     state.pending.clear()
+    if (state.pendingCompact) {
+      clearTimeout(state.pendingCompact.timer)
+      const pc = state.pendingCompact
+      state.pendingCompact = undefined
+      pc.reject(new Error('Codex app-server 已退出'))
+    }
   }
 
   protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
@@ -301,6 +319,39 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       session.activeRunId = null
       session.emit({ type: 'turn_end', runId, failed: true })
     }
+  }
+
+  protected override supportsManualCompact(): boolean {
+    return true
+  }
+
+  protected override async dispatchCompact(
+    session: ManagedSession,
+    _input: AdapterCompactInput,
+  ): Promise<AdapterCompactResult> {
+    const state = this.state(session)
+    if (!state.threadId) {
+      return { ok: false, message: 'Codex 会话尚未就绪，无法压缩上下文' }
+    }
+    const compactDone = new Promise<AdapterCompactResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (state.pendingCompact) {
+          state.pendingCompact = undefined
+          reject(new Error('Codex 上下文压缩超时'))
+        }
+      }, 120_000)
+      state.pendingCompact = { resolve, reject, timer }
+    })
+    try {
+      await this.request(session, 'thread/compact/start', { threadId: state.threadId }, 30_000)
+    } catch (err) {
+      if (state.pendingCompact) {
+        clearTimeout(state.pendingCompact.timer)
+        state.pendingCompact = undefined
+      }
+      throw err
+    }
+    return compactDone
   }
 
   protected override async dispatchAbort(session: ManagedSession): Promise<void> {
@@ -434,8 +485,27 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       const total = record(tokenUsage.total)
       const contextWindow = typeof tokenUsage.modelContextWindow === 'number' ? tokenUsage.modelContextWindow : undefined
       this.reportContextUsageFromRecord(session, Object.keys(last).length ? last : total, contextWindow)
+    } else if (method === 'thread/compacted') {
+      if (state.pendingCompact) {
+        clearTimeout(state.pendingCompact.timer)
+        const pc = state.pendingCompact
+        state.pendingCompact = undefined
+        pc.resolve({ ok: true, message: '上下文压缩完成' })
+      }
     } else if (method === 'turn/completed') {
       const status = str(record(params.turn).status)
+      if (state.pendingCompact) {
+        clearTimeout(state.pendingCompact.timer)
+        const pc = state.pendingCompact
+        state.pendingCompact = undefined
+        state.turnId = undefined
+        if (status === 'failed' || status === 'interrupted') {
+          pc.resolve({ ok: false, message: status === 'interrupted' ? '上下文压缩已中断' : '上下文压缩失败' })
+        } else {
+          pc.resolve({ ok: true, message: '上下文压缩完成' })
+        }
+        return
+      }
       for (const [id, prompt] of state.prompts) {
         if (prompt.runId === runId) {
           state.prompts.delete(id)
@@ -481,6 +551,11 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       const errMessage = (typeof errField === 'string' ? errField : str(record(errField).message)) || str(params.message)
       if (params.willRetry === true) {
         session.emit({ type: 'status_notice', runId, text: errMessage ? `请求异常，准备自动重试：${errMessage}` : '请求异常，准备自动重试…' })
+      } else if (state.pendingCompact) {
+        clearTimeout(state.pendingCompact.timer)
+        const pc = state.pendingCompact
+        state.pendingCompact = undefined
+        pc.resolve({ ok: false, message: errMessage || 'Codex 上下文压缩失败' })
       } else {
         session.emit({ type: 'error', runId, message: errMessage || 'Codex 执行失败' })
       }

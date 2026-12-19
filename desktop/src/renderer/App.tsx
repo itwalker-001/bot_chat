@@ -250,7 +250,9 @@ export default function App() {
   }>({ open: false, tabs: [], activeTabId: '' })
   const [browserWidth, setBrowserWidth] = useState(520)
   const [isResizingBrowser, setIsResizingBrowser] = useState(false)
-  const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance'>('info')
+  const favorites = useWorkspaceStore((s) => s.favorites)
+  const favoriteMessageIds = useMemo(() => new Set(favorites.map((f) => f.messageId)), [favorites])
+  const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance' | 'favorites'>('info')
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
   const [editingTabId, setEditingTabId] = useState<string | null>(null)
   const [editingTabTitle, setEditingTabTitle] = useState('')
@@ -270,6 +272,7 @@ export default function App() {
   const [expandedArtifactIds, setExpandedArtifactIds] = useState<Record<string, boolean>>({})
   const [pinnedArtifacts, setPinnedArtifacts] = useState<Record<string, ArtifactRef[]>>({})
   const [sendWarning, setSendWarning] = useState('')
+  const [compactingTabs, setCompactingTabs] = useState<Record<string, boolean>>({})
   const [retryingGroupBots, setRetryingGroupBots] = useState<Record<string, boolean>>({})
   const [retryError, setRetryError] = useState('')
   const [syncedMsgIds, setSyncedMsgIds] = useState<Record<string, boolean>>({})
@@ -352,6 +355,37 @@ export default function App() {
   const handleOpenBubbleFile = useCallback((href: string, projectId?: string) => {
     if (projectId) openFileInPreview({ projectId, href })
   }, [openFileInPreview])
+
+  function handleRequestCompactContext(convId: string, tab: DirectTab, botId: string) {
+    if (compactingTabs[tab.id]) return
+    setConfirmDialog({
+      title: '手动压缩上下文',
+      description: '将对当前会话的历史上下文进行压缩摘要以释放上下文窗口，不会删除左侧聊天记录。确定现在压缩吗？',
+      confirmLabel: '确认压缩',
+      confirmTone: 'primary',
+      onConfirm: async () => {
+        setCompactingTabs((prev) => ({ ...prev, [tab.id]: true }))
+        setSendWarning('')
+        try {
+          const res = await window.desktopApi.chat.compact({
+            conversationId: convId,
+            projectId: tab.projectId ?? activeProjectId,
+            botId,
+            tabId: tab.id,
+          })
+          setSendWarning(res.message)
+        } catch (err) {
+          setSendWarning(err instanceof Error ? err.message : String(err))
+        } finally {
+          setCompactingTabs((prev) => {
+            const next = { ...prev }
+            delete next[tab.id]
+            return next
+          })
+        }
+      },
+    })
+  }
 
   const handleToggleTool = useCallback((tid: string) => {
     setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))
@@ -2228,7 +2262,7 @@ export default function App() {
                   const isSynced = Boolean(syncedMsgIds[m.id])
 
                   return (
-                    <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id}>
+                    <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id} data-message-id={m.id}>
                       <Avatar id={m.sender} size="small" />
                       <div className="message-content">
                         <div className="message-meta">
@@ -2288,6 +2322,20 @@ export default function App() {
                           onOpenUrl={openUrlInPreview}
                           projectId={tab.projectId ?? effectiveProjectId}
                           onOpenFile={handleOpenBubbleFile}
+                          isFavorited={favoriteMessageIds.has(m.id)}
+                          onToggleFavorite={() =>
+                            void store.toggleFavorite({
+                              projectId: tab.projectId ?? effectiveProjectId,
+                              botId,
+                              conversationId: convId,
+                              tabId: tab.id,
+                              messageId: m.id,
+                              sender: m.sender,
+                              senderName: people[m.sender]?.name ?? (m.sender === 'me' ? '我' : bot.name),
+                              text: m.text,
+                              attachments: m.attachments,
+                            })
+                          }
                         />
                         <MessageToolTrace
                           message={m}
@@ -2345,6 +2393,8 @@ export default function App() {
                 engine={tabEngine}
                 model={tabModel}
                 compact={isSplit}
+                compactingContext={Boolean(compactingTabs[tab.id])}
+                onCompactContext={() => handleRequestCompactContext(convId, tab, botId)}
                 directory={{
                   source,
                   defaultCwd: defaultDirectory.cwd,
@@ -3326,6 +3376,7 @@ export default function App() {
                               <div
                                 className={`message-row ${m.sender === 'me' ? 'mine' : ''} ${isGroupSelectingMessages ? 'is-selectable' : ''} ${isMsgSelected ? 'is-context-selected' : ''}`}
                                 key={m.id}
+                                data-message-id={m.id}
                                 onClick={(e) => {
                                   if (!isGroupSelectingMessages) return
                                   const target = e.target as HTMLElement | null
@@ -3359,6 +3410,19 @@ export default function App() {
                                     onOpenUrl={openUrlInPreview}
                                     projectId={conversation.projectId ?? effectiveProjectId}
                                     onOpenFile={handleOpenBubbleFile}
+                                    isFavorited={favoriteMessageIds.has(m.id)}
+                                    onToggleFavorite={() =>
+                                      void store.toggleFavorite({
+                                        projectId: conversation.projectId ?? effectiveProjectId,
+                                        botId: m.sender === 'me' ? activeBotId : m.sender,
+                                        conversationId: conversation.id,
+                                        messageId: m.id,
+                                        sender: m.sender,
+                                        senderName: people[m.sender]?.name ?? (m.sender === 'me' ? '我' : m.sender),
+                                        text: m.text,
+                                        attachments: m.attachments,
+                                      })
+                                    }
                                   />
                                   {m.sender !== 'me' && !m.streaming && m.failed && m.sourceMessageId && (() => {
                                     const source = visibleById.get(m.sourceMessageId)
@@ -3926,6 +3990,61 @@ export default function App() {
           botSkillsCount={botSkills.skills.length}
           botDetailTab={botDetailTab}
           onBotDetailTabChange={setBotDetailTab}
+          favorites={favorites}
+          onRemoveFavorite={(id) => void store.removeFavorite(id)}
+          onInsertFavorite={(fav) => {
+            const targetKey =
+              conversation?.kind === 'direct'
+                ? (focusedTab?.id ?? currentBotTabs[0]?.id ?? '')
+                : (conversation?.id ?? '')
+            if (!targetKey) return
+            if (fav.text) {
+              setDrafts((ds) => {
+                const existing = ds[targetKey] ?? ''
+                const next = existing.trim() ? `${existing}\n\n${fav.text}` : fav.text
+                return { ...ds, [targetKey]: next }
+              })
+              resetInputHistory(targetKey)
+            }
+            if (fav.attachments?.length) {
+              const stamp = Date.now()
+              setPendingAttachments((prev) => ({
+                ...prev,
+                [targetKey]: [
+                  ...(prev[targetKey] ?? []),
+                  ...fav.attachments!.map((a, idx) => ({ ...a, id: `${a.id}-fav-${stamp}-${idx}` })),
+                ],
+              }))
+            }
+            requestAnimationFrame(() => {
+              const input =
+                conversation?.kind === 'direct'
+                  ? directInputRefs.current[targetKey]
+                  : groupInputRef.current
+              if (!input) return
+              input.focus()
+              const pos = input.value.length
+              input.setSelectionRange(pos, pos)
+            })
+          }}
+          onJumpToFavorite={(fav) => {
+            store.selectConversation(fav.conversationId)
+            if (fav.tabId && fav.botId) {
+              const paneKey = directPaneKey(fav.projectId || effectiveProjectId, fav.botId)
+              const curPane = paneState[paneKey]
+              void store.updatePaneState(paneKey, {
+                activeTabId: fav.tabId,
+                splitTabId: curPane?.splitTabId === fav.tabId ? null : (curPane?.splitTabId ?? null),
+              })
+            }
+            window.setTimeout(() => {
+              const el = document.querySelector(`[data-message-id="${CSS.escape(fav.messageId)}"]`) as HTMLElement | null
+              if (!el) return
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              el.classList.add('is-jump-highlight')
+              window.setTimeout(() => el.classList.remove('is-jump-highlight'), 1800)
+            }, 120)
+          }}
           logoError={logoError}
           onReadLogo={readLogo}
           onPickLocalDir={() => store.pickDataDir()}

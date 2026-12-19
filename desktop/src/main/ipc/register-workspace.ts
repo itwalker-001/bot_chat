@@ -139,6 +139,17 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
     },
   )
 
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_TOGGLE_FAVORITE,
+    (_ev, input: import('../../shared/ipc').ToggleFavoriteMessageInput) => {
+      return hostStore.toggleFavorite(getStorageHost(), input)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_REMOVE_FAVORITE, (_ev, favoriteId: string) => {
+    return hostStore.removeFavorite(getStorageHost(), favoriteId)
+  })
+
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_SEND_MESSAGE, async (_ev, input: SendMessageInput) => {
     const host = getStorageHost()
     const resolvedTargetHosts = input.targetHostIds?.length

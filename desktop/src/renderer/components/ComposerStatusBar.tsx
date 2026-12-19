@@ -58,6 +58,8 @@ interface ComposerStatusBarProps {
   engine?: EngineId
   model?: string
   compact?: boolean
+  compactingContext?: boolean
+  onCompactContext?: () => void
   onBranchChanged?: (branch: string) => void | Promise<void>
   onSelectWorktree?: (worktreePath: string, branch: string) => void | Promise<void>
 }
@@ -875,6 +877,8 @@ export function ComposerStatusBar({
   engine,
   model,
   compact = false,
+  compactingContext = false,
+  onCompactContext,
   onBranchChanged,
   onSelectWorktree,
 }: ComposerStatusBarProps) {
@@ -991,18 +995,44 @@ export function ComposerStatusBar({
       {hasSegments && (
         <div className="composer-status-quota">
           {contextSummary && (
-            <Tooltip content={contextSummary.tooltip}>
-              <span className="composer-quota-seg composer-ctx-seg" aria-label={`上下文占用 ${contextSummary.label}`}>
-                <span className="composer-quota-label">Ctx</span>
-                <MiniRingPie
-                  pct={contextSummary.pct !== null ? contextSummary.pct : 18}
-                  tone={contextSummary.tone}
-                  minVisiblePct={8}
-                />
-                {contextSummary.tone !== 'ok' && (
-                  <span className={`composer-quota-pct tone-${contextSummary.tone}`}>{contextSummary.shortLabel}</span>
-                )}
-              </span>
+            <Tooltip
+              content={
+                onCompactContext
+                  ? `${contextSummary.tooltip}\n\n${compactingContext ? '正在压缩上下文…' : '点击可手动压缩上下文'}`
+                  : contextSummary.tooltip
+              }
+            >
+              {onCompactContext ? (
+                <button
+                  type="button"
+                  className={`composer-quota-seg composer-ctx-seg is-clickable ${compactingContext ? 'is-compacting' : ''}`}
+                  aria-label={`上下文占用 ${contextSummary.label}，点击手动压缩上下文`}
+                  disabled={compactingContext}
+                  onClick={onCompactContext}
+                >
+                  <span className="composer-quota-label">{compactingContext ? '压缩中…' : 'Ctx'}</span>
+                  <MiniRingPie
+                    pct={contextSummary.pct !== null ? contextSummary.pct : 18}
+                    tone={contextSummary.tone}
+                    minVisiblePct={8}
+                  />
+                  {!compactingContext && contextSummary.tone !== 'ok' && (
+                    <span className={`composer-quota-pct tone-${contextSummary.tone}`}>{contextSummary.shortLabel}</span>
+                  )}
+                </button>
+              ) : (
+                <span className="composer-quota-seg composer-ctx-seg" aria-label={`上下文占用 ${contextSummary.label}`}>
+                  <span className="composer-quota-label">Ctx</span>
+                  <MiniRingPie
+                    pct={contextSummary.pct !== null ? contextSummary.pct : 18}
+                    tone={contextSummary.tone}
+                    minVisiblePct={8}
+                  />
+                  {contextSummary.tone !== 'ok' && (
+                    <span className={`composer-quota-pct tone-${contextSummary.tone}`}>{contextSummary.shortLabel}</span>
+                  )}
+                </span>
+              )}
             </Tooltip>
           )}
           {contextSummary && segments.length > 0 && (

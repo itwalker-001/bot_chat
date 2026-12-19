@@ -180,6 +180,25 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
   })
   ipcMain.handle(IPC_CHANNELS.CHAT_BTW_STOP, (_ev, requestId: string) => orchestrator.btw.stop(requestId))
 
+  ipcMain.handle(
+    IPC_CHANNELS.CHAT_COMPACT,
+    async (
+      _ev,
+      input: {
+        conversationId: string
+        projectId?: string
+        botId: string
+        tabId: string
+        customInstructions?: string
+      },
+    ) => {
+      return orchestrator.compactDirectSession({
+        host: getStorageHost(),
+        ...input,
+      })
+    },
+  )
+
   ipcMain.handle(IPC_CHANNELS.CHAT_ABORT, async (_ev, sessionKey: string) => {
     await orchestrator.abort(sessionKey)
   })

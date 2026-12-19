@@ -19,6 +19,7 @@ export interface ConfirmDialogState {
   title: string
   description: string
   confirmLabel?: string
+  confirmTone?: 'danger' | 'primary'
   onConfirm: () => void | Promise<void>
 }
 
@@ -51,7 +52,7 @@ export function ConfirmDialog({
             </Dialog.Close>
             <button
               type="button"
-              className="button-danger-solid"
+              className={dialog?.confirmTone === 'primary' ? 'button-primary' : 'button-danger-solid'}
               onClick={async () => {
                 const action = dialog?.onConfirm
                 onClose()

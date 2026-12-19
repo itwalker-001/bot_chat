@@ -21,7 +21,15 @@ import type {
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
-import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import {
+  BaseAgentAdapter,
+  shellQuote,
+  type AdapterCompactInput,
+  type AdapterCompactResult,
+  type AdapterSendInput,
+  type InteractionReply,
+  type ManagedSession,
+} from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 const execFileAsync = promisify(execFile)
@@ -308,6 +316,15 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
   private startedTools = new Map<string, Set<string>>()
   private pendingControls = new Map<string, Map<string, PendingClaudeControlRequest>>()
   private readonly cliRelayStore?: CliRelayStore
+  private pendingCompacts = new Map<
+    string,
+    {
+      resolve: (result: AdapterCompactResult) => void
+      reject: (error: Error) => void
+      timer: NodeJS.Timeout
+      tokensBefore?: number
+    }
+  >()
 
   constructor(sshPool?: SshPool, cliRelayStore?: CliRelayStore) {
     super(sshPool)
@@ -749,6 +766,60 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     this.pendingControls.delete(session.sessionKey)
   }
 
+  protected override supportsManualCompact(): boolean {
+    return true
+  }
+
+  protected override async dispatchCompact(
+    session: ManagedSession,
+    input: AdapterCompactInput,
+  ): Promise<AdapterCompactResult> {
+    const cmdText = input.customInstructions?.trim()
+      ? `/compact ${input.customInstructions.trim()}`
+      : '/compact'
+    return new Promise<AdapterCompactResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingCompacts.delete(session.sessionKey)
+        reject(new Error('Claude Code 上下文压缩超时'))
+      }, 120_000)
+      const unsubscribeExit = session.transport.onExit(() => {
+        const pending = this.pendingCompacts.get(session.sessionKey)
+        if (!pending) return
+        clearTimeout(pending.timer)
+        this.pendingCompacts.delete(session.sessionKey)
+        pending.reject(new Error('Claude Code 进程已退出'))
+      })
+      const finishResolve = (res: AdapterCompactResult) => {
+        unsubscribeExit()
+        resolve(res)
+      }
+      const finishReject = (err: Error) => {
+        unsubscribeExit()
+        reject(err)
+      }
+      this.pendingCompacts.set(session.sessionKey, {
+        resolve: finishResolve,
+        reject: finishReject,
+        timer,
+      })
+      try {
+        session.transport.writeLine(
+          JSON.stringify({
+            type: 'user',
+            message: {
+              role: 'user',
+              content: cmdText,
+            },
+          }),
+        )
+      } catch (err) {
+        clearTimeout(timer)
+        this.pendingCompacts.delete(session.sessionKey)
+        finishReject(err instanceof Error ? err : new Error(String(err)))
+      }
+    })
+  }
+
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
     this.cancelPendingControls(session)
     session.transport.kill('SIGINT')
@@ -865,6 +936,18 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
 
     const type = String(msg.type ?? '')
     const runId = session.activeRunId ?? 'unknown'
+    const pendingCompact = this.pendingCompacts.get(session.sessionKey)
+    if (pendingCompact) {
+      if (type === 'system' && msg.subtype === 'compact_boundary') {
+        const meta = msg.compact_metadata as Record<string, unknown> | undefined
+        const preTokens = typeof meta?.pre_tokens === 'number' && Number.isFinite(meta.pre_tokens) ? Math.round(meta.pre_tokens) : undefined
+        if (preTokens && preTokens > 0) pendingCompact.tokensBefore = preTokens
+        return
+      }
+      if (type !== 'result') {
+        return
+      }
+    }
 
     if (type === 'control_request' && typeof msg.request_id === 'string' && msg.request && typeof msg.request === 'object') {
       const requestId = msg.request_id
@@ -1090,6 +1173,29 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
           contextWindow: resultContextWindow,
           source: 'exact',
         })
+      }
+      if (pendingCompact) {
+        clearTimeout(pendingCompact.timer)
+        this.pendingCompacts.delete(session.sessionKey)
+        const subtype = String(msg.subtype ?? '')
+        const failed = Boolean(msg.is_error) || subtype.startsWith('error')
+        const resultText = typeof msg.result === 'string' ? msg.result.trim() : ''
+        if (failed) {
+          pendingCompact.resolve({
+            ok: false,
+            message: resultText || `Claude Code 上下文压缩失败 (${subtype || 'error'})`,
+          })
+        } else {
+          const tokensBefore = pendingCompact.tokensBefore
+          pendingCompact.resolve({
+            ok: true,
+            message: tokensBefore
+              ? `上下文压缩完成（压缩前约 ${Math.round(tokensBefore / 1000)}k tokens）`
+              : '上下文压缩完成',
+            tokensBefore,
+          })
+        }
+        return
       }
       const subtype = String(msg.subtype ?? '')
       const failed = Boolean(msg.is_error) || subtype.startsWith('error')

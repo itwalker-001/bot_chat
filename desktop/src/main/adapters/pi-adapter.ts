@@ -7,7 +7,15 @@ import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, InteractionOption } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
-import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import {
+  BaseAgentAdapter,
+  shellQuote,
+  type AdapterCompactInput,
+  type AdapterCompactResult,
+  type AdapterSendInput,
+  type InteractionReply,
+  type ManagedSession,
+} from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 const execFileAsync = promisify(execFile)
@@ -662,6 +670,34 @@ export class PiAdapter extends BaseAgentAdapter {
         }
       }
       throw err
+    }
+  }
+
+  protected override supportsManualCompact(): boolean {
+    return true
+  }
+
+  protected override async dispatchCompact(
+    session: ManagedSession,
+    input: AdapterCompactInput,
+  ): Promise<AdapterCompactResult> {
+    const payload: Record<string, unknown> = { type: 'compact' }
+    if (input.customInstructions?.trim()) {
+      payload.customInstructions = input.customInstructions.trim()
+    }
+    const raw = (await this.sendRpcRequest(session, payload, 120_000)) as
+      | { tokensBefore?: number; summary?: string }
+      | undefined
+    const tokensBefore =
+      typeof raw?.tokensBefore === 'number' && Number.isFinite(raw.tokensBefore) && raw.tokensBefore > 0
+        ? Math.round(raw.tokensBefore)
+        : undefined
+    return {
+      ok: true,
+      message: tokensBefore
+        ? `上下文压缩完成（压缩前约 ${Math.round(tokensBefore / 1000)}k tokens）`
+        : '上下文压缩完成',
+      tokensBefore,
     }
   }
 

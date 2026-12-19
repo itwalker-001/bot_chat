@@ -831,6 +831,112 @@ export class ChatOrchestrator {
     return this.activeRuns.has(`${hostId}:group:${groupId}:${botId}`)
   }
 
+  async compactDirectSession(input: {
+    host: HostConfig
+    conversationId: string
+    projectId?: string
+    botId: string
+    tabId: string
+    customInstructions?: string
+  }): Promise<{
+    ok: boolean
+    unsupported?: boolean
+    message: string
+    tokensBefore?: number
+    tokensAfter?: number
+  }> {
+    const { host: storageHost, conversationId, projectId, botId, tabId, customInstructions } = input
+    const bot = await this.hostStore.getBot(storageHost, botId)
+    if (!bot) {
+      return { ok: false, message: `未找到对应的 Bot (${botId})` }
+    }
+    const tab = await this.hostStore.getDirectTab(storageHost, tabId)
+    const effectiveProjectId = projectId ?? tab?.projectId ?? (await this.hostStore.getActiveProjectId(storageHost))
+    const project = await this.hostStore.getProject(storageHost, effectiveProjectId)
+    const isSkillCurator = botId === SKILL_CURATOR_BOT_ID
+    const execHost = isSkillCurator ? storageHost : this.resolveHost(project?.hostId)
+    const resolvedCwd = isSkillCurator
+      ? { cwd: this.fileStore.getGlobalSkillsDir(), hasBoundRoot: true, source: 'bot' as const }
+      : resolveBotWorkingDir({
+          tabCwd: tab?.cwd,
+          botCwd: bot.cwd,
+          projectRootPath: project?.rootPath,
+        })
+    const effectiveCwd = resolvedCwd.cwd
+    const engineId = tab?.engine ?? bot.engine ?? 'pi'
+    const effectiveModel = tab?.model !== undefined ? tab.model : bot.model
+    const effectiveThinkingLevel = tab?.thinkingLevel !== undefined ? tab.thinkingLevel : bot.thinkingLevel
+    const sessionKey = `${execHost.id}:${effectiveProjectId}:${tabId}`
+    if (this.activeRuns.has(sessionKey)) {
+      return { ok: false, message: '当前会话仍在处理任务，请等待完成后再压缩上下文' }
+    }
+    const adapter = this.registry.require(engineId)
+    const routeKey = adapter.getSessionRouteKey(execHost.id, effectiveModel)
+    const directoryChanged = Boolean(tab?.sessionCwd && tab.sessionCwd !== effectiveCwd)
+    const externalSessionId = directoryChanged
+      ? undefined
+      : decodeExternalSessionId(tab?.externalSessionId, engineId, execHost, routeKey)
+
+    if (execHost.kind === 'remote' && this.ensureHostConnected) {
+      try {
+        await this.ensureHostConnected(execHost.id)
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        }
+      }
+    }
+
+    const botDir = this.fileStore.getBotDir(storageHost.id, botId)
+    const sessionDir = path.join(botDir, 'sessions')
+    const skillsDir = this.fileStore.getBotSkillsDir(storageHost.id, botId)
+    const guardExtensionPath = this.fileStore.ensurePiGuardExtension()
+
+    try {
+      return await adapter.compactSession(
+        {
+          sessionKey,
+          host: execHost,
+          botId,
+          cwd: effectiveCwd,
+          model: effectiveModel,
+          routeKey,
+          thinkingLevel: effectiveThinkingLevel,
+          externalSessionId,
+          sessionDir,
+          skillsDir,
+          toolPolicy: bot.toolPolicy,
+          guardExtensionPath,
+          customInstructions,
+        },
+        (event) => {
+          if (event.type === 'context_usage') {
+            this.emitScoped({
+              hostId: storageHost.id,
+              conversationId,
+              tabId,
+              botId,
+              sessionKey,
+              messageId: '',
+              event,
+            })
+          } else if (event.type === 'session_ready' && event.externalSessionId) {
+            const encoded = encodeExternalSessionId(engineId, execHost.id, event.externalSessionId, routeKey)
+            if (encoded) {
+              void this.hostStore.updateTabSessionId(storageHost, tabId, encoded, effectiveCwd).catch(() => {})
+            }
+          }
+        },
+      )
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+
   async abort(sessionKey: string): Promise<void> {
     const tracker = this.activeRuns.get(sessionKey)
     if (!tracker || tracker.abortController.signal.aborted) return

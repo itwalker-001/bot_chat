@@ -26,6 +26,7 @@ import type {
 } from '../../shared/ipc'
 import type { BotFileStore } from './file-store'
 import * as entitiesRepo from './host-store/entities-repo'
+import * as favoritesRepo from './host-store/favorites-repo'
 import type { ProjectMeta } from './host-store/mappers'
 import * as messagesRepo from './host-store/messages-repo'
 import * as projectsRepo from './host-store/projects-repo'
@@ -35,6 +36,14 @@ import * as tabsRepo from './host-store/tabs-repo'
 export type { ProjectMeta }
 
 export interface HostStore {
+  toggleFavorite(
+    host: HostConfig,
+    input: favoritesRepo.ToggleFavoriteInput,
+  ): Promise<{ favorited: boolean; item?: import('../../shared/types').FavoriteMessage; favorites: import('../../shared/types').FavoriteMessage[] }>
+  removeFavorite(
+    host: HostConfig,
+    favoriteId: string,
+  ): Promise<{ favorites: import('../../shared/types').FavoriteMessage[] }>
   loadSnapshot(host: HostConfig): Promise<HostDbSnapshot>
   getActiveProjectId(host: HostConfig): Promise<string>
   getProject(host: HostConfig, projectId?: string): Promise<ProjectMeta | undefined>
@@ -190,6 +199,14 @@ export class LocalSqliteHostStore implements HostStore {
 
   async loadOlderMessages(host: HostConfig, input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult> {
     return messagesRepo.loadOlderMessages(this.openDb(host), this.fileStore, input)
+  }
+
+  async toggleFavorite(host: HostConfig, input: favoritesRepo.ToggleFavoriteInput) {
+    return favoritesRepo.toggleFavorite(this.openDb(host), input)
+  }
+
+  async removeFavorite(host: HostConfig, favoriteId: string) {
+    return favoritesRepo.removeFavorite(this.openDb(host), favoriteId)
   }
 
   async loadSnapshot(host: HostConfig): Promise<HostDbSnapshot> {

@@ -35,6 +35,7 @@ import {
   Search,
   Server,
   ShieldAlert,
+  Star,
   Terminal,
   Wrench,
 } from 'lucide-react'
@@ -230,6 +231,28 @@ function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre
   )
 }
 
+function MessageFavoriteButton({
+  favorited,
+  onToggle,
+}: {
+  favorited: boolean
+  onToggle: () => void
+}) {
+  return (
+    <Tooltip content={favorited ? '取消收藏' : '收藏消息'}>
+      <button
+        type="button"
+        className={`msg-copy-btn msg-fav-btn ${favorited ? 'is-favorited' : ''}`}
+        aria-label={favorited ? '取消收藏' : '收藏消息'}
+        onClick={onToggle}
+      >
+        <Star size={12} fill={favorited ? 'currentColor' : 'none'} />
+        <span>{favorited ? '已收藏' : '收藏'}</span>
+      </button>
+    </Tooltip>
+  )
+}
+
 function MessageCopyButton({ text, attachments }: { text: string; attachments?: MessageAttachment[] }) {
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<number | null>(null)
@@ -366,12 +389,16 @@ export const MessageBubble = memo(function MessageBubble({
   onOpenUrl,
   onOpenFile,
   projectId,
+  isFavorited,
+  onToggleFavorite,
 }: {
   message: Message
   people: Record<string, Person>
   onOpenUrl?: (url: string, opts?: { external?: boolean }) => void
   onOpenFile?: (href: string, projectId?: string) => void
   projectId?: string
+  isFavorited?: boolean
+  onToggleFavorite?: () => void
 }) {
   const isMine = message.sender === 'me'
   const markdownComponents = useMemo<Components>(() => {
@@ -426,8 +453,11 @@ export const MessageBubble = memo(function MessageBubble({
           ) : null}
         </div>
         {(hasText || Boolean(message.attachments?.length)) && (
-          <div className="bubble-actions">
+          <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
             <MessageCopyButton text={message.text} attachments={message.attachments} />
+            {onToggleFavorite && (
+              <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={onToggleFavorite} />
+            )}
           </div>
         )}
       </div>
@@ -449,8 +479,11 @@ export const MessageBubble = memo(function MessageBubble({
         {isStreamingWithText && <div className="stream-progress-bar" aria-label="生成中" />}
       </div>
       {(hasText || hasAttachments) && !message.streaming && (
-        <div className="bubble-actions">
+        <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
           <MessageCopyButton text={message.text} attachments={message.attachments} />
+          {onToggleFavorite && (
+            <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={onToggleFavorite} />
+          )}
         </div>
       )}
     </div>

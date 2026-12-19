@@ -24,7 +24,15 @@ import {
   type PendingAcpInteraction,
 } from './acp-helpers'
 import { getAdapterClientVersion, resolveSessionCwd } from './adapter-utils'
-import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import {
+  BaseAgentAdapter,
+  shellQuote,
+  type AdapterCompactInput,
+  type AdapterCompactResult,
+  type AdapterSendInput,
+  type InteractionReply,
+  type ManagedSession,
+} from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 export { parseAcpElicitationForm }
@@ -232,6 +240,7 @@ export class AgyAdapter extends BaseAgentAdapter {
   private acpStates = new Map<string, AcpSessionState>()
   private startedTools = new Map<string, Set<string>>()
   private pendingInteractions = new Map<string, Map<string, PendingAcpInteraction>>()
+  private compactingSessions = new Set<string>()
   private readonly cliRelayStore?: CliRelayStore
 
   constructor(sshPool?: SshPool, cliRelayStore?: CliRelayStore) {
@@ -955,6 +964,40 @@ export class AgyAdapter extends BaseAgentAdapter {
       })
   }
 
+  protected override supportsManualCompact(): boolean {
+    return true
+  }
+
+  protected override async dispatchCompact(
+    session: ManagedSession,
+    input: AdapterCompactInput,
+  ): Promise<AdapterCompactResult> {
+    const state = this.acpStates.get(session.sessionKey)
+    if (!state?.sessionId) {
+      return { ok: false, message: 'Antigravity 会话尚未就绪，无法压缩上下文' }
+    }
+    const cmdText = input.customInstructions?.trim()
+      ? `/compact ${input.customInstructions.trim()}`
+      : '/compact'
+    this.compactingSessions.add(session.sessionKey)
+    try {
+      const res = await this.sendAcpRequest(
+        session,
+        'session/prompt',
+        {
+          sessionId: state.sessionId,
+          prompt: [{ type: 'text', text: cmdText }],
+        },
+        120_000,
+      )
+      const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
+      if (rec?.usage) this.reportContextUsageFromRecord(session, rec.usage)
+      return { ok: true, message: '上下文压缩完成' }
+    } finally {
+      this.compactingSessions.delete(session.sessionKey)
+    }
+  }
+
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
     this.cancelPendingInteractions(session)
     const state = this.acpStates.get(session.sessionKey)
@@ -982,6 +1025,13 @@ export class AgyAdapter extends BaseAgentAdapter {
   }
 
   private handleAcpSessionUpdate(session: ManagedSession, params: Record<string, unknown>): void {
+    if (this.compactingSessions.has(session.sessionKey)) {
+      const update = params.update as Record<string, unknown> | undefined
+      if (update?.sessionUpdate === 'usage_update') {
+        handleAcpSessionUpdateNotification(session, this.startedTools, params)
+      }
+      return
+    }
     handleAcpSessionUpdateNotification(session, this.startedTools, params)
   }
 

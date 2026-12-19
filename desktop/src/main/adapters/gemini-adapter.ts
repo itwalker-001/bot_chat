@@ -200,6 +200,10 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
   }
 
+  protected override getUnsupportedCompactMessage(): string {
+    return '当前 Gemini CLI（ACP 协议）暂不支持手动压缩上下文'
+  }
+
   async checkHealth(host: HostConfig): Promise<AdapterHealth> {
     if (host.kind === 'remote') {
       if (!this.sshPool?.isConnected(host.id)) {

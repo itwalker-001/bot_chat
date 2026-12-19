@@ -2416,6 +2416,203 @@ body.is-dragging-tab * {
   margin-top: 4px;
   min-height: 20px;
 }
+.msg-fav-btn.is-favorited {
+  color: #d97706;
+  opacity: 1 !important;
+}
+.msg-fav-btn.is-favorited:hover {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.message-row.is-jump-highlight .bubble {
+  box-shadow: 0 0 0 2px var(--accent), 0 4px 16px rgba(59, 130, 246, 0.18);
+  transition: box-shadow 220ms ease;
+}
+
+/* Favorites tab in DetailsSidebar */
+.settings-favorites {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fav-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.fav-search-row:focus-within {
+  border-color: var(--accent);
+}
+.fav-search-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+.fav-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.fav-search-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.fav-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.fav-scope-row {
+  display: flex;
+  gap: 6px;
+}
+.fav-scope-row button {
+  flex: 1;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.fav-scope-row button.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border, var(--accent));
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.fav-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.fav-empty small {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+.fav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fav-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.fav-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.fav-card-sender {
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fav-card-time {
+  flex: none;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.fav-card-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fav-card-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fav-card-att {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fav-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 2px;
+}
+.fav-card-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.fav-card-actions button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.fav-card-actions button.is-danger {
+  margin-left: auto;
+  padding: 0 6px;
+}
+.fav-card-actions button.is-danger:hover {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger-text);
+}
 .msg-copy-btn {
   display: inline-flex;
   align-items: center;
@@ -3816,6 +4013,28 @@ body.is-dragging-tab * {
 
 .composer-ctx-seg {
   gap: 4px;
+}
+
+.composer-ctx-seg.is-clickable {
+  border: 0;
+  background: transparent;
+  padding: 2px 5px;
+  margin: -2px -5px;
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.composer-ctx-seg.is-clickable:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-ctx-seg.is-clickable:disabled {
+  cursor: wait;
+  opacity: 0.72;
 }
 
 .composer-ctx-pie {
@@ -8468,6 +8687,7 @@ body.is-dragging-tab * {
   gap: 8px;
 }
 .confirm-dialog .button-secondary,
+.confirm-dialog .button-primary,
 .confirm-dialog .button-danger-solid {
   height: 30px;
   min-height: 30px;

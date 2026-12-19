@@ -21,6 +21,7 @@ import {
 } from '../../../shared/types'
 import type { CreateProjectInput, UpdateProjectPatch } from '../../../shared/ipc'
 import type { BotFileStore } from '../file-store'
+import { listFavorites } from './favorites-repo'
 import {
   compareMessageRowDesc,
   extractAttachmentPaths,
@@ -223,6 +224,7 @@ export function loadSnapshot(db: Database.Database, fileStore: BotFileStore, hos
     memory,
     directTabs,
     paneState,
+    favorites: listFavorites(db),
   }
 }
 
