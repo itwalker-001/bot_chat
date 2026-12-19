@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import {
   Check,
@@ -866,7 +866,7 @@ function GitWorkspacePopover({
   )
 }
 
-export function ComposerStatusBar({
+export const ComposerStatusBar = memo(function ComposerStatusBar({
   tabId,
   messages,
   directory,
@@ -1048,4 +1048,4 @@ export function ComposerStatusBar({
       )}
     </div>
   )
-}
+})

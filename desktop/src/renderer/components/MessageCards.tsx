@@ -328,6 +328,8 @@ function MemoryProtocolCard({
   )
 }
 
+const REMARK_PLUGINS = [remarkGfm, remarkSoftBreaks]
+
 function renderAssistantText(text: string, markdownComponents: Components, streaming?: boolean): ReactNode {
   const segments = parseAssistantMemoryProtocolSegments(text, { streaming })
   return segments.map((seg, idx) =>
@@ -341,7 +343,7 @@ function renderAssistantText(text: string, markdownComponents: Components, strea
     ) : (
       <ReactMarkdown
         key={`text-${idx}`}
-        remarkPlugins={[remarkGfm, remarkSoftBreaks]}
+        remarkPlugins={REMARK_PLUGINS}
         skipHtml
         urlTransform={transformDocumentUrl}
         components={markdownComponents}
@@ -389,6 +391,9 @@ export const MessageBubble = memo(function MessageBubble({
   onOpenUrl,
   onOpenFile,
   projectId,
+  conversationId,
+  tabId,
+  favoriteBotId,
   isFavorited,
   onToggleFavorite,
 }: {
@@ -397,10 +402,20 @@ export const MessageBubble = memo(function MessageBubble({
   onOpenUrl?: (url: string, opts?: { external?: boolean }) => void
   onOpenFile?: (href: string, projectId?: string) => void
   projectId?: string
+  conversationId?: string
+  tabId?: string
+  favoriteBotId?: string
   isFavorited?: boolean
-  onToggleFavorite?: () => void
+  onToggleFavorite?: (
+    message: Message,
+    meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
+  ) => void
 }) {
   const isMine = message.sender === 'me'
+  const handleToggleFav = useMemo(() => {
+    if (!onToggleFavorite || !projectId || !conversationId || !favoriteBotId) return undefined
+    return () => onToggleFavorite(message, { projectId, botId: favoriteBotId, conversationId, tabId })
+  }, [onToggleFavorite, message, projectId, favoriteBotId, conversationId, tabId])
   const markdownComponents = useMemo<Components>(() => {
     const handleFile = onOpenFile ? (href: string) => onOpenFile(href, projectId) : undefined
     const renderLink = documentLinkRenderer(onOpenUrl, handleFile)
@@ -447,7 +462,7 @@ export const MessageBubble = memo(function MessageBubble({
           ) : null}
           <MessageAttachmentsView attachments={message.attachments} />
           {hasText ? (
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks]} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>
+            <ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>
               {message.text}
             </ReactMarkdown>
           ) : null}
@@ -455,8 +470,8 @@ export const MessageBubble = memo(function MessageBubble({
         {(hasText || Boolean(message.attachments?.length)) && (
           <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
             <MessageCopyButton text={message.text} attachments={message.attachments} />
-            {onToggleFavorite && (
-              <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={onToggleFavorite} />
+            {handleToggleFav && (
+              <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
             )}
           </div>
         )}
@@ -481,8 +496,8 @@ export const MessageBubble = memo(function MessageBubble({
       {(hasText || hasAttachments) && !message.streaming && (
         <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
           <MessageCopyButton text={message.text} attachments={message.attachments} />
-          {onToggleFavorite && (
-            <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={onToggleFavorite} />
+          {handleToggleFav && (
+            <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
           )}
         </div>
       )}

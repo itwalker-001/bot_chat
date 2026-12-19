@@ -991,8 +991,36 @@ export class AgyAdapter extends BaseAgentAdapter {
         120_000,
       )
       const rec = res && typeof res === 'object' ? (res as Record<string, unknown>) : undefined
-      if (rec?.usage) this.reportContextUsageFromRecord(session, rec.usage)
-      return { ok: true, message: '上下文压缩完成' }
+      const usage = rec?.usage && typeof rec.usage === 'object' ? (rec.usage as Record<string, unknown>) : undefined
+      const pickNum = (obj: Record<string, unknown> | undefined, ...keys: string[]): number | undefined => {
+        if (!obj) return undefined
+        for (const k of keys) {
+          const v = obj[k]
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return Math.round(v)
+        }
+        return undefined
+      }
+      const inTok = pickNum(usage, 'inputTokens', 'input_tokens') ?? 0
+      const cacheTok = pickNum(usage, 'cachedReadTokens', 'cacheReadTokens', 'cache_read_input_tokens') ?? 0
+      const outTok = pickNum(usage, 'outputTokens', 'output_tokens')
+      const tokensBefore = session.lastContextTokens ?? (inTok + cacheTok > 0 ? inTok + cacheTok : undefined)
+      const estimatedAfter =
+        outTok !== undefined
+          ? Math.max(2_000, outTok + 2_000)
+          : tokensBefore
+            ? Math.max(2_000, Math.round(tokensBefore * 0.2))
+            : undefined
+      const tokensAfter =
+        estimatedAfter !== undefined && tokensBefore !== undefined && estimatedAfter >= tokensBefore
+          ? Math.max(1_000, Math.round(tokensBefore * 0.25))
+          : estimatedAfter
+      return {
+        ok: true,
+        message: '上下文压缩完成（将在下一轮对话后校准精确占用）',
+        tokensBefore,
+        tokensAfter,
+        tokensAfterSource: 'estimated',
+      }
     } finally {
       this.compactingSessions.delete(session.sessionKey)
     }
@@ -1025,10 +1053,21 @@ export class AgyAdapter extends BaseAgentAdapter {
   }
 
   private handleAcpSessionUpdate(session: ManagedSession, params: Record<string, unknown>): void {
+    const update = params.update && typeof params.update === 'object' ? (params.update as Record<string, unknown>) : null
     if (this.compactingSessions.has(session.sessionKey)) {
-      const update = params.update as Record<string, unknown> | undefined
-      if (update?.sessionUpdate === 'usage_update') {
-        handleAcpSessionUpdateNotification(session, this.startedTools, params)
+      // During `/compact`, ACP's usage_update reflects the pre-compaction prompt fed to the summarizer;
+      // suppress stream chunks and let dispatchCompact emit the post-compaction estimate.
+      return
+    }
+    if (update?.sessionUpdate === 'usage_update') {
+      const used = typeof update.used === 'number' && Number.isFinite(update.used) ? Math.round(update.used) : undefined
+      const size = typeof update.size === 'number' && Number.isFinite(update.size) && update.size > 0 ? Math.round(update.size) : undefined
+      if (used !== undefined && used > 0) {
+        this.reportContextUsage(session, {
+          contextTokens: used,
+          contextWindow: size,
+          source: 'exact',
+        })
       }
       return
     }

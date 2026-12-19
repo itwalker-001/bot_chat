@@ -139,6 +139,9 @@ import { WorkspaceEntityDialogs } from './components/WorkspaceEntityDialogs'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 import { Tooltip } from './components/Tooltip'
 
+const INITIAL_RENDER_WINDOW = 24
+const RENDER_WINDOW_STEP = 24
+
 const hostSqliteDisplayPath = (hostId: string, dataDir: string) =>
   `${dataDir.replace(/[\\/]+$/, '')}/hosts/${hostId}/bot-chat.sqlite`
 
@@ -273,6 +276,9 @@ export default function App() {
   const [pinnedArtifacts, setPinnedArtifacts] = useState<Record<string, ArtifactRef[]>>({})
   const [sendWarning, setSendWarning] = useState('')
   const [compactingTabs, setCompactingTabs] = useState<Record<string, boolean>>({})
+  const [renderLimitByBucket, setRenderLimitByBucket] = useState<Record<string, number>>({})
+  const renderLimitByBucketRef = useRef(renderLimitByBucket)
+  renderLimitByBucketRef.current = renderLimitByBucket
   const [retryingGroupBots, setRetryingGroupBots] = useState<Record<string, boolean>>({})
   const [retryError, setRetryError] = useState('')
   const [syncedMsgIds, setSyncedMsgIds] = useState<Record<string, boolean>>({})
@@ -386,6 +392,29 @@ export default function App() {
       },
     })
   }
+
+  const handleToggleFavorite = useCallback(
+    (
+      message: Message,
+      meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
+    ) => {
+      const state = useWorkspaceStore.getState()
+      const senderName =
+        state.people[message.sender]?.name ?? (message.sender === 'me' ? '我' : meta.botId)
+      void state.toggleFavorite({
+        projectId: meta.projectId,
+        botId: meta.botId,
+        conversationId: meta.conversationId,
+        tabId: meta.tabId,
+        messageId: message.id,
+        sender: message.sender,
+        senderName,
+        text: message.text,
+        attachments: message.attachments,
+      })
+    },
+    [],
+  )
 
   const handleToggleTool = useCallback((tid: string) => {
     setExpandedToolIds((p) => ({ ...p, [tid]: !p[tid] }))
@@ -937,16 +966,49 @@ export default function App() {
   const handleLoadOlderForContainer = useCallback(
     async (
       container: HTMLDivElement | null,
-      input: { conversationId: string; tabId?: string; defaultTabId?: string; beforeMessageId: string },
+      input: {
+        bucket: string
+        totalLoaded: number
+        conversationId: string
+        tabId?: string
+        defaultTabId?: string
+        beforeMessageId?: string
+      },
     ) => {
       const prevHeight = container?.scrollHeight ?? 0
       const prevTop = container?.scrollTop ?? 0
-      const added = await useWorkspaceStore.getState().loadOlderMessages(input)
-      if (added > 0 && container) {
-        requestAnimationFrame(() => {
-          const delta = container.scrollHeight - prevHeight
-          if (delta > 0) container.scrollTop = prevTop + delta
-        })
+      const currentLimit = renderLimitByBucketRef.current[input.bucket] ?? INITIAL_RENDER_WINDOW
+      if (input.totalLoaded > currentLimit) {
+        setRenderLimitByBucket((prev) => ({
+          ...prev,
+          [input.bucket]: (prev[input.bucket] ?? INITIAL_RENDER_WINDOW) + RENDER_WINDOW_STEP,
+        }))
+        if (container) {
+          requestAnimationFrame(() => {
+            const delta = container.scrollHeight - prevHeight
+            if (delta > 0) container.scrollTop = prevTop + delta
+          })
+        }
+        return
+      }
+      if (!input.beforeMessageId) return
+      const added = await useWorkspaceStore.getState().loadOlderMessages({
+        conversationId: input.conversationId,
+        tabId: input.tabId,
+        defaultTabId: input.defaultTabId,
+        beforeMessageId: input.beforeMessageId,
+      })
+      if (added > 0) {
+        setRenderLimitByBucket((prev) => ({
+          ...prev,
+          [input.bucket]: (prev[input.bucket] ?? INITIAL_RENDER_WINDOW) + added,
+        }))
+        if (container) {
+          requestAnimationFrame(() => {
+            const delta = container.scrollHeight - prevHeight
+            if (delta > 0) container.scrollTop = prevTop + delta
+          })
+        }
       }
     },
     [],
@@ -966,6 +1028,22 @@ export default function App() {
     conversation?.kind === 'direct'
       ? `${primaryTabMsgs.at(-1)?.id ?? ''}|${secondaryTabMsgs.at(-1)?.id ?? ''}`
       : (visible.at(-1)?.id ?? '')
+
+  // Reset expanded render windows for inactive buckets when switching conversations/tabs
+  // so revisiting a huge thread always mounts quickly with the latest window first.
+  useEffect(() => {
+    const activeBuckets = new Set<string>()
+    if (conversation?.kind === 'direct') {
+      if (primaryTab?.id) activeBuckets.add(messageBucketKey(conversation.id, primaryTab.id))
+      if (secondaryTab?.id) activeBuckets.add(messageBucketKey(conversation.id, secondaryTab.id))
+    } else if (conversation?.id) {
+      activeBuckets.add(messageBucketKey(conversation.id))
+    }
+    setRenderLimitByBucket((prev) => {
+      const entries = Object.entries(prev).filter(([bucket]) => activeBuckets.has(bucket))
+      return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries)
+    })
+  }, [conversation?.id, conversation?.kind, primaryTab?.id, secondaryTab?.id])
   useEffect(() => {
     const scrollToBottom = () => {
       if (conversation?.kind === 'direct') {
@@ -2152,13 +2230,17 @@ export default function App() {
                 const el = e.currentTarget
                 if (el.scrollTop > 80) return
                 const bucket = messageBucketKey(conversation.id, tab.id)
+                const renderLimit = renderLimitByBucket[bucket] ?? INITIAL_RENDER_WINDOW
+                const hasHiddenLocal = tabMessages.length > renderLimit
                 const firstMsg = tabMessages[0]
-                if (!firstMsg || !hasMoreMessages[bucket] || loadingOlderMessages[bucket]) return
+                if (!hasHiddenLocal && (!firstMsg || !hasMoreMessages[bucket] || loadingOlderMessages[bucket])) return
                 void handleLoadOlderForContainer(el, {
+                  bucket,
+                  totalLoaded: tabMessages.length,
                   conversationId: conversation.id,
                   tabId: tab.id,
                   defaultTabId: defaultTid,
-                  beforeMessageId: firstMsg.id,
+                  beforeMessageId: firstMsg?.id,
                 })
               }}
             >
@@ -2168,8 +2250,10 @@ export default function App() {
                 </div>
                 {(() => {
                   const bucket = messageBucketKey(conversation.id, tab.id)
+                  const renderLimit = renderLimitByBucket[bucket] ?? INITIAL_RENDER_WINDOW
+                  const hiddenLocalCount = Math.max(0, tabMessages.length - renderLimit)
                   const firstMsg = tabMessages[0]
-                  if (!firstMsg || !hasMoreMessages[bucket]) return null
+                  if (hiddenLocalCount === 0 && (!firstMsg || !hasMoreMessages[bucket])) return null
                   const isLoading = Boolean(loadingOlderMessages[bucket])
                   return (
                     <div className="load-older-bar">
@@ -2179,10 +2263,12 @@ export default function App() {
                         disabled={isLoading}
                         onClick={() =>
                           void handleLoadOlderForContainer(directScrollRefs.current[tab.id] ?? null, {
+                            bucket,
+                            totalLoaded: tabMessages.length,
                             conversationId: conversation.id,
                             tabId: tab.id,
                             defaultTabId: defaultTid,
-                            beforeMessageId: firstMsg.id,
+                            beforeMessageId: firstMsg?.id,
                           })
                         }
                       >
@@ -2251,12 +2337,18 @@ export default function App() {
                     )}
                   </div>
                 )}
-                {tabMessages.map((m) => {
+                {(() => {
+                  const bucket = messageBucketKey(conversation.id, tab.id)
+                  const renderLimit = renderLimitByBucket[bucket] ?? INITIAL_RENDER_WINDOW
+                  const renderedTabMessages =
+                    tabMessages.length > renderLimit ? tabMessages.slice(tabMessages.length - renderLimit) : tabMessages
                   const projectGroups = projectConversations.filter((c) => c.kind === 'group')
                   const defaultTargetGroup =
                     (tab.handoff?.sourceGroupId
                       ? projectGroups.find((g) => g.id === tab.handoff?.sourceGroupId)
                       : undefined) ?? projectGroups[0]
+                  const tabProjectId = tab.projectId ?? effectiveProjectId
+                  return renderedTabMessages.map((m) => {
                   const canSyncToGroup =
                     m.sender !== 'me' && !m.streaming && Boolean(m.text.trim()) && projectGroups.length > 0
                   const isSynced = Boolean(syncedMsgIds[m.id])
@@ -2320,22 +2412,13 @@ export default function App() {
                           message={m}
                           people={people}
                           onOpenUrl={openUrlInPreview}
-                          projectId={tab.projectId ?? effectiveProjectId}
+                          projectId={tabProjectId}
+                          conversationId={convId}
+                          tabId={tab.id}
+                          favoriteBotId={botId}
                           onOpenFile={handleOpenBubbleFile}
                           isFavorited={favoriteMessageIds.has(m.id)}
-                          onToggleFavorite={() =>
-                            void store.toggleFavorite({
-                              projectId: tab.projectId ?? effectiveProjectId,
-                              botId,
-                              conversationId: convId,
-                              tabId: tab.id,
-                              messageId: m.id,
-                              sender: m.sender,
-                              senderName: people[m.sender]?.name ?? (m.sender === 'me' ? '我' : bot.name),
-                              text: m.text,
-                              attachments: m.attachments,
-                            })
-                          }
+                          onToggleFavorite={handleToggleFavorite}
                         />
                         <MessageToolTrace
                           message={m}
@@ -2361,7 +2444,8 @@ export default function App() {
                       </div>
                     </div>
                   )
-                })}
+                })
+                })()}
                 {!tabMessages.length && !tab.handoff && (
                   <div className="empty-chat">
                     <MessageCircle size={24} />
@@ -3305,11 +3389,15 @@ export default function App() {
                             const el = e.currentTarget
                             if (el.scrollTop > 80) return
                             const bucket = messageBucketKey(conversation.id)
+                            const renderLimit = renderLimitByBucket[bucket] ?? INITIAL_RENDER_WINDOW
+                            const hasHiddenLocal = visible.length > renderLimit
                             const firstMsg = visible[0]
-                            if (!firstMsg || !hasMoreMessages[bucket] || loadingOlderMessages[bucket]) return
+                            if (!hasHiddenLocal && (!firstMsg || !hasMoreMessages[bucket] || loadingOlderMessages[bucket])) return
                             void handleLoadOlderForContainer(el, {
+                              bucket,
+                              totalLoaded: visible.length,
                               conversationId: conversation.id,
-                              beforeMessageId: firstMsg.id,
+                              beforeMessageId: firstMsg?.id,
                             })
                           }}
                         >
@@ -3330,8 +3418,10 @@ export default function App() {
                             </div>
                             {(() => {
                               const bucket = messageBucketKey(conversation.id)
+                              const renderLimit = renderLimitByBucket[bucket] ?? INITIAL_RENDER_WINDOW
+                              const hiddenLocalCount = Math.max(0, visible.length - renderLimit)
                               const firstMsg = visible[0]
-                              if (!firstMsg || !hasMoreMessages[bucket]) return null
+                              if (hiddenLocalCount === 0 && (!firstMsg || !hasMoreMessages[bucket])) return null
                               const isLoading = Boolean(loadingOlderMessages[bucket])
                               return (
                                 <div className="load-older-bar">
@@ -3341,8 +3431,10 @@ export default function App() {
                                     disabled={isLoading}
                                     onClick={() =>
                                       void handleLoadOlderForContainer(groupScrollRef.current, {
+                                        bucket,
+                                        totalLoaded: visible.length,
                                         conversationId: conversation.id,
-                                        beforeMessageId: firstMsg.id,
+                                        beforeMessageId: firstMsg?.id,
                                       })
                                     }
                                   >
@@ -3368,7 +3460,14 @@ export default function App() {
                                   busyGroupBotIds.add(stream.botId)
                                 }
                               }
-                              return visible.map((m) => {
+                              const groupBucket = messageBucketKey(conversation.id)
+                              const groupRenderLimit = renderLimitByBucket[groupBucket] ?? INITIAL_RENDER_WINDOW
+                              const renderedVisible =
+                                visible.length > groupRenderLimit
+                                  ? visible.slice(visible.length - groupRenderLimit)
+                                  : visible
+                              const groupProjectId = conversation.projectId ?? effectiveProjectId
+                              return renderedVisible.map((m) => {
                                 const matchedRoute = m.sender !== 'me' ? byReplyId.get(m.id) : undefined
                                 const unmatchedRoutes = m.sender === 'me' ? unmatchedBySourceId.get(m.id) : undefined
                                 const isMsgSelected = isGroupSelectingMessages && currentSelectedMsgSet.has(m.id)
@@ -3408,21 +3507,12 @@ export default function App() {
                                     message={m}
                                     people={people}
                                     onOpenUrl={openUrlInPreview}
-                                    projectId={conversation.projectId ?? effectiveProjectId}
+                                    projectId={groupProjectId}
+                                    conversationId={conversation.id}
+                                    favoriteBotId={m.sender === 'me' ? activeBotId : m.sender}
                                     onOpenFile={handleOpenBubbleFile}
                                     isFavorited={favoriteMessageIds.has(m.id)}
-                                    onToggleFavorite={() =>
-                                      void store.toggleFavorite({
-                                        projectId: conversation.projectId ?? effectiveProjectId,
-                                        botId: m.sender === 'me' ? activeBotId : m.sender,
-                                        conversationId: conversation.id,
-                                        messageId: m.id,
-                                        sender: m.sender,
-                                        senderName: people[m.sender]?.name ?? (m.sender === 'me' ? '我' : m.sender),
-                                        text: m.text,
-                                        attachments: m.attachments,
-                                      })
-                                    }
+                                    onToggleFavorite={handleToggleFavorite}
                                   />
                                   {m.sender !== 'me' && !m.streaming && m.failed && m.sourceMessageId && (() => {
                                     const source = visibleById.get(m.sourceMessageId)
@@ -4028,6 +4118,17 @@ export default function App() {
             })
           }}
           onJumpToFavorite={(fav) => {
+            const targetBucket = messageBucketKey(fav.conversationId, fav.tabId)
+            const bucketMsgs = useWorkspaceStore.getState().messagesByBucket[targetBucket] ?? EMPTY_MESSAGES
+            const idx = bucketMsgs.findIndex((item) => item.id === fav.messageId)
+            if (idx >= 0) {
+              const needed = bucketMsgs.length - idx + 4
+              setRenderLimitByBucket((prev) =>
+                (prev[targetBucket] ?? INITIAL_RENDER_WINDOW) >= needed
+                  ? prev
+                  : { ...prev, [targetBucket]: needed },
+              )
+            }
             store.selectConversation(fav.conversationId)
             if (fav.tabId && fav.botId) {
               const paneKey = directPaneKey(fav.projectId || effectiveProjectId, fav.botId)

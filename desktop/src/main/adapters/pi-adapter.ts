@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
 import type { EngineQuotaSnapshot } from '../../shared/composer-status'
+import { estimateTextTokens } from '../../shared/context-usage'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, InteractionOption } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
@@ -691,13 +692,17 @@ export class PiAdapter extends BaseAgentAdapter {
     const tokensBefore =
       typeof raw?.tokensBefore === 'number' && Number.isFinite(raw.tokensBefore) && raw.tokensBefore > 0
         ? Math.round(raw.tokensBefore)
-        : undefined
+        : session.lastContextTokens
+    const summaryTokens = typeof raw?.summary === 'string' && raw.summary.trim() ? estimateTextTokens(raw.summary) : 0
+    const tokensAfter = summaryTokens > 0 ? summaryTokens + 2_000 : undefined
     return {
       ok: true,
       message: tokensBefore
         ? `上下文压缩完成（压缩前约 ${Math.round(tokensBefore / 1000)}k tokens）`
         : '上下文压缩完成',
       tokensBefore,
+      tokensAfter,
+      tokensAfterSource: 'estimated',
     }
   }
 

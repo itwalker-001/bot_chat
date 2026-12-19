@@ -242,9 +242,9 @@ test('ClaudeCodeAdapter compactSession sends /compact, captures compact_boundary
   assert.equal(session.busy, false)
 })
 
-test('AgyAdapter compactSession sends /compact via ACP session/prompt and forwards usage_update only', async () => {
+test('AgyAdapter compactSession sends /compact via ACP session/prompt and emits post-compaction context_usage', async () => {
   const adapter = new AgyAdapter()
-  const { session, written } = makeIdleSession('local:proj:tab-agy')
+  const { session, written } = makeIdleSession('local:proj:tab-agy', { lastContextTokens: 950_000 })
   adapter.sessions.set(session.sessionKey, session)
   adapter.acpStates.set(session.sessionKey, {
     nextRpcId: 1,
@@ -274,7 +274,7 @@ test('AgyAdapter compactSession sends /compact via ACP session/prompt and forwar
     prompt: [{ type: 'text', text: '/compact' }],
   })
 
-  // Agent text chunks during compact should be suppressed, while usage_update is forwarded
+  // Agent text chunks and pre-compaction usage_update during compact should be suppressed
   adapter.handleProtocolLine(
     session,
     JSON.stringify({
@@ -293,7 +293,7 @@ test('AgyAdapter compactSession sends /compact via ACP session/prompt and forwar
       method: 'session/update',
       params: {
         sessionId: 'acp-sess-1',
-        update: { sessionUpdate: 'usage_update', used: 12000, size: 1048576 },
+        update: { sessionUpdate: 'usage_update', used: 960_000, size: 1048576 },
       },
     }),
   )
@@ -302,7 +302,7 @@ test('AgyAdapter compactSession sends /compact via ACP session/prompt and forwar
     JSON.stringify({
       jsonrpc: '2.0',
       id: written[0].id,
-      result: { stopReason: 'end_turn' },
+      result: { stopReason: 'end_turn', usage: { inputTokens: 950_000, outputTokens: 1_500 } },
     }),
   )
 
@@ -310,5 +310,9 @@ test('AgyAdapter compactSession sends /compact via ACP session/prompt and forwar
   assert.equal(res.ok, true)
   assert.match(res.message, /上下文压缩完成/)
   assert.equal(emitted.some((e) => e.type === 'text_delta'), false)
+  const ctxEvent = emitted.find((e) => e.type === 'context_usage')
+  assert.ok(ctxEvent)
+  assert.ok(ctxEvent.usage.contextTokens < 10_000)
+  assert.equal(ctxEvent.usage.source, 'estimated')
   assert.equal(session.busy, false)
 })

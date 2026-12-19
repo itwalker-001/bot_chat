@@ -84,6 +84,7 @@ export interface AdapterCompactResult {
   message: string
   tokensBefore?: number
   tokensAfter?: number
+  tokensAfterSource?: 'exact' | 'estimated'
 }
 
 export interface InteractionReply {
@@ -679,17 +680,35 @@ export abstract class BaseAgentAdapter {
     const session = await this.ensureSession({ ...input, promptText: '' }, emit)
     input.signal?.throwIfAborted()
     const runId = `compact-${crypto.randomUUID()}`
+    const prevContextTokens = session.lastContextTokens
     session.emit = emit
     session.activeRunId = runId
     session.busy = true
     session.lastUsedAt = Date.now()
     try {
       const result = await this.dispatchCompact(session, input, runId)
-      if (result.ok && typeof result.tokensAfter === 'number' && result.tokensAfter > 0) {
-        this.reportContextUsage(session, {
-          contextTokens: result.tokensAfter,
-          source: 'exact',
-        })
+      if (result.ok) {
+        if (typeof result.tokensAfter === 'number' && result.tokensAfter > 0) {
+          this.reportContextUsage(session, {
+            contextTokens: result.tokensAfter,
+            source: result.tokensAfterSource ?? 'exact',
+          })
+        } else {
+          const reducedLive =
+            typeof prevContextTokens === 'number' &&
+            typeof session.lastContextTokens === 'number' &&
+            session.lastContextTokens < prevContextTokens
+          if (!reducedLive) {
+            const baseline = result.tokensBefore ?? prevContextTokens
+            const estimatedAfter = baseline
+              ? Math.max(2_000, Math.min(Math.round(baseline * 0.2), Math.max(2_000, baseline - 1)))
+              : 2_000
+            this.reportContextUsage(session, {
+              contextTokens: estimatedAfter,
+              source: 'estimated',
+            })
+          }
+        }
       }
       return result
     } finally {

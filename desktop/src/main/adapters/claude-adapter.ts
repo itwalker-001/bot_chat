@@ -1165,15 +1165,6 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
           }
         }
       }
-      if (session.exactContextReportedRunId !== runId && msg.usage) {
-        this.reportContextUsageFromRecord(session, msg.usage, resultContextWindow)
-      } else if (resultContextWindow && session.lastContextTokens) {
-        this.reportContextUsage(session, {
-          contextTokens: session.lastContextTokens,
-          contextWindow: resultContextWindow,
-          source: 'exact',
-        })
-      }
       if (pendingCompact) {
         clearTimeout(pendingCompact.timer)
         this.pendingCompacts.delete(session.sessionKey)
@@ -1186,16 +1177,32 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
             message: resultText || `Claude Code 上下文压缩失败 (${subtype || 'error'})`,
           })
         } else {
-          const tokensBefore = pendingCompact.tokensBefore
+          const tokensBefore = pendingCompact.tokensBefore ?? session.lastContextTokens
+          const usageRec = msg.usage && typeof msg.usage === 'object' ? (msg.usage as Record<string, unknown>) : undefined
+          const outTok = typeof usageRec?.output_tokens === 'number' && Number.isFinite(usageRec.output_tokens)
+            ? Math.round(usageRec.output_tokens)
+            : undefined
+          const tokensAfter = outTok !== undefined ? Math.max(2_000, outTok + 2_000) : undefined
           pendingCompact.resolve({
             ok: true,
             message: tokensBefore
               ? `上下文压缩完成（压缩前约 ${Math.round(tokensBefore / 1000)}k tokens）`
               : '上下文压缩完成',
             tokensBefore,
+            tokensAfter,
+            tokensAfterSource: 'estimated',
           })
         }
         return
+      }
+      if (session.exactContextReportedRunId !== runId && msg.usage) {
+        this.reportContextUsageFromRecord(session, msg.usage, resultContextWindow)
+      } else if (resultContextWindow && session.lastContextTokens) {
+        this.reportContextUsage(session, {
+          contextTokens: session.lastContextTokens,
+          contextWindow: resultContextWindow,
+          source: 'exact',
+        })
       }
       const subtype = String(msg.subtype ?? '')
       const failed = Boolean(msg.is_error) || subtype.startsWith('error')
