@@ -68,11 +68,13 @@ test('HostHandleManager provisions turn-scoped wrappers without leaking secrets 
     const handle = prov.handles[0]
     assert.ok(fs.existsSync(handle.sshCmd), 'ssh wrapper should exist')
     assert.ok(fs.existsSync(handle.scpCmd), 'scp wrapper should exist')
+    assert.ok(handle.sudoCmd && fs.existsSync(handle.sudoCmd), 'sudo wrapper should exist for non-root password host')
 
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(prov.baseDir).mode & 0o777, 0o700)
       assert.equal(fs.statSync(handle.sshCmd).mode & 0o777, 0o700)
       assert.equal(fs.statSync(handle.scpCmd).mode & 0o777, 0o700)
+      assert.equal(fs.statSync(handle.sudoCmd).mode & 0o777, 0o700)
       const secretFile = fs.readdirSync(prov.baseDir).find((f) => f.startsWith('secret-'))
       assert.ok(secretFile, 'secret file should exist')
       assert.equal(fs.statSync(path.join(prov.baseDir, secretFile)).mode & 0o777, 0o600)
@@ -80,11 +82,16 @@ test('HostHandleManager provisions turn-scoped wrappers without leaking secrets 
       // Syntax check generated POSIX shell scripts
       execFileSync('sh', ['-n', handle.sshCmd])
       execFileSync('sh', ['-n', handle.scpCmd])
+      execFileSync('sh', ['-n', handle.sudoCmd])
+      const sudoContent = fs.readFileSync(handle.sudoCmd, 'utf8')
+      assert.equal(sudoContent.includes(secretPwd), false, 'sudo script must not inline raw password')
+      assert.ok(sudoContent.includes("sudo -S -p '' sh -c"))
     }
 
     const hint = formatHostHandlesPromptHint({ handles: prov.handles })
     assert.equal(hint.includes(secretPwd), false, 'prompt hint must never include raw password')
     assert.ok(hint.includes(handle.sshCmd))
+    assert.ok(hint.includes(handle.sudoCmd))
     assert.ok(hint.includes(handle.scpCmd))
     assert.ok(hint.includes('跳板机 jump@10.0.0.9'))
   } finally {
@@ -92,4 +99,16 @@ test('HostHandleManager provisions turn-scoped wrappers without leaking secrets 
   }
 
   assert.equal(fs.existsSync(prov.baseDir), false, 'temporary handle dir must be removed after cleanup')
+
+  // Root password host should not generate redundant sudo wrapper
+  const rootProv = await mgr.provisionTurnHandles({
+    execHost: sampleHosts[0],
+    turnId: 'msg-test-root',
+    targets: [{ ...sampleHosts[2], id: 'h-root', username: 'root' }],
+  })
+  try {
+    assert.equal(rootProv.handles[0].sudoCmd, undefined)
+  } finally {
+    await rootProv.cleanup()
+  }
 })

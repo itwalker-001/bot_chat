@@ -45,6 +45,7 @@ export interface ProvisionedHostHandle {
   proxyJump?: string
   sshCmd: string
   scpCmd: string
+  sudoCmd?: string
 }
 
 export interface ProvisionedTurnHandles {
@@ -187,6 +188,33 @@ function buildTargetScripts(params: {
     content: `#!/bin/sh\nset -eu\n${sshExecLine}\n`,
   })
 
+  let sudoRel: string | undefined
+  if (useSshpassSecretPath && username !== 'root') {
+    sudoRel = `sudo-ssh-${slug}.sh`
+    const quotedSecret = posixShellQuote(useSshpassSecretPath)
+    const sudoExecLine = [
+      'CMD="$*"',
+      'if [ -z "$CMD" ]; then',
+      '  echo "Usage: $0 <shell command>" >&2',
+      '  exit 2',
+      'fi',
+      "ESC=$(printf '%s' \"$CMD\" | sed \"s/'/'\\\\\\\\''/g\")",
+      'REMOTE_CMD="sudo -S -p \'\' sh -c \'$ESC\'"',
+      `if command -v sshpass >/dev/null 2>&1; then`,
+      `  exec sshpass -f ${quotedSecret} ssh ${quotedSshOpts} ${posixShellQuote(remoteTarget)} "$REMOTE_CMD" < ${quotedSecret}`,
+      `fi`,
+      authEnvBlock,
+      `if command -v setsid >/dev/null 2>&1; then`,
+      `  exec setsid ssh ${quotedSshOpts} ${posixShellQuote(remoteTarget)} "$REMOTE_CMD" < ${quotedSecret}`,
+      `fi`,
+      `exec ssh ${quotedSshOpts} ${posixShellQuote(remoteTarget)} "$REMOTE_CMD" < ${quotedSecret}`,
+    ].join('\n')
+    scriptFiles.push({
+      relName: sudoRel,
+      content: `#!/bin/sh\nset -eu\n${sudoExecLine}\n`,
+    })
+  }
+
   const scpRewriteBlock = [
     'set --',
     'for arg in "$@"; do :; done',
@@ -246,6 +274,7 @@ function buildTargetScripts(params: {
       proxyJump: target.proxyJump,
       sshCmd: joinPath(sshRel),
       scpCmd: joinPath(scpRel),
+      ...(sudoRel ? { sudoCmd: joinPath(sudoRel) } : {}),
     },
     secretFiles,
     scriptFiles,
@@ -511,6 +540,11 @@ export function formatHostHandlesPromptHint(input: {
     lines.push(
       `- 主机「${h.name}」（${h.address}${jumpNote}）`,
       `  - 远程执行命令：\`${h.sshCmd} "<shell 命令>"\``,
+      ...(h.sudoCmd
+        ? [
+            `  - 远程 sudo 提权执行：\`${h.sudoCmd} "<shell 命令>"\`（已内置安全提权，无需密码交互，命令内无需再写 sudo）`,
+          ]
+        : []),
       `  - 文件传输（用 \`remote:\` 指代目标主机路径）：\`${h.scpCmd} remote:/path/to/file ./local\` 或 \`${h.scpCmd} ./local remote:/path/to/file\``,
     )
   }
