@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import {
@@ -8,17 +8,15 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
-  Paperclip,
   Pencil,
   RefreshCw,
   Search,
-  Send,
   Sparkles,
-  Square,
   Trash2,
   Wand2,
   X,
 } from 'lucide-react'
+import { MAX_ATTACHMENT_BYTES, formatAttachmentSize } from '@shared/attachment-limits'
 import type { ModelOption } from '../../shared/events'
 import type { BotSkillInfo, GlobalSkillsResult, SkillMetaPatch } from '../../shared/ipc'
 import {
@@ -39,9 +37,14 @@ import {
 } from '../../shared/types'
 import { Avatar } from './Avatars'
 import type { ConfirmDialogState } from './BotSkillsDialog'
+import { ChatComposer } from './ChatComposer'
+import { ComposerAttachmentsStrip } from './ComposerAttachmentsStrip'
+import { readFileAsBase64 } from './ComposerParts'
 import { ComposerStatusBar } from './ComposerStatusBar'
-import { MessageBubble, MessageExtras, MessageToolTrace } from './MessageCards'
-import { displayModel, EngineIcon, ModelFields, ThinkingLevelPicker } from './ModelFields'
+import { ImageLightbox, MessageBubble, MessageExtras, MessageToolTrace } from './MessageCards'
+import { customThinkingLabel, displayModel, EngineIcon, ModelFields } from './ModelFields'
+import { useWorkspaceStore } from '../store/useWorkspaceStore'
+import { toast } from '../ui'
 import {
   SKILL_COLOR_OPTIONS,
   SKILL_ICON_OPTIONS,
@@ -122,6 +125,8 @@ export function SkillLibraryView({
   const [curatorIds, setCuratorIds] = useState<{ conversationId: string; tabId: string } | null>(null)
   const [curatorDraft, setCuratorDraft] = useState('')
   const [curatorAttachments, setCuratorAttachments] = useState<MessageAttachment[]>([])
+  const [curatorDragOver, setCuratorDragOver] = useState(false)
+  const [curatorLightbox, setCuratorLightbox] = useState<{ src: string; name: string } | null>(null)
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({})
   const [expandedArtifactIds, setExpandedArtifactIds] = useState<Record<string, boolean>>({})
   const [curatorReady, setCuratorReady] = useState(false)
@@ -137,6 +142,58 @@ export function SkillLibraryView({
   const curatorThinkingLevel = (
     curatorTab?.thinkingLevel !== undefined ? curatorTab.thinkingLevel : (curatorBot?.thinkingLevel ?? '')
   ) as ThinkingLevel
+  const curatorThinkingText = customThinkingLabel(
+    curatorEngine,
+    curatorModel,
+    curatorThinkingLevel,
+    modelsByEngine[curatorEngine],
+  )
+
+  async function addCuratorFiles(files: File[]) {
+    const store = useWorkspaceStore.getState()
+    const saved: MessageAttachment[] = []
+    const tooLarge: string[] = []
+    const failed: string[] = []
+    for (const file of files) {
+      const displayName = file.name || '未命名文件'
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        tooLarge.push(`${displayName}（${formatAttachmentSize(file.size)}）`)
+        continue
+      }
+      try {
+        const base64 = await readFileAsBase64(file)
+        const att = await store.saveAttachment({
+          name: file.name || `pasted-${Date.now()}.${file.type.split('/')[1] || 'bin'}`,
+          mimeType: file.type || 'application/octet-stream',
+          base64,
+        })
+        saved.push(att)
+      } catch {
+        failed.push(displayName)
+      }
+    }
+    const notices: string[] = []
+    if (tooLarge.length) {
+      notices.push(`拖拽或粘贴时，单个文件不能超过 ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)}。已跳过：${tooLarge.join('、')}`)
+    }
+    if (failed.length) notices.push(`读取失败：${failed.join('、')}`)
+    if (notices.length) toast.warning(notices.join('；'), { duration: 6000 })
+    if (saved.length > 0) {
+      setCuratorAttachments((prev) => [...prev, ...saved])
+    }
+  }
+
+  function handleCuratorPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const files = items
+      .filter((it) => it.kind === 'file')
+      .map((it) => it.getAsFile())
+      .filter((f): f is File => Boolean(f))
+    if (files.length > 0) {
+      e.preventDefault()
+      void addCuratorFiles(files)
+    }
+  }
 
   async function refreshSkills() {
     setLoading(true)
@@ -650,156 +707,111 @@ export function SkillLibraryView({
             </div>
           </div>
 
-          <div className="composer-area skill-curator-composer-area">
-            <ComposerStatusBar
-              execHostId="local"
-              hostReady={true}
-              cwd={globalSkills.skillsDir}
-              engine={curatorEngine}
-              model={curatorModel}
-              compact={true}
-            />
-            <div className="composer">
-              {curatorAttachments.length > 0 && (
-                <div className="composer-attachments">
-                  {curatorAttachments.map((att) => (
-                    <span key={att.id} className="attachment-chip">
-                      <span>{att.name}</span>
-                      <button
-                        type="button"
-                        aria-label={`移除 ${att.name}`}
-                        onClick={() =>
-                          setCuratorAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                        }
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-              <textarea
-                aria-label="发送消息给技能助手"
-                rows={2}
-                value={curatorDraft}
-                onChange={(e) => setCuratorDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    void handleSendCurator()
-                  }
-                }}
-                placeholder="发送消息给技能助手，例如：帮我搜索并安装 SVG Logo Designer skill…"
+          <ChatComposer
+            className="skill-curator-composer-area"
+            beforeComposer={
+              <ComposerStatusBar
+                execHostId="local"
+                hostReady={true}
+                cwd={globalSkills.skillsDir}
+                engine={curatorEngine}
+                model={curatorModel}
+                compact={true}
               />
-              <div className="composer-bottom">
-                <div className="composer-left-tools">
-                  <Tooltip content="添加照片或文件">
+            }
+            topSlot={
+              <ComposerAttachmentsStrip
+                attachments={curatorAttachments}
+                onRemove={(attId) =>
+                  setCuratorAttachments((prev) => prev.filter((item) => item.id !== attId))
+                }
+                onPreviewImage={setCuratorLightbox}
+              />
+            }
+            ariaLabel="发送消息给技能助手"
+            placeholder="发送消息给技能助手，例如：帮我搜索并安装 SVG Logo Designer skill…"
+            value={curatorDraft}
+            onChange={setCuratorDraft}
+            onPaste={handleCuratorPaste}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void handleSendCurator()
+              }
+            }}
+            isDragOver={curatorDragOver}
+            onDragOverChange={setCuratorDragOver}
+            onDropFiles={(files) => void addCuratorFiles(files)}
+            leftHint={null}
+            onPickAttachments={async () => {
+              const picked = await onPickAttachments()
+              if (picked.length > 0) {
+                setCuratorAttachments((prev) => [...prev, ...picked])
+              }
+            }}
+            actionsSlot={
+              <Popover.Root>
+                <Tooltip
+                  content={`${engineNames[curatorEngine] ?? curatorEngine} · 切换适配器、模型与思考等级${curatorThinkingText ? `（当前：${curatorThinkingText}）` : ''}`}
+                >
+                  <Popover.Trigger asChild>
                     <button
                       type="button"
-                      className="composer-attach-btn"
-                      aria-label="添加照片或文件"
-                      onClick={async () => {
-                        const picked = await onPickAttachments()
-                        if (picked.length > 0) {
-                          setCuratorAttachments((prev) => [...prev, ...picked])
-                        }
+                      className={`composer-model ${!curatorModel.trim() ? 'is-unset' : ''}`}
+                      aria-label="选择适配器和模型"
+                    >
+                      <EngineIcon engine={curatorEngine} />
+                      <span>{displayModel(curatorEngine, curatorModel, modelsByEngine[curatorEngine])}</span>
+                      {curatorThinkingText && <em className="composer-model-effort">{curatorThinkingText}</em>}
+                      <ChevronDown size={14} />
+                    </button>
+                  </Popover.Trigger>
+                </Tooltip>
+                <Popover.Portal>
+                  <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
+                    <ModelFields
+                      prefix="skill-curator"
+                      engine={curatorEngine}
+                      model={curatorModel}
+                      thinkingLevel={curatorThinkingLevel}
+                      availableEngines={availableEngines}
+                      dynamicModels={modelsByEngine[curatorEngine]}
+                      onEngine={(engine) => {
+                        void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
+                          engine,
+                          model: '',
+                          thinkingLevel: '',
+                        })
+                        void onRefreshModels(engine)
                       }}
-                    >
-                      <Paperclip size={15} />
-                    </button>
-                  </Tooltip>
-                </div>
-                <div className="composer-actions">
-                  <Popover.Root>
-                    <Tooltip content={`${engineNames[curatorEngine] ?? curatorEngine} · 切换适配器与模型`}>
-                      <Popover.Trigger asChild>
-                        <button
-                          type="button"
-                          className={`composer-model ${!curatorModel.trim() ? 'is-unset' : ''}`}
-                          aria-label="选择适配器和模型"
-                        >
-                          <EngineIcon engine={curatorEngine} />
-                          <span>{displayModel(curatorEngine, curatorModel, modelsByEngine[curatorEngine])}</span>
-                          <ChevronDown size={14} />
-                        </button>
-                      </Popover.Trigger>
-                    </Tooltip>
-                    <Popover.Portal>
-                      <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
-                        <ModelFields
-                          prefix="skill-curator"
-                          engine={curatorEngine}
-                          model={curatorModel}
-                          thinkingLevel={curatorThinkingLevel}
-                          availableEngines={availableEngines}
-                          dynamicModels={modelsByEngine[curatorEngine]}
-                          onEngine={(engine) => {
-                            void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                              engine,
-                              model: '',
-                              thinkingLevel: '',
-                            })
-                            void onRefreshModels(engine)
-                          }}
-                          onModel={(model) => {
-                            void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                              engine: curatorEngine,
-                              model,
-                              thinkingLevel: curatorThinkingLevel,
-                            })
-                          }}
-                          onThinkingLevel={(thinkingLevel) => {
-                            void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                              engine: curatorEngine,
-                              model: curatorModel,
-                              thinkingLevel,
-                            })
-                          }}
-                          onRefreshModels={onRefreshModels}
-                        />
-                      </Popover.Content>
-                    </Popover.Portal>
-                  </Popover.Root>
-                  <ThinkingLevelPicker
-                    engine={curatorEngine}
-                    model={curatorModel}
-                    thinkingLevel={curatorThinkingLevel}
-                    dynamicModels={modelsByEngine[curatorEngine]}
-                    onChange={(thinkingLevel) => {
-                      void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                        engine: curatorEngine,
-                        model: curatorModel,
-                        thinkingLevel,
-                      })
-                    }}
-                  />
-                  {curatorStreaming && curatorStreamKey && (
-                    <Tooltip content="停止生成">
-                      <button
-                        type="button"
-                        className="stop-btn"
-                        onClick={() => void onStopCurator(curatorStreamKey)}
-                      >
-                        <Square size={13} />
-                        <span>停止</span>
-                      </button>
-                    </Tooltip>
-                  )}
-                  <Tooltip content="发送消息">
-                    <button
-                      type="button"
-                      className="send-btn"
-                      onClick={() => void handleSendCurator()}
-                      disabled={curatorStreaming || (!curatorDraft.trim() && curatorAttachments.length === 0)}
-                    >
-                      <Send size={17} />
-                      <span>发送</span>
-                    </button>
-                  </Tooltip>
-                </div>
-              </div>
-            </div>
-          </div>
+                      onModel={(model) => {
+                        void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
+                          engine: curatorEngine,
+                          model,
+                          thinkingLevel: curatorThinkingLevel,
+                        })
+                      }}
+                      onThinkingLevel={(thinkingLevel) => {
+                        void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
+                          engine: curatorEngine,
+                          model: curatorModel,
+                          thinkingLevel,
+                        })
+                      }}
+                      onRefreshModels={onRefreshModels}
+                    />
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
+            }
+            showStop={Boolean(curatorStreaming && curatorStreamKey)}
+            stopTooltip="停止生成"
+            onStop={() => {
+              if (curatorStreamKey) void onStopCurator(curatorStreamKey)
+            }}
+            sendDisabled={curatorStreaming || (!curatorDraft.trim() && curatorAttachments.length === 0)}
+            onSend={() => void handleSendCurator()}
+          />
         </aside>
       )}
 
@@ -973,6 +985,13 @@ export function SkillLibraryView({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+      {curatorLightbox && (
+        <ImageLightbox
+          src={curatorLightbox.src}
+          name={curatorLightbox.name}
+          onClose={() => setCuratorLightbox(null)}
+        />
+      )}
     </div>
   )
 }

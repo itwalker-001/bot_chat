@@ -9,6 +9,7 @@ import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import { DocumentImage } from './DocumentImage'
 import { highlightCodeToLines } from './code-highlight'
 import { Tooltip } from './Tooltip'
+import { useCopy } from '../hooks/useCopy'
 
 export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   input: FilePreviewInput
@@ -22,10 +23,9 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   const [revision, setRevision] = useState(0)
   const [wordWrap, setWordWrap] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopy()
   const [activeLine, setActiveLine] = useState<number | null>(null)
   const codeContainerRef = useRef<HTMLDivElement>(null)
-  const copyTimerRef = useRef<number | null>(null)
   const onOpenUrlRef = useRef(onOpenUrl)
   onOpenUrlRef.current = onOpenUrl
   const doc = result?.ok ? result : null
@@ -48,12 +48,6 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
     })
     return () => { cancelled = true }
   }, [request, revision])
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-    }
-  }, [])
 
   let pendingPath = request.href
   try {
@@ -79,14 +73,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
 
   async function handleCopy() {
     if (!doc || doc.imageDataUrl) return
-    try {
-      await navigator.clipboard.writeText(doc.content)
-      setCopied(true)
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      // Ignore clipboard permission errors in restricted contexts
-    }
+    await copy(doc.content)
   }
 
   const isCodeView = Boolean(doc && !doc.imageDataUrl && mode === 'source')

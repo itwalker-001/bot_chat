@@ -1,0 +1,246 @@
+@property --aurora-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* ==========================================================================
+   Bot Chat · Linear / Cursor Inspired Design System (Zinc + Indigo)
+   Supports crisp Light (default) & Obsidian Dark (`data-theme="dark"`)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+
+  /* Surfaces */
+  --bg-app: #ffffff;
+  --bg-rail: #f4f4f5;
+  --bg-sidebar: #fafafa;
+  --bg-details: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(24, 24, 27, 0.045);
+  --bg-active: #ececf0;
+  --bg-active-solid: #ececf0;
+  --bg-overlay: rgba(9, 9, 11, 0.45);
+
+  /* Borders */
+  --border: #e4e4e7;
+  --border-subtle: #efeff1;
+  --border-strong: #d4d4d8;
+
+  /* Button Height Scale (even pixel heights for crisp integer icon centering) */
+  --btn-h-xs: 20px;
+  --btn-h-sm: 24px;
+  --btn-h-md: 28px;
+  --btn-h-lg: 34px;
+
+  /* Text */
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --text-faint: #a1a1aa;
+
+  /* Accent (Linear Indigo) */
+  --accent: #5e6ad2;
+  --accent-hover: #4f5bc2;
+  --accent-soft: #eef0fc;
+  --accent-soft-hover: #e3e6fa;
+  /* 「Bot 库」「技能库」选中底色（设计稿淡紫） */
+  --library-active-bg: #f1eeff;
+  --library-active-fg: #7c5cf6;
+  --library-idle-fg: #8b909a;
+  --accent-border: #c9cef5;
+  --accent-text: #4753ba;
+  --selection-glow: 0 0 12px -2px color-mix(in srgb, var(--accent) 42%, transparent);
+
+  /* Bubbles */
+  --bubble-bot: #f4f4f5;
+  --bubble-bot-border: #e9e9ec;
+  --bubble-mine: #eef0fc;
+  --bubble-mine-border: #dbe0fa;
+  --bubble-mine-text: #1e2144;
+
+  /* Status & Semantics */
+  --success: #16a34a;
+  --success-soft: #ecfdf3;
+  --success-border: #bbf7d0;
+  --success-text: #15803d;
+
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+  --warning-border: #fde68a;
+  --warning-text: #b45309;
+
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+  --danger-text: #b91c1c;
+
+  /* Terminal & Code */
+  --terminal-bg: #111114;
+  --terminal-fg: #e4e4e7;
+  --terminal-border: rgba(255, 255, 255, 0.09);
+  --code-inline-bg: #e9eaee;
+  --code-inline-fg: #27272a;
+  --code-inline-border: rgba(24, 24, 27, 0.08);
+  --code-block-bg: #18181b;
+  --code-block-fg: #e4e4e7;
+  --link-color: var(--accent-text);
+  --link-hover: var(--accent-hover);
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.05);
+  --shadow-md: 0 10px 28px -6px rgba(9, 9, 11, 0.12), 0 2px 6px -2px rgba(9, 9, 11, 0.06);
+  --shadow-lg: 0 24px 60px -12px rgba(9, 9, 11, 0.22), 0 0 0 1px rgba(9, 9, 11, 0.05);
+  --tooltip-bg: #27272a;
+  --tooltip-fg: #fafafa;
+  --tooltip-muted: rgba(250, 250, 250, 0.72);
+  --tooltip-border: rgba(255, 255, 255, 0.12);
+
+  color: var(--text-primary);
+  background: var(--bg-app);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces (5-step Obsidian Slate Elevation) */
+  --bg-app: #0e0f12;
+  --bg-rail: #111216;
+  --bg-sidebar: #14151a;
+  --bg-details: #14151a;
+  --bg-surface: #1a1c22;
+  --bg-subtle: #21232b;
+  --bg-elevated: #20222a;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.10);
+  --bg-active-solid: #232634;
+  --bg-overlay: rgba(0, 0, 0, 0.68);
+
+  /* Borders */
+  --border: #282a34;
+  --border-subtle: #1f2129;
+  --border-strong: #3a3e4c;
+
+  /* Text */
+  --text-primary: #edeef2;
+  --text-secondary: #b4b7c4;
+  --text-muted: #8c90a0;
+  --text-faint: #808598;
+
+  /* Accent (Bright Linear Indigo) */
+  --accent: #7684f0;
+  --accent-hover: #8996f6;
+  --accent-soft: rgba(118, 132, 240, 0.16);
+  --accent-soft-hover: rgba(118, 132, 240, 0.24);
+  /* 「Bot 库」「技能库」选中底色（深色下取 #7C5CF6 的透明叠加） */
+  --library-active-bg: rgba(124, 92, 246, 0.22);
+  --library-active-fg: #a78bfa;
+  --library-idle-fg: #8c90a0;
+  --accent-border: rgba(118, 132, 240, 0.38);
+  --accent-text: #a9b4ff;
+  --selection-glow: 0 0 14px -2px rgba(118, 132, 240, 0.45);
+
+  /* Bubbles */
+  --bubble-bot: #1a1c24;
+  --bubble-bot-border: #2c2f3c;
+  --bubble-mine: #2a3366;
+  --bubble-mine-border: #445096;
+  --bubble-mine-text: #f3f5ff;
+
+  /* Status & Semantics */
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.13);
+  --success-border: rgba(34, 197, 94, 0.28);
+  --success-text: #4ade80;
+
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.13);
+  --warning-border: rgba(245, 158, 11, 0.3);
+  --warning-text: #fbbf24;
+
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(239, 68, 68, 0.32);
+  --danger-text: #f87171;
+
+  /* Terminal & Code */
+  --terminal-bg: #09090b;
+  --terminal-fg: #e4e4e7;
+  --terminal-border: rgba(255, 255, 255, 0.08);
+  --code-inline-bg: #272a36;
+  --code-inline-fg: #e2e6ff;
+  --code-inline-border: rgba(255, 255, 255, 0.10);
+  --code-block-bg: #0b0c10;
+  --code-block-fg: #e4e4e7;
+  --link-color: #60a5fa;
+  --link-hover: #93c5fd;
+
+  /* Shadows */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --tooltip-bg: #3a3a43;
+  --tooltip-fg: #fafafa;
+  --tooltip-muted: rgba(250, 250, 250, 0.72);
+  --tooltip-border: rgba(255, 255, 255, 0.12);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg-app); color: var(--text-primary); }
+
+.app-tooltip {
+  z-index: 10000;
+  max-width: min(360px, calc(100vw - 16px));
+  border: 1px solid var(--tooltip-border);
+  border-radius: 6px;
+  padding: 6px 9px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  box-shadow: var(--shadow-md);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: none;
+  animation: app-tooltip-in 100ms ease-out;
+}
+
+.app-tooltip.has-description {
+  max-width: min(220px, calc(100vw - 16px));
+}
+
+.app-tooltip-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tooltip-fg);
+  line-height: 1.4;
+}
+
+.app-tooltip-desc {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--tooltip-muted);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.app-tooltip-arrow {
+  fill: var(--tooltip-bg);
+}
+
+@keyframes app-tooltip-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease; }
+button:disabled { cursor: not-allowed; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+

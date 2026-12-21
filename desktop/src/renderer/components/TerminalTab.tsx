@@ -39,7 +39,7 @@ export function TerminalTab({
   if (!container) return null
   return createPortal(
     <div className="terminal-slot" onMouseDown={onFocusPane}>
-      <TerminalView {...terminalProps} />
+      <TerminalView {...terminalProps} visible={Boolean(slot)} />
     </div>,
     container,
   )

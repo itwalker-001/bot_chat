@@ -14,59 +14,8 @@ import {
 import type { BotSkillInfo, BotSkillsResult, GlobalSkillsResult } from '../../shared/ipc'
 import { SkillBadgeIcon, getSkillCategory } from './SkillBadgeIcon'
 import { Tooltip } from './Tooltip'
-
-export interface ConfirmDialogState {
-  title: string
-  description: string
-  confirmLabel?: string
-  confirmTone?: 'danger' | 'primary'
-  onConfirm: () => void | Promise<void>
-}
-
-export function ConfirmDialog({
-  dialog,
-  onClose,
-}: {
-  dialog: ConfirmDialogState | null
-  onClose: () => void
-}) {
-  return (
-    <Dialog.Root open={Boolean(dialog)} onOpenChange={(open) => { if (!open) onClose() }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay confirm-overlay" />
-        <Dialog.Content className="dialog confirm-dialog">
-          <div className="dialog-head">
-            <div>
-              <Dialog.Title>{dialog?.title}</Dialog.Title>
-              <Dialog.Description>{dialog?.description}</Dialog.Description>
-            </div>
-            <Dialog.Close className="icon-btn" aria-label="关闭">
-              <X size={18} />
-            </Dialog.Close>
-          </div>
-          <div className="dialog-actions">
-            <Dialog.Close asChild>
-              <button type="button" className="button-secondary">
-                取消
-              </button>
-            </Dialog.Close>
-            <button
-              type="button"
-              className={dialog?.confirmTone === 'primary' ? 'button-primary' : 'button-danger-solid'}
-              onClick={async () => {
-                const action = dialog?.onConfirm
-                onClose()
-                if (action) await action()
-              }}
-            >
-              {dialog?.confirmLabel ?? '确认'}
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  )
-}
+import { SearchInput } from '../ui'
+export { ConfirmDialog, type ConfirmDialogState } from '../ui'
 
 function getSkillKey(skill: BotSkillInfo): string {
   const normalized = skill.path.replace(/\\/g, '/')
@@ -324,15 +273,13 @@ export function BotSkillsDialog({
             </>
           ) : (
             <>
-              <div className="skills-search-bar">
-                <Search size={13} />
-                <input
-                  type="text"
-                  placeholder="搜索全局技能名称、显示名或描述…"
-                  value={libraryQuery}
-                  onChange={(e) => setLibraryQuery(e.target.value)}
-                />
-              </div>
+              <SearchInput
+                inputSize="md"
+                placeholder="搜索全局技能名称、显示名或描述…"
+                value={libraryQuery}
+                onChange={(e) => setLibraryQuery(e.target.value)}
+                onClear={() => setLibraryQuery('')}
+              />
 
               {libraryCategories.length > 1 && (
                 <div className="skills-category-tabs" role="tablist" aria-label="技能分类">

@@ -20,6 +20,7 @@ export function TerminalView({
   onFollowBot,
   onRequestConfirm,
   branch,
+  visible = true,
 }: {
   host: HostConfig
   botId: string
@@ -32,9 +33,14 @@ export function TerminalView({
   onFollowBot: () => Promise<void>
   onRequestConfirm: (dialog: ConfirmDialogState) => void
   branch?: string
+  visible?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
+  const roRef = useRef<ResizeObserver | null>(null)
+  const fitRef = useRef<(() => void) | null>(null)
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting')
   const [errorMsg, setErrorMsg] = useState('')
   const [pasteNotice, setPasteNotice] = useState<{ text: string; title?: string; isError?: boolean } | null>(null)
@@ -77,7 +83,8 @@ export function TerminalView({
     }
 
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: visibleRef.current,
+      scrollback: 1500,
       fontSize: 12.5,
       lineHeight: 1.35,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
@@ -204,7 +211,11 @@ export function TerminalView({
       }
     }
     const ro = new ResizeObserver(fit)
-    ro.observe(el)
+    roRef.current = ro
+    fitRef.current = fit
+    if (visibleRef.current) {
+      ro.observe(el)
+    }
 
     // Skip the discarded setup pass under React StrictMode.
     void Promise.resolve()
@@ -241,6 +252,8 @@ export function TerminalView({
       disposed = true
       el.removeEventListener('paste', onDomPaste, true)
       ro.disconnect()
+      roRef.current = null
+      fitRef.current = null
       dataDisp.dispose()
       unsubData()
       unsubExit()
@@ -248,6 +261,22 @@ export function TerminalView({
       term.dispose()
     }
   }, [host.id, botId, tabId, retrySeq])
+
+  // Pause cursor blink & ResizeObserver while the terminal tab is parked off-DOM.
+  useEffect(() => {
+    const term = termRef.current
+    const el = containerRef.current
+    const ro = roRef.current
+    if (!term) return
+    term.options.cursorBlink = visible
+    if (!visible) {
+      ro?.disconnect()
+      return
+    }
+    if (ro && el) ro.observe(el)
+    const raf = requestAnimationFrame(() => fitRef.current?.())
+    return () => cancelAnimationFrame(raf)
+  }, [visible])
 
   return (
     <div className="terminal-surface">

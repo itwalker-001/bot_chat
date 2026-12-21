@@ -53,6 +53,7 @@ import type {
   Person,
 } from '@shared/types'
 import { Tooltip } from './Tooltip'
+import { copyText, useCopy } from '../hooks/useCopy'
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -148,31 +149,6 @@ function highlightMentionsInNode(node: ReactNode, people: Record<string, Person>
   return node
 }
 
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // fallback to execCommand below
-  }
-  try {
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    textarea.style.pointerEvents = 'none'
-    document.body.appendChild(textarea)
-    textarea.select()
-    const ok = document.execCommand('copy')
-    document.body.removeChild(textarea)
-    return ok
-  } catch {
-    return false
-  }
-}
-
 function extractTextContent(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(extractTextContent).join('')
@@ -182,46 +158,24 @@ function extractTextContent(node: ReactNode): string {
   return ''
 }
 
-function useCopyState() {
-  const [copied, setCopied] = useState(false)
-  const timerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) window.clearTimeout(timerRef.current)
-    }
-  }, [])
-
-  const triggerCopy = async (text: string) => {
-    if (!text) return
-    const ok = await copyToClipboard(text)
-    if (!ok) return
-    setCopied(true)
-    if (timerRef.current) window.clearTimeout(timerRef.current)
-    timerRef.current = window.setTimeout(() => setCopied(false), 1800)
-  }
-
-  return { copied, triggerCopy }
-}
-
 function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
-  const { copied, triggerCopy } = useCopyState()
+  const { copied, copy } = useCopy()
   return (
     <div className="md-code-block">
       <Tooltip content={copied ? '已复制代码' : '复制代码'}><button
         type="button"
         className={`md-code-copy-btn ${copied ? 'is-copied' : ''}`}
         aria-label={copied ? '已复制代码' : '复制代码'}
-        onClick={() => void triggerCopy(extractTextContent(children).replace(/\n$/, ''))}
+        onClick={() => void copy(extractTextContent(children).replace(/\n$/, ''))}
       >
         {copied ? (
           <>
-            <Check size={11} />
+            <Check size={12} />
             <span>已复制</span>
           </>
         ) : (
           <>
-            <Copy size={11} />
+            <Copy size={12} />
             <span>复制</span>
           </>
         )}
@@ -275,7 +229,7 @@ function MessageCopyButton({ text, attachments }: { text: string; attachments?: 
       }
     }
     if (!ok && text) {
-      ok = await copyToClipboard(text)
+      ok = await copyText(text)
     }
     if (!ok) return
     setCopied(true)

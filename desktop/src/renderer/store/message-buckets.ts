@@ -397,6 +397,52 @@ export function removeBotFromBuckets(
   }
 }
 
+export function removeProjectFromBuckets(
+  state: MessageBucketState,
+  removedConvIds: ReadonlySet<string>,
+  removedTabIds: ReadonlySet<string>,
+): MessageBucketState {
+  if (removedConvIds.size === 0 && removedTabIds.size === 0) return state
+  const removedTabBuckets = new Set<string>()
+  for (const tabId of removedTabIds) removedTabBuckets.add(messageBucketKey('', tabId))
+
+  const nextByBucket: Record<string, Message[]> = {}
+  const nextBucketById: Record<string, string> = {}
+  const nextSummary: Record<string, ConvMessageSummary> = {}
+  let changed = false
+
+  for (const [bucketKey, list] of Object.entries(state.messagesByBucket)) {
+    if (removedTabBuckets.has(bucketKey) || removedConvIds.has(bucketKey)) {
+      changed = true
+      continue
+    }
+    const filtered = list.filter(
+      (m) => !removedConvIds.has(m.conversationId) && (!m.tabId || !removedTabIds.has(m.tabId)),
+    )
+    if (filtered.length !== list.length) changed = true
+    if (filtered.length === 0) continue
+    nextByBucket[bucketKey] = filtered
+    for (const m of filtered) {
+      nextBucketById[m.id] = bucketKey
+    }
+  }
+
+  for (const [convId, summary] of Object.entries(state.lastMessageSummaryByConv)) {
+    if (removedConvIds.has(convId)) {
+      changed = true
+      continue
+    }
+    nextSummary[convId] = summary
+  }
+
+  if (!changed) return state
+  return {
+    messagesByBucket: nextByBucket,
+    messageBucketById: nextBucketById,
+    lastMessageSummaryByConv: nextSummary,
+  }
+}
+
 export function removeArtifactFromBuckets(
   state: MessageBucketState,
   artifactId: string,
