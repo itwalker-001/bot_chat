@@ -39,6 +39,7 @@ import {
   removeArtifactFromBuckets,
   removeBotFromBuckets,
   removeGroupBucket,
+  removeMessagesFromBuckets,
   removeTabBucket,
   updateMessageInBuckets,
   type ConvMessageSummary,
@@ -1400,7 +1401,76 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   async sendMessage(input) {
     const hostId = get().activeHostId
-    const res = await window.desktopApi.workspace.sendMessage(input)
+    const now = new Date()
+    const nowTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+    const stateBefore = get()
+    const resolvedTargetHosts = input.targetHostIds?.length
+      ? input.targetHostIds
+          .map((id) => stateBefore.hosts.find((h) => h.id === id))
+          .filter((h): h is HostConfig => Boolean(h))
+          .map((h) => ({ id: h.id, name: h.name, address: h.address || h.host }))
+      : undefined
+    const optUserId = `optimistic-user-${crypto.randomUUID()}`
+    const optimisticMessages: Message[] = [
+      {
+        id: optUserId,
+        conversationId: input.conversationId,
+        tabId: input.tabId,
+        sender: 'me',
+        time: nowTime,
+        text: input.text,
+        attachments: input.attachments,
+        targetHosts: resolvedTargetHosts?.length ? resolvedTargetHosts : undefined,
+      },
+    ]
+    if (input.tabId) {
+      const botId = input.conversationId.includes('::')
+        ? input.conversationId.split('::')[1]
+        : input.conversationId
+      if (botId) {
+        optimisticMessages.push({
+          id: `optimistic-bot-${crypto.randomUUID()}`,
+          conversationId: input.conversationId,
+          tabId: input.tabId,
+          sender: botId,
+          time: nowTime,
+          text: '',
+          streaming: true,
+        })
+      }
+    } else {
+      const conv = stateBefore.conversations.find((c) => c.id === input.conversationId)
+      if (conv?.kind === 'group' && input.text) {
+        const mentionedNames = new Set(Array.from(input.text.matchAll(/@([^\s@，。！、]+)/g), (m) => m[1]))
+        for (const memberId of conv.members) {
+          if (memberId === 'me') continue
+          const person = stateBefore.people[memberId]
+          if (person && mentionedNames.has(person.name)) {
+            optimisticMessages.push({
+              id: `optimistic-bot-${crypto.randomUUID()}`,
+              conversationId: input.conversationId,
+              sender: memberId,
+              time: nowTime,
+              text: '',
+              streaming: true,
+            })
+          }
+        }
+      }
+    }
+    const optimisticIds = optimisticMessages.map((m) => m.id)
+    set((s) => appendMessagesToBuckets(pickBucketState(s), optimisticMessages, s.conversations))
+
+    let res: Awaited<ReturnType<typeof window.desktopApi.workspace.sendMessage>>
+    try {
+      res = await window.desktopApi.workspace.sendMessage(input)
+    } catch (err) {
+      if (get().activeHostId === hostId) {
+        set((s) => removeMessagesFromBuckets(pickBucketState(s), optimisticIds))
+      }
+      throw err
+    }
+
     if (get().activeHostId !== hostId) return res.userMessage
     set((s) => {
       const nextStreams = { ...s.activeStreams }
@@ -1420,8 +1490,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         }
       }
       const streamingAssistants = res.assistantMessages.map((m) => ({ ...m, streaming: true }))
+      const cleaned = removeMessagesFromBuckets(pickBucketState(s), optimisticIds)
       return {
-        ...appendMessagesToBuckets(pickBucketState(s), [res.userMessage, ...streamingAssistants], s.conversations),
+        ...appendMessagesToBuckets(cleaned, [res.userMessage, ...streamingAssistants], s.conversations),
         activeStreams: nextStreams,
         remoteProxyBySession,
       }

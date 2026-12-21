@@ -224,11 +224,13 @@ export class ChatOrchestrator {
     const promptSkillsDir = isLocalExec ? skillsDir : `~/.bot_chat_remote/bots/${botId}/skills`
     const installedSkills = this.fileStore.listBotSkills(storageHost.id, botId)
     const guardExtensionPath = this.fileStore.ensurePiGuardExtension()
-    const memoryFilePath = await this.memoryPath(execHost, storageHost.id, 'bot', botId)
+    const [memoryFilePath, projectMemoryFilePath] = await Promise.all([
+      this.memoryPath(execHost, storageHost.id, 'bot', botId),
+      project?.kind === 'project'
+        ? this.memoryPath(execHost, storageHost.id, 'project', project.id)
+        : Promise.resolve(undefined),
+    ])
     const soulFilePath = isLocalExec ? path.join(botDir, 'SOUL.md') : undefined
-    const projectMemoryFilePath = project?.kind === 'project'
-      ? await this.memoryPath(execHost, storageHost.id, 'project', project.id)
-      : undefined
     const assistantWriteScope = memoryWriteScope(
       userText,
       project?.kind === 'project' && (!bot.id.startsWith('ga-') || project.id === bot.ownerProjectId) ? project.id : undefined,

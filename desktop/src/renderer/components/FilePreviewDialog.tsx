@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Code2, Copy, Eye, FileCode2, FileText, Loader2, RotateCw, WrapText, X } from 'lucide-react'
+import { Check, Code2, Copy, Eye, FileCode2, FileText, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
@@ -21,6 +21,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   const [mode, setMode] = useState<'preview' | 'source'>('preview')
   const [revision, setRevision] = useState(0)
   const [wordWrap, setWordWrap] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [activeLine, setActiveLine] = useState<number | null>(null)
   const codeContainerRef = useRef<HTMLDivElement>(null)
@@ -95,7 +96,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog doc-dialog file-preview-dialog">
+        <Dialog.Content className={`dialog doc-dialog file-preview-dialog${fullscreen ? ' is-fullscreen' : ''}`}>
           <div className="dialog-head doc-dialog-head">
             <div className="file-preview-heading">
               <Dialog.Title className="dialog-title-inline">
@@ -104,7 +105,20 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
               </Dialog.Title>
               <Tooltip content={filePath}><Dialog.Description className="file-preview-path" >{filePath}</Dialog.Description></Tooltip>
             </div>
-            <Dialog.Close className="icon-btn" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
+            <div className="file-preview-head-actions">
+              <Tooltip content={fullscreen ? '退出全屏' : '全屏预览'}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={fullscreen ? '退出全屏' : '全屏预览'}
+                  aria-pressed={fullscreen}
+                  onClick={() => setFullscreen((prev) => !prev)}
+                >
+                  {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                </button>
+              </Tooltip>
+              <Dialog.Close className="icon-btn" aria-label="关闭文件预览"><X size={18} /></Dialog.Close>
+            </div>
           </div>
           <div className="doc-dialog-toolbar">
             <div className="file-preview-meta">

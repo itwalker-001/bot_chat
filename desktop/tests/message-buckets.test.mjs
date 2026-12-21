@@ -12,6 +12,7 @@ const {
   removeArtifactFromBuckets,
   removeBotFromBuckets,
   removeGroupBucket,
+  removeMessagesFromBuckets,
   removeTabBucket,
   updateMessageInBuckets,
 } = loadTs('../src/renderer/store/message-buckets.ts', { baseUrl: import.meta.url })
@@ -143,4 +144,37 @@ test('pagination, restore, update, and removal keep bucket index consistent', ()
   state = removeGroupBucket(state, 'grp-1')
   assert.equal(state.messagesByBucket['grp-1'], undefined)
   assert.equal(state.lastMessageSummaryByConv['grp-1'], undefined)
+})
+
+test('removeMessagesFromBuckets cleanly removes optimistic placeholders before appending real messages', () => {
+  const conversations = [
+    { id: 'p1::bot-a', projectId: 'p1', kind: 'direct', name: 'Bot A', subtitle: '', members: ['me', 'bot-a'] },
+  ]
+  let state = buildMessageBucketState(
+    [{ id: 'm0', conversationId: 'p1::bot-a', tabId: 'tab-1', sender: 'me', text: 'earlier', time: '09:59' }],
+    conversations,
+  )
+  state = appendMessagesToBuckets(
+    state,
+    [
+      { id: 'opt-u1', conversationId: 'p1::bot-a', tabId: 'tab-1', sender: 'me', text: 'photo + text', time: '10:00' },
+      { id: 'opt-b1', conversationId: 'p1::bot-a', tabId: 'tab-1', sender: 'bot-a', text: '', time: '10:00', streaming: true },
+    ],
+    conversations,
+  )
+  assert.deepEqual(state.messagesByBucket['tab:tab-1'].map((m) => m.id), ['m0', 'opt-u1', 'opt-b1'])
+
+  // Replace with persisted messages
+  state = appendMessagesToBuckets(
+    removeMessagesFromBuckets(state, ['opt-u1', 'opt-b1']),
+    [
+      { id: 'real-u1', conversationId: 'p1::bot-a', tabId: 'tab-1', sender: 'me', text: 'photo + text', time: '10:00' },
+      { id: 'real-b1', conversationId: 'p1::bot-a', tabId: 'tab-1', sender: 'bot-a', text: '', time: '10:00', streaming: true },
+    ],
+    conversations,
+  )
+  assert.deepEqual(state.messagesByBucket['tab:tab-1'].map((m) => m.id), ['m0', 'real-u1', 'real-b1'])
+  assert.equal(hasMessageInBuckets(state, 'opt-u1'), false)
+  assert.equal(hasMessageInBuckets(state, 'opt-b1'), false)
+  assert.equal(hasMessageInBuckets(state, 'real-u1'), true)
 })

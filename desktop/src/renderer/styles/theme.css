@@ -8322,6 +8322,20 @@ body.is-dragging-tab * {
 .file-preview-dialog {
   width: min(900px, calc(100vw - 48px));
   height: min(82vh, 800px);
+  transition: width 140ms ease, height 140ms ease, border-radius 140ms ease;
+}
+.file-preview-dialog.is-fullscreen {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+}
+.file-preview-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 .file-preview-heading { min-width: 0; }
 .file-preview-heading .dialog-title-inline { overflow-wrap: anywhere; }

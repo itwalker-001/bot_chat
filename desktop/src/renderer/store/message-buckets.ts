@@ -202,6 +202,40 @@ export function applyStreamBatchToBuckets(
   }
 }
 
+export function removeMessagesFromBuckets(
+  state: MessageBucketState,
+  messageIds: string[],
+): MessageBucketState {
+  if (!messageIds.length) return state
+  const removeSet = new Set(messageIds)
+  let changed = false
+  const nextByBucket: Record<string, Message[]> = { ...state.messagesByBucket }
+  const nextBucketById: Record<string, string> = { ...state.messageBucketById }
+
+  const affectedBuckets = new Set<string>()
+  for (const id of removeSet) {
+    const bucketKey = state.messageBucketById[id]
+    if (bucketKey) {
+      affectedBuckets.add(bucketKey)
+      delete nextBucketById[id]
+      changed = true
+    }
+  }
+  if (!changed) return state
+
+  for (const bucketKey of affectedBuckets) {
+    const list = state.messagesByBucket[bucketKey]
+    if (!list) continue
+    nextByBucket[bucketKey] = list.filter((m) => !removeSet.has(m.id))
+  }
+
+  return {
+    messagesByBucket: nextByBucket,
+    messageBucketById: nextBucketById,
+    lastMessageSummaryByConv: state.lastMessageSummaryByConv,
+  }
+}
+
 export function appendMessagesToBuckets(
   state: MessageBucketState,
   newMessages: Message[],
