@@ -735,6 +735,7 @@ export default function App() {
                   editingTabTitle={tabs.editingTabTitle}
                   onQueryChange={setQuery}
                   onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
+                  onOpenProjectMemory={() => dialogs.setProjectMemoryOpen(true)}
                   onSelectTab={(tabId) => {
                     tabs.setSessionHistoryOpen(false)
                     if (directBotId) void tabs.selectTab(directBotId, tabId)

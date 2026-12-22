@@ -99,7 +99,7 @@ export function AppRail({
       <div className="rail-spacer" />
       <Tooltip
         content={isSimple ? '切换到 Bot 模式' : '切换到简洁模式'}
-        description={isSimple ? '开启多 Bot 协作、群聊、项目记忆与技能库' : '专注单对话与 CLI 终端的轻量视图'}
+        description={isSimple ? '开启多 Bot 协作、群聊与技能库' : '专注单对话与 CLI 终端的轻量视图'}
         side="right"
       >
         <button

@@ -1,5 +1,6 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
+  FileText,
   FolderOpen,
   MessageCircle,
   Pencil,
@@ -28,6 +29,7 @@ export interface SimpleProjectSidebarProps {
   editingTabTitle: string
   onQueryChange: (value: string) => void
   onOpenProjectSettings: () => void
+  onOpenProjectMemory: () => void
   onSelectTab: (tabId: string) => void
   onOpenNewTab: (kind: DirectTabKind, opts?: { cwd?: string; branch?: string }) => void
   onStartRenameTab: (tab: DirectTab) => void
@@ -51,6 +53,7 @@ export function SimpleProjectSidebar({
   editingTabTitle,
   onQueryChange,
   onOpenProjectSettings,
+  onOpenProjectMemory,
   onSelectTab,
   onOpenNewTab,
   onStartRenameTab,
@@ -161,6 +164,14 @@ export function SimpleProjectSidebar({
             </DropdownMenu.Root>
           </div>
         </div>
+
+        {activeProject?.kind === 'project' && (
+          <button type="button" className="project-memory-pill" onClick={onOpenProjectMemory}>
+            <FileText size={13} />
+            <span>项目记忆 · MEMORY.md</span>
+            <small>查看</small>
+          </button>
+        )}
 
         <div className="search">
           <Search size={17} />
