@@ -13,17 +13,13 @@
 .window-titlebar {
   height: 34px;
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  padding-left: 12px;
   background: var(--bg-rail);
   border-bottom: 1px solid var(--border);
   user-select: none;
   -webkit-app-region: drag;
-}
-.window-titlebar.is-mac {
-  padding-left: 78px;
 }
 .window-titlebar-brand {
   display: inline-flex;
@@ -31,7 +27,10 @@
   gap: 7px;
   min-width: 0;
   overflow: hidden;
-  padding-right: 12px;
+  padding: 0 12px;
+}
+.window-titlebar.is-mac .window-titlebar-brand {
+  padding-left: 78px;
 }
 .window-titlebar-logo {
   width: 16px;
@@ -47,73 +46,75 @@
   flex: none;
   white-space: nowrap;
 }
-.window-titlebar-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--border-strong);
-  opacity: 0.7;
-  margin: 0 2px;
-  flex: none;
-}
 .titlebar-mode-switch {
-  height: 22px;
+  height: 24px;
   padding: 2px;
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.045);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.055);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex: none;
+  justify-self: center;
   -webkit-app-region: no-drag;
 }
 :root[data-theme="dark"] .titlebar-mode-switch {
   background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 .titlebar-mode-option {
-  min-width: 54px;
-  height: 18px;
-  padding: 0 7px;
+  min-width: 66px;
+  height: 20px;
+  padding: 0 11px;
   border: 0;
-  border-radius: 4.5px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
+.titlebar-mode-option svg {
+  opacity: 0.78;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
 .titlebar-mode-option:not(.is-active):hover {
   color: var(--text-primary);
-  background: rgba(15, 23, 42, 0.04);
 }
-:root[data-theme="dark"] .titlebar-mode-option:not(.is-active):hover {
-  background: rgba(255, 255, 255, 0.06);
+.titlebar-mode-option:not(.is-active):hover svg {
+  opacity: 1;
 }
 .titlebar-mode-option.is-active {
   background: #ffffff;
   color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.12),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06);
 }
 .titlebar-mode-option.is-active svg {
   color: var(--accent);
+  opacity: 1;
 }
 :root[data-theme="dark"] .titlebar-mode-option.is-active {
-  background: var(--bg-active);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.26);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 .window-controls {
+  grid-column: 3;
   display: inline-flex;
   align-items: stretch;
   height: 100%;
   flex: none;
+  justify-self: end;
   -webkit-app-region: no-drag;
 }
 .window-ctrl-btn {

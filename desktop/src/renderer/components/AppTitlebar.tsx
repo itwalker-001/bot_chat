@@ -25,57 +25,54 @@ export function AppTitlebar({
       <div className="window-titlebar-brand">
         <img src="./bot-chat-logo.svg" alt="" className="window-titlebar-logo" />
         <span className="window-titlebar-name">Bot Chat</span>
-        {uiMode && onToggleUiMode && (
-          <>
-            <span className="window-titlebar-sep" aria-hidden="true" />
-            <div
-              className="titlebar-mode-switch"
-              role="radiogroup"
-              aria-label="界面模式"
-              onDoubleClick={(e) => e.stopPropagation()}
-            >
-              <Tooltip
-                content={isSimple ? '切换到 Bot 模式' : 'Bot 模式'}
-                description="多 Bot 协作、群聊与技能库"
-                side="bottom"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={!isSimple}
-                  aria-label={isSimple ? '切换到 Bot 模式' : 'Bot 模式'}
-                  className={`titlebar-mode-option ${!isSimple ? 'is-active' : ''}`}
-                  onClick={() => {
-                    if (isSimple) onToggleUiMode()
-                  }}
-                >
-                  <Bot size={12.5} />
-                  <span>Bot</span>
-                </button>
-              </Tooltip>
-              <Tooltip
-                content={isSimple ? 'Chat 模式' : '切换到 Chat 模式'}
-                description="专注单对话与 CLI 终端"
-                side="bottom"
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={isSimple}
-                  aria-label={isSimple ? 'Chat 模式' : '切换到 Chat 模式'}
-                  className={`titlebar-mode-option ${isSimple ? 'is-active' : ''}`}
-                  onClick={() => {
-                    if (!isSimple) onToggleUiMode()
-                  }}
-                >
-                  <MessageSquare size={12.5} />
-                  <span>Chat</span>
-                </button>
-              </Tooltip>
-            </div>
-          </>
-        )}
       </div>
+      {uiMode && onToggleUiMode && (
+        <div
+          className="titlebar-mode-switch"
+          role="radiogroup"
+          aria-label="界面模式"
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <Tooltip
+            content={isSimple ? 'Chat 模式' : '切换到 Chat 模式'}
+            description="专注单对话与 CLI 终端"
+            side="bottom"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isSimple}
+              aria-label={isSimple ? 'Chat 模式' : '切换到 Chat 模式'}
+              className={`titlebar-mode-option ${isSimple ? 'is-active' : ''}`}
+              onClick={() => {
+                if (!isSimple) onToggleUiMode()
+              }}
+            >
+              <MessageSquare size={13} />
+              <span>Chat</span>
+            </button>
+          </Tooltip>
+          <Tooltip
+            content={isSimple ? '切换到 Bot 模式' : 'Bot 模式'}
+            description="多 Bot 协作、群聊与技能库"
+            side="bottom"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!isSimple}
+              aria-label={isSimple ? '切换到 Bot 模式' : 'Bot 模式'}
+              className={`titlebar-mode-option ${!isSimple ? 'is-active' : ''}`}
+              onClick={() => {
+                if (isSimple) onToggleUiMode()
+              }}
+            >
+              <Bot size={13} />
+              <span>Bot</span>
+            </button>
+          </Tooltip>
+        </div>
+      )}
       {!isMac && (
         <div className="window-controls">
           <Tooltip content="最小化">

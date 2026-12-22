@@ -68,20 +68,24 @@ test('projectAssistantId & isProjectAssistantId follow pa-${projectId} conventio
   assert.equal(PROJECT_ASSISTANT_ROLE, '项目默认助手')
 })
 
-test('ui mode storage defaults to bot and persists simple/bot transitions', () => {
+test('ui mode storage defaults to simple (Chat) and persists simple/bot transitions', () => {
   const mem = new Map()
   const storage = {
     getItem: (k) => (mem.has(k) ? mem.get(k) : null),
     setItem: (k, v) => mem.set(k, v),
   }
 
+  assert.equal(readInitialUiMode(storage), 'simple')
+  persistUiMode('bot', storage)
+  assert.equal(mem.get(UI_MODE_STORAGE_KEY), 'bot')
   assert.equal(readInitialUiMode(storage), 'bot')
+
   persistUiMode('simple', storage)
   assert.equal(mem.get(UI_MODE_STORAGE_KEY), 'simple')
   assert.equal(readInitialUiMode(storage), 'simple')
 
   mem.set(UI_MODE_STORAGE_KEY, 'invalid')
-  assert.equal(readInitialUiMode(storage), 'bot')
+  assert.equal(readInitialUiMode(storage), 'simple')
 })
 
 test('filterSimpleModeTabs strictly isolates pa-${projectId} tabs (chat + terminal) from normal bots', () => {

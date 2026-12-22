@@ -15,9 +15,9 @@ export function readInitialUiMode(storage?: Pick<Storage, 'getItem'>): UiMode {
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined)
     const raw = store?.getItem(UI_MODE_STORAGE_KEY)
-    return raw === 'simple' ? 'simple' : 'bot'
+    return raw === 'bot' ? 'bot' : 'simple'
   } catch {
-    return 'bot'
+    return 'simple'
   }
 }
 
