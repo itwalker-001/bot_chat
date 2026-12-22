@@ -3,6 +3,8 @@ import type Database from 'better-sqlite3'
 import {
   DEFAULT_PROJECT_ID,
   DEFAULT_TOOL_POLICY,
+  isProjectAssistantId,
+  projectAssistantId,
   type ArtifactRef,
   type ContextSnapshotItem,
   type DirectTab,
@@ -130,7 +132,12 @@ export function mapBotRow(r: Record<string, unknown>): Person {
     }
   }
   const ownerProjectId = r.owner_project_id ? String(r.owner_project_id) : undefined
-  const isTemplate = !id.startsWith('ga-') && !id.startsWith('sys-') && !ownerProjectId && (r.scope === 'global' || !r.scope)
+  const isTemplate =
+    !id.startsWith('ga-') &&
+    !isProjectAssistantId(id) &&
+    !id.startsWith('sys-') &&
+    !ownerProjectId &&
+    (r.scope === 'global' || !r.scope)
   return {
     id,
     name: String(r.name),
@@ -205,13 +212,16 @@ export function loadProjectMetaRow(db: Database.Database, r: Record<string, unkn
   let pBotIds: string[]
   if (kind === 'general') {
     const botRows = db.prepare('SELECT id, owner_project_id, scope FROM bots ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
-    pBotIds = botRows
+    const paId = projectAssistantId(pid)
+    const hasPa = botRows.some((b) => String(b.id) === paId)
+    const tplIds = botRows
       .filter((b) => {
         const bid = String(b.id)
         const ownerProjectId = b.owner_project_id ? String(b.owner_project_id) : undefined
-        return !bid.startsWith('ga-') && !ownerProjectId && (b.scope === 'global' || !b.scope)
+        return !bid.startsWith('ga-') && !isProjectAssistantId(bid) && !bid.startsWith('sys-') && !ownerProjectId && (b.scope === 'global' || !b.scope)
       })
       .map((b) => String(b.id))
+    pBotIds = hasPa ? [paId, ...tplIds] : tplIds
   } else {
     pBotIds = (
       db.prepare(`

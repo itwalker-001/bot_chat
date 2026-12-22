@@ -7,6 +7,7 @@ import {
   directConvId,
   directPaneKey,
   messageBucketKey,
+  projectAssistantId,
   type ArtifactRef,
   type Conversation,
   type DirectTab,
@@ -18,11 +19,20 @@ import {
 } from '@shared/types'
 import { resolveBotWorkingDir } from '@shared/bot-cwd'
 import { EMPTY_MESSAGES } from './store/message-buckets'
+import {
+  filterSimpleModeTabs,
+  persistUiMode,
+  readInitialUiMode,
+  resolveSimpleModeTarget,
+  type UiMode,
+} from './store/ui-mode'
 import { PeopleContext } from './components/Avatars'
 import { AppModals } from './components/AppModals'
 import { AppTitlebar } from './components/AppTitlebar'
 import { AppRail } from './components/AppRail'
 import { ChatHeaderBar } from './components/ChatHeaderBar'
+import { SimpleModeHeader } from './components/SimpleModeHeader'
+import { SimpleProjectSidebar } from './components/SimpleProjectSidebar'
 import { SkillLibraryPanel } from './components/SkillLibraryPanel'
 import { RemoteDirectoryDialog } from './components/RemoteDirectoryDialog'
 import { DirectChatPane } from './components/DirectChatPane'
@@ -135,6 +145,9 @@ export default function App() {
 
   const [query, setQuery] = useState('')
   const btw = useBtw(directTabs)
+  const [uiMode, setUiMode] = useState<UiMode>(() => readInitialUiMode())
+  const isSimpleMode = uiMode === 'simple'
+
   const [showMembers, setShowMembers] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('bot-chat-details-open')
@@ -287,7 +300,25 @@ export default function App() {
     return { streamingConvIds: convIds, streamingTabIds: tabIds, streamingProjectIds: projIds }
   }, [activeStreams, conversations, directTabs])
 
+  const simplePaBotId = projectAssistantId(effectiveProjectId)
+  const simplePaConvId = directConvId(effectiveProjectId, simplePaBotId)
+
   const conversation = useMemo(() => {
+    if (isSimpleMode) {
+      const paConv = projectConversations.find((c) => c.id === simplePaConvId)
+      if (paConv) return paConv
+      const paBot = people[simplePaBotId]
+      if (paBot) {
+        return {
+          id: simplePaConvId,
+          projectId: effectiveProjectId,
+          name: paBot.name,
+          kind: 'direct' as const,
+          subtitle: paBot.role,
+          members: ['me', paBot.id],
+        }
+      }
+    }
     const found = projectConversations.find((c) => c.id === selectedConversationId)
     if (found) return found
     const candidateBotId = selectedConversationId.includes('::')
@@ -305,7 +336,50 @@ export default function App() {
       }
     }
     return projectConversations[0]
-  }, [projectConversations, selectedConversationId, people, effectiveProjectId])
+  }, [isSimpleMode, simplePaConvId, simplePaBotId, projectConversations, selectedConversationId, people, effectiveProjectId])
+
+  useEffect(() => {
+    if (!ready || !isSimpleMode) return
+    if (dialogs.skillLibraryOpen) dialogs.setSkillLibraryOpen(false)
+    if (selectedConversationId !== simplePaConvId && people[simplePaBotId]) {
+      store.selectConversation(simplePaConvId)
+    }
+  }, [ready, isSimpleMode, simplePaConvId, simplePaBotId, selectedConversationId, people, dialogs.skillLibraryOpen])
+
+  const simpleModeTabs = useMemo(
+    () => filterSimpleModeTabs({ directTabs, projectId: effectiveProjectId, query }),
+    [directTabs, effectiveProjectId, query],
+  )
+
+  const handleSwitchUiMode = useCallback(
+    async (nextMode: UiMode) => {
+      persistUiMode(nextMode)
+      setUiMode(nextMode)
+      setQuery('')
+      if (nextMode === 'simple') {
+        dialogs.setSkillLibraryOpen(false)
+        setShowMembers(false)
+        const target = resolveSimpleModeTarget({
+          projects,
+          activeProjectId: activeProject?.id,
+          directTabs,
+        })
+        if (target) {
+          if (target.projectId !== activeProject?.id) {
+            await store.switchProject(target.projectId)
+          }
+          store.selectConversation(target.conversationId)
+        }
+      }
+    },
+    [projects, activeProject?.id, directTabs],
+  )
+
+  const handleSimpleSelectProject = useCallback(async (projectId: string) => {
+    setQuery('')
+    await store.switchProject(projectId)
+    store.selectConversation(directConvId(projectId, projectAssistantId(projectId)))
+  }, [])
 
   const visible = useMemo(() => {
     if (!conversation) return EMPTY_MESSAGES
@@ -521,13 +595,14 @@ export default function App() {
     )
   }
 
-  const renderDirectPane = (botId: string, tab: DirectTab, pane: 'primary' | 'secondary') => (
+  const renderDirectPane = (botId: string, tab: DirectTab, pane: 'primary' | 'secondary', simpleMode = false) => (
     <DirectChatPane
       key={`${pane}-${tab.id}`}
       botId={botId}
       tab={tab}
       pane={pane}
-      isSplit={isSplit}
+      simpleMode={simpleMode}
+      isSplit={simpleMode ? false : isSplit}
       focusedPane={focusedPane}
       setFocusedPane={setFocusedPane}
       conversation={conversation!}
@@ -608,22 +683,31 @@ export default function App() {
     />
   )
 
+  const titlebarProjectLabel = isSimpleMode
+    ? `${activeProject?.kind === 'general' ? '通用对话' : activeProject?.name ?? 'Bot Chat'} · 简洁模式`
+    : dialogs.skillLibraryOpen
+      ? '技能库'
+      : activeProject?.name
+
   return (
     <PeopleContext.Provider value={people}>
       <div className="app-shell">
         <AppTitlebar
           isMac={isMac}
           winMaximized={winMaximized}
-          projectLabel={dialogs.skillLibraryOpen ? '技能库' : activeProject?.name}
+          projectLabel={titlebarProjectLabel}
         />
         <div className="app">
           <AppRail
+            uiMode={uiMode}
             projects={projects}
             activeProjectId={activeProject?.id}
             streamingProjectIds={streamingProjectIds}
-            skillLibraryOpen={dialogs.skillLibraryOpen}
+            skillLibraryOpen={!isSimpleMode && dialogs.skillLibraryOpen}
             theme={theme}
             appVersion={appVersion}
+            onToggleUiMode={() => void handleSwitchUiMode(isSimpleMode ? 'bot' : 'simple')}
+            onSelectProject={isSimpleMode ? (pid) => void handleSimpleSelectProject(pid) : undefined}
             onSetSkillLibraryOpen={dialogs.setSkillLibraryOpen}
             onOpenCreateProject={() => dialogs.setCreateProjectOpen(true)}
             onOpenHosts={() => dialogs.setHostsOpen(true)}
@@ -632,33 +716,101 @@ export default function App() {
             onOpenProfile={() => dialogs.setProfileOpen(true)}
           />
 
-          {dialogs.skillLibraryOpen ? (
+          {!isSimpleMode && dialogs.skillLibraryOpen ? (
             <SkillLibraryPanel onOpenUrl={browser.openUrlInPreview} />
           ) : (
             <>
-              <ConversationSidebar
-                activeProject={activeProject}
-                hosts={hosts}
-                query={query}
-                onQueryChange={setQuery}
-                filteredConversations={filtered}
-                activeConversationId={conversation?.id}
-                streamingConvIds={streamingConvIds}
-                lastMessageSummaryByConv={lastMessageSummaryByConv}
-                onSelectConversation={handleSelectConversation}
-                onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
-                onOpenProjectMemory={() => dialogs.setProjectMemoryOpen(true)}
-                onOpenCreateGroup={() => {
-                  dialogs.setNewMembers([])
-                  dialogs.setCreateOpen(true)
-                }}
-                onOpenCreateBot={() => dialogs.setBotOpen(true)}
-              />
+              {isSimpleMode ? (
+                <SimpleProjectSidebar
+                  activeProject={activeProject}
+                  hosts={hosts}
+                  tabs={simpleModeTabs}
+                  activeTabId={primaryTab?.id}
+                  focusedTab={focusedTab}
+                  activeGitCwd={activeGitCwd}
+                  defaultDirectoryCwd={defaultDirectory.cwd}
+                  streamingTabIds={streamingTabIds}
+                  query={query}
+                  editingTabId={tabs.editingTabId}
+                  editingTabTitle={tabs.editingTabTitle}
+                  onQueryChange={setQuery}
+                  onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
+                  onSelectTab={(tabId) => {
+                    tabs.setSessionHistoryOpen(false)
+                    if (directBotId) void tabs.selectTab(directBotId, tabId)
+                  }}
+                  onOpenNewTab={(kind, opts) => {
+                    tabs.setSessionHistoryOpen(false)
+                    if (directBotId) void tabs.openNewTab(directBotId, kind, 'primary', opts)
+                  }}
+                  onStartRenameTab={(tab) => {
+                    tabs.setEditingTabId(tab.id)
+                    tabs.setEditingTabTitle(tab.title)
+                  }}
+                  onChangeEditingTitle={tabs.setEditingTabTitle}
+                  onCommitRenameTab={() => void tabs.commitRenameTab()}
+                  onCancelRenameTab={() => tabs.setEditingTabId(null)}
+                  onCloseTab={(tabId) => {
+                    if (directBotId) void tabs.handleCloseTab(directBotId, tabId)
+                  }}
+                />
+              ) : (
+                <ConversationSidebar
+                  activeProject={activeProject}
+                  hosts={hosts}
+                  query={query}
+                  onQueryChange={setQuery}
+                  filteredConversations={filtered}
+                  activeConversationId={conversation?.id}
+                  streamingConvIds={streamingConvIds}
+                  lastMessageSummaryByConv={lastMessageSummaryByConv}
+                  onSelectConversation={handleSelectConversation}
+                  onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
+                  onOpenProjectMemory={() => dialogs.setProjectMemoryOpen(true)}
+                  onOpenCreateGroup={() => {
+                    dialogs.setNewMembers([])
+                    dialogs.setCreateOpen(true)
+                  }}
+                  onOpenCreateBot={() => dialogs.setBotOpen(true)}
+                />
+              )}
 
               <main className="chat">
                 {conversation ? (
                   <>
-                    <ChatHeaderBar
+                    {isSimpleMode ? (
+                      <SimpleModeHeader
+                        activeTab={primaryTab}
+                        activeGitCwd={activeGitCwd}
+                        gitChangeCount={git.gitChangeCount}
+                        showGitChanges={git.showGitChanges}
+                        gitDiffOpen={git.visibleGitDiffPane.open}
+                        browserOpen={browser.browserState.open}
+                        sessionHistoryOpen={tabs.sessionHistoryOpen}
+                        editingTabId={tabs.editingTabId}
+                        editingTabTitle={tabs.editingTabTitle}
+                        onStartRenameTab={(tab) => {
+                          tabs.setEditingTabId(tab.id)
+                          tabs.setEditingTabTitle(tab.title)
+                        }}
+                        onChangeEditingTitle={tabs.setEditingTabTitle}
+                        onCommitRenameTab={() => void tabs.commitRenameTab()}
+                        onCancelRenameTab={() => tabs.setEditingTabId(null)}
+                        onToggleGitChanges={() => {
+                          git.setShowGitChanges((prev) => {
+                            const next = !prev
+                            if (next) void git.refreshGitChanges()
+                            return next
+                          })
+                        }}
+                        onToggleBrowser={() => {
+                          git.closeGitDiffPane()
+                          browser.toggleBrowserPane()
+                        }}
+                        onToggleSessionHistory={() => tabs.setSessionHistoryOpen((v) => !v)}
+                      />
+                    ) : (
+                      <ChatHeaderBar
                       conversation={conversation}
                       directBotId={directBotId}
                       effectiveProjectId={effectiveProjectId}
@@ -736,16 +888,23 @@ export default function App() {
                       onToggleSplit={tabs.toggleSplit}
                       onOpenNewTab={tabs.openNewTab}
                     />
+                    )}
 
                     <div className="chat-body">
                       {conversation.kind === 'direct' && directBotId && tabs.sessionHistoryOpen ? (
                         <SessionHistoryView
                           projectId={effectiveProjectId}
                           botId={directBotId}
-                          botName={people[directBotId]?.name ?? 'Bot'}
+                          botName={
+                            isSimpleMode
+                              ? activeProject?.kind === 'general'
+                                ? '通用对话'
+                                : activeProject?.name ?? '会话'
+                              : people[directBotId]?.name ?? 'Bot'
+                          }
                           projectName={activeProject?.kind === 'project' ? activeProject.name : undefined}
                           activeTabId={primaryTab?.id}
-                          splitTabId={secondaryTab?.id}
+                          splitTabId={isSimpleMode ? undefined : secondaryTab?.id}
                           activeStreamTabIds={
                             new Set(
                               Object.values(activeStreams)
@@ -777,9 +936,9 @@ export default function App() {
                           }}
                         />
                       ) : conversation.kind === 'direct' && directBotId && primaryTab ? (
-                        <div className={`chat-panes ${isSplit ? 'split' : ''}`}>
-                          {renderDirectPane(directBotId, primaryTab, 'primary')}
-                          {secondaryTab && renderDirectPane(directBotId, secondaryTab, 'secondary')}
+                        <div className={`chat-panes ${!isSimpleMode && isSplit ? 'split' : ''}`}>
+                          {renderDirectPane(directBotId, primaryTab, 'primary', isSimpleMode)}
+                          {!isSimpleMode && secondaryTab && renderDirectPane(directBotId, secondaryTab, 'secondary', false)}
                         </div>
                       ) : (
                         <GroupChatPane
@@ -940,58 +1099,61 @@ export default function App() {
                 />
               )}
 
-              <DetailsSidebar
-                botTabs={currentBotTabs}
-                focusedTab={focusedTab}
-                onFollowBot={(tab) => tabs.setTabDirectory(tab)}
-                conversation={conversation}
-                showMembers={showMembers}
-                onClose={() => setShowMembers(false)}
-                visibleMessages={visible}
-                people={people}
-                activeHost={activeHost}
-                activeProject={activeProject}
-                projectExecHost={projectExecHost}
-                activeBotId={activeBotId}
-                activeStreams={activeStreams}
-                pinnedArtifacts={composer.pinnedArtifacts}
-                soul={soul}
-                memory={memory}
-                botSkillsCount={dialogs.botSkills.skills.length}
-                botDetailTab={botDetailTab}
-                onBotDetailTabChange={setBotDetailTab}
-                favorites={favorites}
-                onRemoveFavorite={(id) => void store.removeFavorite(id)}
-                onInsertFavorite={composer.insertFavoriteIntoComposer}
-                onJumpToFavorite={scroll.jumpToFavorite}
-                logoError={dialogs.logoError}
-                onReadLogo={dialogs.readLogo}
-                onPickLocalDir={() => store.pickDataDir()}
-                onOpenGroupSettings={(draft) => {
-                  dialogs.setGroupDraft(draft)
-                  dialogs.setLogoError('')
-                  dialogs.setGroupSettingsOpen(true)
-                }}
-                onStartDirect={tabs.startDirect}
-                onPinArtifact={composer.pinArtifactForHandoff}
-                onUnpinArtifact={composer.unpinArtifact}
-                onDeleteArtifact={(id) => store.deleteArtifact(id)}
-                onUpdateBot={(botId, patch) => store.updateBot(botId, patch)}
-                onDeleteBot={dialogs.handleDeleteBot}
-                onOpenDocModal={(kind) => {
-                  dialogs.setDocModalKind(kind)
-                  dialogs.setDocModalOpen(true)
-                }}
-                onOpenSkillsModal={(botId) => {
-                  dialogs.setSkillsModalOpen(true)
-                  void dialogs.refreshBotSkills(botId)
-                }}
-                onOpenToolPolicyModal={() => dialogs.setToolPolicyModalOpen(true)}
-              />
+              {!isSimpleMode && (
+                <DetailsSidebar
+                  botTabs={currentBotTabs}
+                  focusedTab={focusedTab}
+                  onFollowBot={(tab) => tabs.setTabDirectory(tab)}
+                  conversation={conversation}
+                  showMembers={showMembers}
+                  onClose={() => setShowMembers(false)}
+                  visibleMessages={visible}
+                  people={people}
+                  activeHost={activeHost}
+                  activeProject={activeProject}
+                  projectExecHost={projectExecHost}
+                  activeBotId={activeBotId}
+                  activeStreams={activeStreams}
+                  pinnedArtifacts={composer.pinnedArtifacts}
+                  soul={soul}
+                  memory={memory}
+                  botSkillsCount={dialogs.botSkills.skills.length}
+                  botDetailTab={botDetailTab}
+                  onBotDetailTabChange={setBotDetailTab}
+                  favorites={favorites}
+                  onRemoveFavorite={(id) => void store.removeFavorite(id)}
+                  onInsertFavorite={composer.insertFavoriteIntoComposer}
+                  onJumpToFavorite={scroll.jumpToFavorite}
+                  logoError={dialogs.logoError}
+                  onReadLogo={dialogs.readLogo}
+                  onPickLocalDir={() => store.pickDataDir()}
+                  onOpenGroupSettings={(draft) => {
+                    dialogs.setGroupDraft(draft)
+                    dialogs.setLogoError('')
+                    dialogs.setGroupSettingsOpen(true)
+                  }}
+                  onStartDirect={tabs.startDirect}
+                  onPinArtifact={composer.pinArtifactForHandoff}
+                  onUnpinArtifact={composer.unpinArtifact}
+                  onDeleteArtifact={(id) => store.deleteArtifact(id)}
+                  onUpdateBot={(botId, patch) => store.updateBot(botId, patch)}
+                  onDeleteBot={dialogs.handleDeleteBot}
+                  onOpenDocModal={(kind) => {
+                    dialogs.setDocModalKind(kind)
+                    dialogs.setDocModalOpen(true)
+                  }}
+                  onOpenSkillsModal={(botId) => {
+                    dialogs.setSkillsModalOpen(true)
+                    void dialogs.refreshBotSkills(botId)
+                  }}
+                  onOpenToolPolicyModal={() => dialogs.setToolPolicyModalOpen(true)}
+                />
+              )}
             </>
           )}
 
           <AppModals
+            simpleMode={isSimpleMode}
             people={people}
             hosts={hosts}
             projects={projects}

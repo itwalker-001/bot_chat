@@ -363,6 +363,12 @@ export const GENERAL_PROJECT_ID = 'general'
 export const SKILL_CURATOR_BOT_ID = 'sys-skill-curator'
 export const SKILL_CURATOR_PROJECT_ID = 'system-skills'
 
+export const PROJECT_ASSISTANT_NAME = '项目助手'
+export const PROJECT_ASSISTANT_ROLE = '项目默认助手'
+
+export const projectAssistantId = (projectId: string): string => `pa-${projectId}`
+export const isProjectAssistantId = (botId: string): boolean => botId.startsWith('pa-')
+
 export const directConvId = (projectId: string, botId: string): string =>
   projectId === DEFAULT_PROJECT_ID ? botId : `${projectId}::${botId}`
 

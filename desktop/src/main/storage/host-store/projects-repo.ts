@@ -5,9 +5,13 @@ import {
   DEFAULT_TOOL_POLICY,
   GENERAL_PROJECT_ID,
   INITIAL_MESSAGE_PAGE_SIZE,
+  PROJECT_ASSISTANT_NAME,
+  PROJECT_ASSISTANT_ROLE,
   defaultTabId,
   directConvId,
+  isProjectAssistantId,
   messageBucketKey,
+  projectAssistantId,
   type BotPaneState,
   type Conversation,
   type DirectTab,
@@ -33,7 +37,77 @@ import {
   mapTabRow,
 } from './mappers'
 
+function ensureProjectAssistantInDb(
+  db: Database.Database,
+  fileStore: BotFileStore,
+  host: HostConfig,
+  project: { id: string; name: string; kind: 'general' | 'project' },
+): void {
+  const paId = projectAssistantId(project.id)
+  const now = new Date().toISOString()
+  const convId = directConvId(project.id, paId)
+  const tabId = defaultTabId(paId, project.id)
+
+  const existingBot = db.prepare('SELECT id FROM bots WHERE id = ?').get(paId)
+  const existingConv = db.prepare('SELECT id FROM conversations WHERE id = ?').get(convId)
+  const existingTab = db
+    .prepare('SELECT id FROM direct_tabs WHERE bot_id = ? AND project_id = ? AND COALESCE(archived, 0) = 0 LIMIT 1')
+    .get(paId, project.id)
+  const existingLink =
+    project.kind === 'project'
+      ? db.prepare('SELECT 1 FROM project_bots WHERE project_id = ? AND bot_id = ?').get(project.id, paId)
+      : true
+
+  if (!existingBot || !existingConv || !existingTab || !existingLink) {
+    const tx = db.transaction(() => {
+      if (!existingBot) {
+        db.prepare(`
+          INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+          VALUES (?, ?, ?, 'indigo', '助', 1, NULL, 'beam:indigo', 'sparkle', 'pi', '', NULL, 'project', ?, ?, ?)
+        `).run(paId, PROJECT_ASSISTANT_NAME, PROJECT_ASSISTANT_ROLE, project.id, now, now)
+      }
+      if (project.kind === 'project' && !existingLink) {
+        db.prepare('INSERT OR IGNORE INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, -1)').run(
+          project.id,
+          paId,
+        )
+      }
+      if (!existingConv) {
+        db.prepare(`
+          INSERT INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+          VALUES (?, ?, 'direct', ?, ?, NULL, 0, 0, ?, ?)
+        `).run(convId, project.id, PROJECT_ASSISTANT_NAME, PROJECT_ASSISTANT_ROLE, now, now)
+        db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, 0)').run(convId, 'me')
+        db.prepare('INSERT OR IGNORE INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, 1)').run(convId, paId)
+      }
+      if (!existingTab) {
+        db.prepare(`
+          INSERT OR IGNORE INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at)
+          VALUES (?, ?, ?, '新对话', 'chat', 'pi', '', '', 0, ?)
+        `).run(tabId, paId, project.id, now)
+      }
+    })
+    tx()
+  }
+
+  if (!existingBot) {
+    const defaultSoul = `# ${PROJECT_ASSISTANT_NAME}\n\n「${project.kind === 'general' ? '通用对话' : project.name}」的默认项目助手，协助完成日常问答、代码开发与终端任务。`
+    fileStore.ensureBotWorkspace(host.id, paId, defaultSoul, '')
+  }
+}
+
 export function loadSnapshot(db: Database.Database, fileStore: BotFileStore, host: HostConfig): HostDbSnapshot {
+  const initialProjRows = db
+    .prepare('SELECT id, name, kind FROM projects ORDER BY sort_order ASC, created_at ASC')
+    .all() as Array<{ id: string; name: string; kind: string }>
+  for (const pr of initialProjRows) {
+    ensureProjectAssistantInDb(db, fileStore, host, {
+      id: String(pr.id),
+      name: String(pr.name),
+      kind: pr.kind === 'general' ? 'general' : 'project',
+    })
+  }
+
   const botRows = db.prepare('SELECT * FROM bots ORDER BY created_at ASC').all() as Array<Record<string, unknown>>
   const people: Record<string, Person> = { me: hostMePerson(host) }
   const botIds: string[] = []
@@ -49,7 +123,12 @@ export function loadSnapshot(db: Database.Database, fileStore: BotFileStore, hos
       }
     }
     const ownerProjectId = r.owner_project_id ? String(r.owner_project_id) : undefined
-    const isTemplate = !id.startsWith('ga-') && !ownerProjectId && (r.scope === 'global' || !r.scope)
+    const isTemplate =
+      !id.startsWith('ga-') &&
+      !isProjectAssistantId(id) &&
+      !id.startsWith('sys-') &&
+      !ownerProjectId &&
+      (r.scope === 'global' || !r.scope)
     people[id] = {
       id,
       name: String(r.name),
@@ -77,10 +156,17 @@ export function loadSnapshot(db: Database.Database, fileStore: BotFileStore, hos
     const pid = String(r.id)
     if (Number(r.is_active)) activeProjectId = pid
     const kind = r.kind === 'general' ? 'general' : 'project'
-    const pBotIds =
+    const paId = projectAssistantId(pid)
+    const rawBotIds =
       kind === 'general'
-        ? botIds.filter((bid) => Boolean(people[bid]?.isTemplate))
+        ? [
+            ...(people[paId] ? [paId] : []),
+            ...botIds.filter((bid) => Boolean(people[bid]?.isTemplate)),
+          ]
         : (projBotStmt.all(pid) as Array<{ bot_id: string }>).map((b) => b.bot_id).filter((bid) => Boolean(people[bid]))
+    const pBotIds = people[paId]
+      ? [paId, ...rawBotIds.filter((bid) => bid !== paId)]
+      : rawBotIds
     return {
       id: pid,
       name: String(r.name),
@@ -399,6 +485,43 @@ export function createProject(
     ownerProjectId: id,
   }
 
+  const paId = projectAssistantId(id)
+  const paConvId = directConvId(id, paId)
+  const paTabId = defaultTabId(paId, id)
+  const projectAssistantBot: Person = {
+    id: paId,
+    name: PROJECT_ASSISTANT_NAME,
+    role: PROJECT_ASSISTANT_ROLE,
+    color: 'indigo',
+    initials: '助',
+    online: true,
+    avatarSeed: 'beam:indigo',
+    accessory: 'sparkle',
+    engine: 'pi',
+    model: '',
+    isTemplate: false,
+    ownerProjectId: id,
+  }
+  const paConversation: Conversation = {
+    id: paConvId,
+    projectId: id,
+    kind: 'direct',
+    name: PROJECT_ASSISTANT_NAME,
+    subtitle: PROJECT_ASSISTANT_ROLE,
+    members: ['me', paId],
+    unread: 0,
+  }
+  const paDefaultTab: DirectTab = {
+    id: paTabId,
+    botId: paId,
+    projectId: id,
+    title: '新对话',
+    kind: 'chat',
+    engine: 'pi',
+    model: '',
+    thinkingLevel: '',
+  }
+
   const clonedEntries: Array<{
     sourceBotId: string
     bot: Person
@@ -417,6 +540,25 @@ export function createProject(
       INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?, 'pi', '', NULL, 'project', ?, ?, ?)
     `).run(gaId, assistantBot.name, assistantBot.role, assistantBot.color, assistantBot.initials, assistantBot.avatarSeed, assistantBot.accessory, id, now, now)
+
+    db.prepare(`
+      INSERT INTO bots(id, name, role, color, initials, online, logo, avatar_seed, accessory, engine, model, cwd, scope, owner_project_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, NULL, ?, ?, 'pi', '', NULL, 'project', ?, ?, ?)
+    `).run(paId, projectAssistantBot.name, projectAssistantBot.role, projectAssistantBot.color, projectAssistantBot.initials, projectAssistantBot.avatarSeed, projectAssistantBot.accessory, id, now, now)
+
+    db.prepare('INSERT INTO project_bots(project_id, bot_id, sort_order) VALUES (?, ?, -1)').run(id, paId)
+
+    db.prepare(`
+      INSERT INTO conversations(id, project_id, kind, name, subtitle, logo, pinned, unread, created_at, updated_at)
+      VALUES (?, ?, 'direct', ?, ?, NULL, 0, 0, ?, ?)
+    `).run(paConvId, id, PROJECT_ASSISTANT_NAME, PROJECT_ASSISTANT_ROLE, now, now)
+    db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, 0)').run(paConvId, 'me')
+    db.prepare('INSERT INTO conversation_members(conversation_id, member_id, sort_order) VALUES (?, ?, 1)').run(paConvId, paId)
+
+    db.prepare(`
+      INSERT INTO direct_tabs(id, bot_id, project_id, title, kind, engine, model, thinking_level, sort_order, created_at)
+      VALUES (?, ?, ?, '新对话', 'chat', 'pi', '', '', 0, ?)
+    `).run(paTabId, paId, id, now)
 
     const selectBot = db.prepare('SELECT * FROM bots WHERE id = ?')
     templateIds.forEach((tplId) => {
@@ -458,9 +600,11 @@ export function createProject(
   fileStore.writeProjectMemory(host.id, id, defaultMemory)
   const assistantSoul = `# 群助手\n\n负责「${groupName}」的讨论整理、每日汇报、待办追踪，以及维护当前项目的共享记忆（MEMORY.md）与群产物。回复简洁、结构化，不直接修改业务源码。`
   fileStore.ensureBotWorkspace(host.id, gaId, assistantSoul, '')
+  const paSoul = `# ${PROJECT_ASSISTANT_NAME}\n\n「${name}」的默认项目助手，协助完成日常问答、代码开发与终端任务。`
+  fileStore.ensureBotWorkspace(host.id, paId, paSoul, '')
 
-  const soul: Record<string, string> = { [gaId]: assistantSoul }
-  const memory: Record<string, string> = { [gaId]: '' }
+  const soul: Record<string, string> = { [gaId]: assistantSoul, [paId]: paSoul }
+  const memory: Record<string, string> = { [gaId]: '', [paId]: '' }
   for (const entry of clonedEntries) {
     const docs = fileStore.cloneBotWorkspace(
       host.id,
@@ -482,16 +626,16 @@ export function createProject(
     color: 'indigo',
     hostId,
     rootPath,
-    botIds: clonedBotIds,
+    botIds: [paId, ...clonedBotIds],
     memory: defaultMemory,
   }
   return {
     project,
     group,
     assistantBot,
-    clonedBots: clonedEntries.map((e) => e.bot),
-    conversations: clonedEntries.map((e) => e.conversation),
-    defaultTabs: clonedEntries.map((e) => e.defaultTab),
+    clonedBots: [projectAssistantBot, ...clonedEntries.map((e) => e.bot)],
+    conversations: [paConversation, ...clonedEntries.map((e) => e.conversation)],
+    defaultTabs: [paDefaultTab, ...clonedEntries.map((e) => e.defaultTab)],
     soul,
     memory,
   }

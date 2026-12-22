@@ -17,16 +17,17 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import type {
-  ArtifactRef,
-  Conversation,
-  DirectTab,
-  FavoriteMessage,
-  GroupDraft,
-  HostConfig,
-  Message,
-  Person,
-  Project,
+import {
+  isProjectAssistantId,
+  type ArtifactRef,
+  type Conversation,
+  type DirectTab,
+  type FavoriteMessage,
+  type GroupDraft,
+  type HostConfig,
+  type Message,
+  type Person,
+  type Project,
 } from '../../shared/types'
 import { ActivityWave, Avatar, AvatarChoices, GroupAvatar, accessories } from './Avatars'
 import { BotProfileTextField } from './BotProfileTextField'
@@ -337,14 +338,16 @@ export function DetailsSidebar({
           <strong>{activeBot.name}</strong>
           <span>{activeBot.role}</span>
         </div>
-        <Tooltip content="删除 Bot"><button
-          type="button"
-          className="icon-btn bot-delete-btn"
-          aria-label="删除 Bot"
-          onClick={onDeleteBot}
-        >
-          <Trash2 size={16} />
-        </button></Tooltip>
+        {!isProjectAssistantId(activeBotId) && !activeBotId.startsWith('ga-') && (
+          <Tooltip content="删除 Bot"><button
+            type="button"
+            className="icon-btn bot-delete-btn"
+            aria-label="删除 Bot"
+            onClick={onDeleteBot}
+          >
+            <Trash2 size={16} />
+          </button></Tooltip>
+        )}
       </div>
       <div className="bot-detail-tabs" role="tablist" aria-label="Bot 详情视图">
         <button

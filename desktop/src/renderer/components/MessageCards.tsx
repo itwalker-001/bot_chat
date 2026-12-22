@@ -342,6 +342,7 @@ const renderMarkdownPre: Components['pre'] = ({ node: _node, ...props }) => <Mar
 export const MessageBubble = memo(function MessageBubble({
   message,
   people,
+  simpleMode = false,
   onOpenUrl,
   onOpenFile,
   projectId,
@@ -353,6 +354,7 @@ export const MessageBubble = memo(function MessageBubble({
 }: {
   message: Message
   people: Record<string, Person>
+  simpleMode?: boolean
   onOpenUrl?: (url: string, opts?: { external?: boolean }) => void
   onOpenFile?: (href: string, projectId?: string) => void
   projectId?: string
@@ -423,6 +425,7 @@ export const MessageBubble = memo(function MessageBubble({
         </div>
         {(hasText || Boolean(message.attachments?.length)) && (
           <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
+            {simpleMode && message.time && <span className="simple-msg-time">{message.time}</span>}
             <MessageCopyButton text={message.text} attachments={message.attachments} />
             {handleToggleFav && (
               <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
@@ -453,6 +456,7 @@ export const MessageBubble = memo(function MessageBubble({
           {handleToggleFav && (
             <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
           )}
+          {simpleMode && message.time && <span className="simple-msg-time">{message.time}</span>}
         </div>
       )}
     </div>

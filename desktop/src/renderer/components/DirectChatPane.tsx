@@ -71,6 +71,7 @@ export interface DirectChatPaneProps {
   botId: string
   tab: DirectTab
   pane: 'primary' | 'secondary'
+  simpleMode?: boolean
   isSplit: boolean
   focusedPane: 'primary' | 'secondary'
   setFocusedPane: Dispatch<SetStateAction<'primary' | 'secondary'>>
@@ -171,6 +172,7 @@ export function DirectChatPane({
   botId,
   tab,
   pane,
+  simpleMode = false,
   isSplit,
   focusedPane,
   setFocusedPane,
@@ -339,7 +341,7 @@ export function DirectChatPane({
 
   return (
     <div
-      className={`chat-pane ${isSplit && focusedPane === pane ? 'pane-focused' : ''}`}
+      className={`chat-pane ${simpleMode ? 'is-simple-mode' : ''} ${isSplit && focusedPane === pane ? 'pane-focused' : ''}`}
       onMouseDown={() => {
         if (isSplit) setFocusedPane(pane)
       }}
@@ -395,9 +397,11 @@ export function DirectChatPane({
             }}
           >
             <div className="timeline">
-              <div className="date-divider">
-                <span>{tab.title}</span>
-              </div>
+              {!simpleMode && (
+                <div className="date-divider">
+                  <span>{tab.title}</span>
+                </div>
+              )}
               {(() => {
                 const bucket = messageBucketKey(conversation.id, tab.id)
                 const renderLimit = renderLimitByBucket[bucket] ?? initialRenderWindow
@@ -492,7 +496,7 @@ export function DirectChatPane({
                 const renderLimit = renderLimitByBucket[bucket] ?? initialRenderWindow
                 const renderedTabMessages =
                   tabMessages.length > renderLimit ? tabMessages.slice(tabMessages.length - renderLimit) : tabMessages
-                const projectGroups = projectConversations.filter((c) => c.kind === 'group')
+                const projectGroups = simpleMode ? [] : projectConversations.filter((c) => c.kind === 'group')
                 const defaultTargetGroup =
                   (tab.handoff?.sourceGroupId
                     ? projectGroups.find((g) => g.id === tab.handoff?.sourceGroupId)
@@ -505,62 +509,65 @@ export function DirectChatPane({
 
                   return (
                     <div className={`message-row ${m.sender === 'me' ? 'mine' : ''}`} key={m.id} data-message-id={m.id}>
-                      <Avatar id={m.sender} size="small" />
+                      {!simpleMode && <Avatar id={m.sender} size="small" />}
                       <div className="message-content">
-                        <div className="message-meta">
-                          <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
-                          <span>{m.time}</span>
-                          {canSyncToGroup &&
-                            (projectGroups.length === 1 && defaultTargetGroup ? (
-                              <button
-                                type="button"
-                                className={`sync-group-btn ${isSynced ? 'is-synced' : ''}`}
-                                onClick={() => void syncDirectReplyToGroup(defaultTargetGroup.id, bot.name, m)}
-                              >
-                                {isSynced ? (
-                                  <>
-                                    <Check size={12} /> 已同步到「{defaultTargetGroup.name}」
-                                  </>
-                                ) : (
-                                  <>
-                                    同步到「{defaultTargetGroup.name}」 <ArrowRight size={12} />
-                                  </>
-                                )}
-                              </button>
-                            ) : (
-                              <DropdownMenu.Root>
-                                <DropdownMenu.Trigger asChild>
-                                  <button type="button" className={`sync-group-btn ${isSynced ? 'is-synced' : ''}`}>
-                                    {isSynced ? (
-                                      <>
-                                        <Check size={12} /> 已同步到群聊
-                                      </>
-                                    ) : (
-                                      <>
-                                        同步到群聊 <ChevronDown size={12} />
-                                      </>
-                                    )}
-                                  </button>
-                                </DropdownMenu.Trigger>
-                                <DropdownMenu.Portal>
-                                  <DropdownMenu.Content className="popup" sideOffset={4} align="start">
-                                    {projectGroups.map((g) => (
-                                      <DropdownMenu.Item
-                                        key={g.id}
-                                        className="popup-item"
-                                        onSelect={() => void syncDirectReplyToGroup(g.id, bot.name, m)}
-                                      >
-                                        <Users size={14} /> {g.name}
-                                      </DropdownMenu.Item>
-                                    ))}
-                                  </DropdownMenu.Content>
-                                </DropdownMenu.Portal>
-                              </DropdownMenu.Root>
-                            ))}
-                        </div>
+                        {!simpleMode && (
+                          <div className="message-meta">
+                            <strong>{people[m.sender]?.name ?? '已移除的 Bot'}</strong>
+                            <span>{m.time}</span>
+                            {canSyncToGroup &&
+                              (projectGroups.length === 1 && defaultTargetGroup ? (
+                                <button
+                                  type="button"
+                                  className={`sync-group-btn ${isSynced ? 'is-synced' : ''}`}
+                                  onClick={() => void syncDirectReplyToGroup(defaultTargetGroup.id, bot.name, m)}
+                                >
+                                  {isSynced ? (
+                                    <>
+                                      <Check size={12} /> 已同步到「{defaultTargetGroup.name}」
+                                    </>
+                                  ) : (
+                                    <>
+                                      同步到「{defaultTargetGroup.name}」 <ArrowRight size={12} />
+                                    </>
+                                  )}
+                                </button>
+                              ) : (
+                                <DropdownMenu.Root>
+                                  <DropdownMenu.Trigger asChild>
+                                    <button type="button" className={`sync-group-btn ${isSynced ? 'is-synced' : ''}`}>
+                                      {isSynced ? (
+                                        <>
+                                          <Check size={12} /> 已同步到群聊
+                                        </>
+                                      ) : (
+                                        <>
+                                          同步到群聊 <ChevronDown size={12} />
+                                        </>
+                                      )}
+                                    </button>
+                                  </DropdownMenu.Trigger>
+                                  <DropdownMenu.Portal>
+                                    <DropdownMenu.Content className="popup" sideOffset={4} align="start">
+                                      {projectGroups.map((g) => (
+                                        <DropdownMenu.Item
+                                          key={g.id}
+                                          className="popup-item"
+                                          onSelect={() => void syncDirectReplyToGroup(g.id, bot.name, m)}
+                                        >
+                                          <Users size={14} /> {g.name}
+                                        </DropdownMenu.Item>
+                                      ))}
+                                    </DropdownMenu.Content>
+                                  </DropdownMenu.Portal>
+                                </DropdownMenu.Root>
+                              ))}
+                          </div>
+                        )}
                         <MessageBubble
                           message={m}
                           people={people}
+                          simpleMode={simpleMode}
                           onOpenUrl={openUrlInPreview}
                           projectId={tabProjectId}
                           conversationId={convId}
@@ -657,7 +664,11 @@ export function DirectChatPane({
               directInputRefs.current[tab.id] = el
             }}
             ariaLabel={`在 ${tab.title} 输入消息`}
-            placeholder={`在「${tab.title}」发送消息给 ${bot.name}，输入 @ 关联技能、主机或记忆...`}
+            placeholder={
+              simpleMode
+                ? '输入消息，@ 引用技能或文件…'
+                : `在「${tab.title}」发送消息给 ${bot.name}，输入 @ 关联技能、主机或记忆...`
+            }
             value={tabDraft}
             onChange={(value) => {
               resetInputHistory(tab.id)

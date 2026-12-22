@@ -293,6 +293,7 @@ function ProjectHostPicker({
 export function CreateProjectDialog({
   open,
   onOpenChange,
+  simpleMode = false,
   hosts,
   templateBots,
   onPickLocalDir,
@@ -304,6 +305,7 @@ export function CreateProjectDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  simpleMode?: boolean
   hosts: HostConfig[]
   templateBots: Person[]
   onPickLocalDir: () => Promise<string | null>
@@ -327,7 +329,7 @@ export function CreateProjectDialog({
       setLogo('')
       setHostId('local')
       setRootPath('')
-      setSelectedBotIds(templateBots.map((b) => b.id))
+      setSelectedBotIds(simpleMode ? [] : templateBots.map((b) => b.id))
       setRemoteBrowserOpen(false)
     }
   }, [open])
@@ -440,7 +442,7 @@ export function CreateProjectDialog({
             )}
           </div>
 
-          {templateBots.length > 0 && (
+          {!simpleMode && templateBots.length > 0 && (
             <>
               <div className="field-label choose-label">
                 从 Bot 库复制 <span>{selectedBotIds.length} 已选</span>
@@ -585,6 +587,7 @@ export function ProjectMemoryDialog({
 export function ProjectSettingsDialog({
   open,
   onOpenChange,
+  simpleMode = false,
   project,
   hosts,
   templateBots,
@@ -599,6 +602,7 @@ export function ProjectSettingsDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  simpleMode?: boolean
   project: Project | undefined
   hosts: HostConfig[]
   templateBots: Person[]
@@ -666,7 +670,9 @@ export function ProjectSettingsDialog({
             <div>
               <Dialog.Title>{project.name} · 项目设置</Dialog.Title>
               <Dialog.Description>
-                管理项目头像、根目录，并可从 Bot 库复制独立 Bot 到本项目。
+                {simpleMode
+                  ? '管理项目头像、名称与代码根目录。'
+                  : '管理项目头像、根目录，并可从 Bot 库复制独立 Bot 到本项目。'}
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭">
@@ -741,57 +747,59 @@ export function ProjectSettingsDialog({
             </div>
           </div>
 
-          <div className="group-settings-main">
-            <div className="group-settings-label">
-              <strong>从 Bot 库复制</strong>
-              <span>复制其 SOUL、记忆、模型与 Skills 为本项目独立 Bot</span>
+          {!simpleMode && (
+            <div className="group-settings-main">
+              <div className="group-settings-label">
+                <strong>从 Bot 库复制</strong>
+                <span>复制其 SOUL、记忆、模型与 Skills 为本项目独立 Bot</span>
+              </div>
+              <div className="group-member-list">
+                {templateBots.length > 0 ? (
+                  templateBots.map((b) => {
+                    const isCloning = cloningId === b.id
+                    const justCloned = Boolean(clonedIds[b.id])
+                    return (
+                      <div className="group-member-row member-unselected" key={b.id}>
+                        <Avatar id={b.id} size="small" />
+                        <span>
+                          <strong className="item-name-row">{b.name}</strong>
+                          <small>{b.role}</small>
+                        </span>
+                        <button
+                          type="button"
+                          className="member-action-btn is-add"
+                          disabled={isCloning}
+                          onClick={async () => {
+                            setCloningId(b.id)
+                            try {
+                              await onCloneTemplate(b.id)
+                              setClonedIds((prev) => ({ ...prev, [b.id]: true }))
+                            } finally {
+                              setCloningId(null)
+                            }
+                          }}
+                        >
+                          {isCloning ? (
+                            '复制中…'
+                          ) : justCloned ? (
+                            <>
+                              <Check size={12} /> 已复制
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} /> 复制到项目
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )
+                  })
+                ) : (
+                  <p className="detail-empty-hint">暂无 Bot，可在左侧「Bot 库」中创建。</p>
+                )}
+              </div>
             </div>
-            <div className="group-member-list">
-              {templateBots.length > 0 ? (
-                templateBots.map((b) => {
-                  const isCloning = cloningId === b.id
-                  const justCloned = Boolean(clonedIds[b.id])
-                  return (
-                    <div className="group-member-row member-unselected" key={b.id}>
-                      <Avatar id={b.id} size="small" />
-                      <span>
-                        <strong className="item-name-row">{b.name}</strong>
-                        <small>{b.role}</small>
-                      </span>
-                      <button
-                        type="button"
-                        className="member-action-btn is-add"
-                        disabled={isCloning}
-                        onClick={async () => {
-                          setCloningId(b.id)
-                          try {
-                            await onCloneTemplate(b.id)
-                            setClonedIds((prev) => ({ ...prev, [b.id]: true }))
-                          } finally {
-                            setCloningId(null)
-                          }
-                        }}
-                      >
-                        {isCloning ? (
-                          '复制中…'
-                        ) : justCloned ? (
-                          <>
-                            <Check size={12} /> 已复制
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={12} /> 复制到项目
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )
-                })
-              ) : (
-                <p className="detail-empty-hint">暂无 Bot，可在左侧「Bot 库」中创建。</p>
-              )}
-            </div>
-          </div>
+          )}
 
           <div className="group-settings-footer group-settings-footer-between">
             {canDelete ? (

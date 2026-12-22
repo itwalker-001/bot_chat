@@ -1,6 +1,6 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Bot, Copy, FileText, Plus, Search, Settings2, Users, X } from 'lucide-react'
-import type { Conversation, HostConfig, Message, Project } from '../../shared/types'
+import { isProjectAssistantId, type Conversation, type HostConfig, type Message, type Project } from '../../shared/types'
 import type { ConvMessageSummary } from '../store/message-buckets'
 import { ActivityWave, Avatar, GroupAvatar } from './Avatars'
 import { Tooltip } from './Tooltip'
@@ -29,6 +29,9 @@ function ConversationItem({
         <span className="item-top">
           <strong className="item-name-row">
             <span className="item-name-text">{c.name}</span>
+            {c.kind === 'direct' && c.members[1] && isProjectAssistantId(c.members[1]) && (
+              <span className="scope-pill is-global">默认</span>
+            )}
           </strong>
           <small>{lastTime ?? last?.time ?? ''}</small>
         </span>

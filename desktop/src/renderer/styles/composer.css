@@ -42,18 +42,20 @@
   align-items: center;
   gap: 4px;
   height: 22px;
+  width: auto;
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
   overflow: hidden;
   color: var(--text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-size: 11px;
   background: transparent;
   border: 0;
   padding: 0 6px;
   border-radius: 5px;
   line-height: 1;
+  white-space: nowrap;
 }
 .composer-status-branch:first-child {
   margin-left: -6px;
@@ -84,6 +86,7 @@
   transform: rotate(180deg);
 }
 .composer-status-branch > span {
+  flex: 0 1 auto;
   min-width: 0;
   /* overflow:hidden 用于省略号，行高过小会裁掉 y/g/p 等字母的下沿 */
   line-height: 1.4;

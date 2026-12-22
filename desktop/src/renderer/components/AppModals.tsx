@@ -27,6 +27,7 @@ import { ConfirmHost, ToastHost, confirmAction } from '../ui'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 
 export interface AppModalsProps {
+  simpleMode?: boolean
   people: Record<string, Person>
   hosts: HostConfig[]
   projects: Project[]
@@ -104,6 +105,7 @@ export interface AppModalsProps {
 }
 
 export function AppModals({
+  simpleMode = false,
   people,
   hosts,
   projects,
@@ -249,6 +251,7 @@ export function AppModals({
       <CreateProjectDialog
         open={createProjectOpen}
         onOpenChange={setCreateProjectOpen}
+        simpleMode={simpleMode}
         hosts={hosts}
         templateBots={templateBots}
         onPickLocalDir={() => store.pickDataDir()}
@@ -278,6 +281,7 @@ export function AppModals({
       <ProjectSettingsDialog
         open={projectSettingsOpen}
         onOpenChange={setProjectSettingsOpen}
+        simpleMode={simpleMode}
         project={activeProject}
         hosts={hosts}
         templateBots={templateBots}

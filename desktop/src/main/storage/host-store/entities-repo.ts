@@ -8,6 +8,7 @@ import {
   SKILL_CURATOR_PROJECT_ID,
   defaultTabId,
   directConvId,
+  isProjectAssistantId,
   type Conversation,
   type DirectTab,
   type GroupDraft,
@@ -325,7 +326,11 @@ export function updateBot(db: Database.Database, botId: string, patch: Partial<P
   tx()
 
   const existingOwnerProjectId = existing.owner_project_id ? String(existing.owner_project_id) : undefined
-  const existingIsTemplate = !botId.startsWith('ga-') && !existingOwnerProjectId && (existing.scope === 'global' || !existing.scope)
+  const existingIsTemplate =
+    !botId.startsWith('ga-') &&
+    !isProjectAssistantId(botId) &&
+    !existingOwnerProjectId &&
+    (existing.scope === 'global' || !existing.scope)
 
   return {
     id: botId,
@@ -348,6 +353,9 @@ export function updateBot(db: Database.Database, botId: string, patch: Partial<P
 }
 
 export function deleteBot(db: Database.Database, fileStore: BotFileStore, host: HostConfig, botId: string): void {
+  if (isProjectAssistantId(botId)) {
+    throw new Error('内置「项目助手」不可删除')
+  }
   const candidateRows = db
     .prepare(`
       SELECT attachments_json FROM messages
