@@ -54,7 +54,7 @@ export function AppTitlebar({
                 </button>
               </Tooltip>
               <Tooltip
-                content={isSimple ? '简洁模式' : '切换到简洁模式'}
+                content={isSimple ? 'Chat 模式' : '切换到 Chat 模式'}
                 description="专注单对话与 CLI 终端"
                 side="bottom"
               >
@@ -62,14 +62,14 @@ export function AppTitlebar({
                   type="button"
                   role="radio"
                   aria-checked={isSimple}
-                  aria-label={isSimple ? '简洁模式' : '切换到简洁模式'}
+                  aria-label={isSimple ? 'Chat 模式' : '切换到 Chat 模式'}
                   className={`titlebar-mode-option ${isSimple ? 'is-active' : ''}`}
                   onClick={() => {
                     if (!isSimple) onToggleUiMode()
                   }}
                 >
                   <MessageSquare size={12.5} />
-                  <span>简洁</span>
+                  <span>Chat</span>
                 </button>
               </Tooltip>
             </div>
