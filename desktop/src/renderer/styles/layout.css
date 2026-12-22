@@ -49,25 +49,21 @@
 .titlebar-mode-switch {
   height: 24px;
   padding: 2px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.055);
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
   display: inline-flex;
   align-items: center;
   gap: 2px;
   justify-self: center;
   -webkit-app-region: no-drag;
 }
-:root[data-theme="dark"] .titlebar-mode-switch {
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-}
 .titlebar-mode-option {
-  min-width: 66px;
+  min-width: 64px;
   height: 20px;
-  padding: 0 11px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
@@ -79,7 +75,7 @@
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 .titlebar-mode-option svg {
   opacity: 0.78;
@@ -92,21 +88,13 @@
   opacity: 1;
 }
 .titlebar-mode-option.is-active {
-  background: #ffffff;
-  color: var(--text-primary);
+  background: var(--accent-soft);
+  color: var(--accent-text);
   font-weight: 600;
-  box-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.12),
-    0 0 0 0.5px rgba(15, 23, 42, 0.06);
 }
 .titlebar-mode-option.is-active svg {
   color: var(--accent);
   opacity: 1;
-}
-:root[data-theme="dark"] .titlebar-mode-option.is-active {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 .window-controls {
   grid-column: 3;
