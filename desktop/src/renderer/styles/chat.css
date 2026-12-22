@@ -184,6 +184,12 @@
   margin-top: 4px;
   min-height: 20px;
 }
+.message-row:not(.mine) .bubble-actions {
+  margin-left: -8px;
+}
+.message-row.mine .bubble-actions {
+  margin-right: -8px;
+}
 .msg-fav-btn.is-favorited {
   color: #d97706;
   opacity: 1 !important;
@@ -657,7 +663,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 100%;
+  margin-left: -6px;
+  max-width: calc(100% + 6px);
   padding: 3px 7px 3px 4px;
   border: 0;
   border-radius: 6px;
@@ -726,13 +733,14 @@
 }
 
 .trace-timeline {
-  margin: 4px 0 2px 11px;
+  margin: 4px 0 2px 5px;
   padding: 2px 0 2px 13px;
   border-left: 1.5px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 2px;
   max-height: 300px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 .trace-timeline.is-capped {
@@ -740,11 +748,13 @@
 }
 .trace-step {
   flex: none;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
 .trace-step-head {
   width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -766,6 +776,8 @@
   color: var(--text-primary);
 }
 .trace-step-icon {
+  width: 14px;
+  height: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -792,7 +804,11 @@
   font-size: 11px;
   font-weight: 550;
   color: var(--text-primary);
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .trace-step-target {
   flex: 1;
