@@ -1,161 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Download,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  Plus,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react'
-import { RelayBrandIcon } from './ModelFields'
+import { AlertTriangle, Check, CheckCircle2, KeyRound, Loader2, Plus, ShieldCheck } from 'lucide-react'
 import {
   OFFICIAL_PROFILE_ID,
-  type ClaudeAuthHeaderMode,
   type CliAdapterRelayConfig,
   type CliAdapterRelayDraft,
   type CliRelayEngine,
   type CliRelayProfileDraft,
 } from '@shared/cli-relay'
 import type { HostConfig } from '@shared/types'
+import { CliRelayProfileCard } from './CliRelayProfileCard'
+import {
+  CLI_RELAY_ENGINE_META,
+  createEmptyCliRelay,
+  makeCliRelayId,
+  parseCliRelayModelsText,
+  toCliRelayDraft,
+  validateCliRelayDraft,
+} from './cliRelayMeta'
 import { Tooltip } from './Tooltip'
-
-const ENGINE_META: Record<
-  CliRelayEngine,
-  {
-    name: string
-    officialDesc: string
-    isolationHint: string
-    urlPlaceholder: string
-    modelsPlaceholder: string
-    micuPreset: {
-      name: string
-      baseUrl: string
-      models: string[]
-      authHeaderMode?: ClaudeAuthHeaderMode
-    }
-  }
-> = {
-  'claude-code': {
-    name: 'Claude Code',
-    officialDesc: '使用宿主机 ~/.claude 官方 OAuth 登录态，Bot Chat 会自动屏蔽全局中转环境变量，保证官方模式纯净可用。',
-    isolationHint:
-      '中转站会话使用独立 CLAUDE_CONFIG_DIR 与 --settings 隔离运行，无需执行 claude auth logout，官方账号始终完整保留。遵循中转站规范，不会自动发送探活检测请求。',
-    urlPlaceholder: 'https://www.micuapi.ai，不带 /v1',
-    modelsPlaceholder: '每行一个模型 ID；留空则自动提供默认模型与 sonnet / opus / haiku 别名',
-    micuPreset: {
-      name: '米醋 Claude',
-      baseUrl: 'https://www.micuapi.ai',
-      models: [],
-      authHeaderMode: 'api-key',
-    },
-  },
-  gemini: {
-    name: 'Gemini CLI',
-    officialDesc: '使用宿主机 Google 账号 OAuth 登录态，启动时通过 GEMINI_CLI_AUTH_OVERRIDE=oauth-personal 隔离 ~/.gemini/.env。',
-    isolationHint:
-      '中转站会话按进程注入 GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key、GOOGLE_GEMINI_BASE_URL 与 GEMINI_API_KEY，不改写 ~/.gemini/.env 与 settings.json，官方与中转可同时运行。',
-    urlPlaceholder: 'https://www.micuapi.ai，不带 /v1',
-    modelsPlaceholder: '每行一个模型 ID，例如：\ngemini-3.8-flash\ngemini-2.5-pro',
-    micuPreset: {
-      name: '米醋 Gemini',
-      baseUrl: 'https://www.micuapi.ai',
-      models: ['gemini-3.8-flash'],
-    },
-  },
-  codex: {
-    name: 'Codex',
-    officialDesc: '使用宿主机 Codex 官方登录态；官方模式在会话启动时选用内置 OpenAI 提供方，不改写宿主机配置。',
-    isolationHint: '中转站通过 codex app-server 的进程级配置覆盖设置独立的 OpenAI Responses 提供方及 API Key，不改写 ~/.codex/config.toml；官方账号保持可用。中转站需支持 Responses API。',
-    urlPlaceholder: 'https://example.com/v1，支持 /responses',
-    modelsPlaceholder: '每行一个模型 ID，例如：\ngpt-5.2-codex\ngpt-5.1-codex',
-    micuPreset: {
-      name: '米醋 Codex',
-      baseUrl: 'https://www.micuapi.ai/v1',
-      models: [],
-    },
-  },
-  agy: {
-    name: 'Antigravity',
-    officialDesc: '使用宿主机 Antigravity 官方登录态，启动时通过 --settings {"modelProvider":""} 显式走官方通道。',
-    isolationHint:
-      '中转站会话按进程注入 --settings {"modelProvider":"gemini"} 与 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY，无需 sudo，不写 /etc/antigravity/admin_settings.json，官方账号完整保留。',
-    urlPlaceholder: 'https://www.micuapi.ai，不带 /v1',
-    modelsPlaceholder:
-      '每行一个模型 ID，支持 -low/-medium/-high/-xhigh 档位后缀，例如：\ngemini-4-neon-low\ngemini-4-neon-medium\ngemini-4-neon-high\ngemini-4-neon-xhigh',
-    micuPreset: {
-      name: '米醋 Antigravity',
-      baseUrl: 'https://www.micuapi.ai',
-      models: [
-        'gemini-4-neon-low',
-        'gemini-4-neon-medium',
-        'gemini-4-neon-high',
-        'gemini-4-neon-xhigh',
-        'gemini-4-hydrogen-low',
-        'gemini-4-hydrogen-medium',
-        'gemini-4-hydrogen-high',
-        'gemini-4-hydrogen-xhigh',
-        'gemini-4-carbon-low',
-        'gemini-4-carbon-medium',
-        'gemini-4-carbon-high',
-      ],
-    },
-  },
-}
-
-function makeRelayId(prefix = 'relay'): string {
-  return `${prefix}-${crypto.randomUUID().slice(0, 8)}`
-}
-
-function emptyRelay(engine: CliRelayEngine, index: number): CliRelayProfileDraft {
-  return {
-    id: makeRelayId('relay'),
-    name: `中转站 ${index + 1}`,
-    baseUrl: '',
-    enabled: true,
-    secret: '',
-    hasSecret: false,
-    models: [],
-    ...(engine === 'claude-code' ? { authHeaderMode: 'api-key' as const } : {}),
-  }
-}
-
-function toDraft(config: CliAdapterRelayConfig): CliAdapterRelayDraft {
-  return {
-    officialEnabled: config.officialEnabled !== false,
-    activeProfileId: config.activeProfileId || OFFICIAL_PROFILE_ID,
-    coexistInModelPicker: config.coexistInModelPicker !== false,
-    relays: config.relays.map((r) => ({
-      id: r.id,
-      name: r.name,
-      baseUrl: r.baseUrl,
-      enabled: r.enabled !== false,
-      secret: '',
-      hasSecret: r.hasSecret,
-      models: [...r.models],
-      ...(r.authHeaderMode ? { authHeaderMode: r.authHeaderMode } : {}),
-      ...(r.defaultSonnetModel ? { defaultSonnetModel: r.defaultSonnetModel } : {}),
-      ...(r.defaultOpusModel ? { defaultOpusModel: r.defaultOpusModel } : {}),
-      ...(r.defaultHaikuModel ? { defaultHaikuModel: r.defaultHaikuModel } : {}),
-    })),
-  }
-}
-
-function parseModelsText(raw: string): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const part of raw.split(/[\r\n,]+/)) {
-    const trimmed = part.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-  }
-  return out
-}
 
 export function CliAdapterRelayPanel({
   host,
@@ -168,7 +30,7 @@ export function CliAdapterRelayPanel({
   open: boolean
   onSaved?: (engine: CliRelayEngine) => void
 }) {
-  const meta = ENGINE_META[engine]
+  const meta = CLI_RELAY_ENGINE_META[engine]
   const [draft, setDraft] = useState<CliAdapterRelayDraft>({
     officialEnabled: true,
     activeProfileId: OFFICIAL_PROFILE_ID,
@@ -196,7 +58,7 @@ export function CliAdapterRelayPanel({
       .get(host.id, engine)
       .then((cfg) => {
         if (cancelled) return
-        const nextDraft = toDraft(cfg)
+        const nextDraft = toCliRelayDraft(cfg)
         setDraft(nextDraft)
         setSavedSnapshot(JSON.stringify(nextDraft))
         setDiagnostics(cfg.diagnostics)
@@ -216,30 +78,8 @@ export function CliAdapterRelayPanel({
   }, [host?.id, host?.status, engine, open])
 
   const isDirty = useMemo(() => JSON.stringify(draft) !== savedSnapshot, [draft, savedSnapshot])
-
   const enabledRelays = useMemo(() => draft.relays.filter((r) => r.enabled !== false), [draft.relays])
-
-  const validationError = useMemo(() => {
-    if (!draft.officialEnabled && enabledRelays.length === 0) {
-      return '至少需启用官方账号或启用一个中转站'
-    }
-    const names = new Set<string>()
-    for (const relay of draft.relays) {
-      const name = relay.name.trim()
-      if (!name) return '中转站名称不能为空'
-      if (name === '官方') return '中转站名称不能为「官方」'
-      if (names.has(name)) return `中转站名称「${name}」重复`
-      names.add(name)
-      const url = relay.baseUrl.trim()
-      if (!/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/i.test(url)) {
-        return `「${name}」请输入有效的 HTTP(S) Base URL`
-      }
-      if (!relay.hasSecret && !relay.secret.trim()) {
-        return `请填写「${name}」的 API Key`
-      }
-    }
-    return ''
-  }, [draft])
+  const validationError = useMemo(() => validateCliRelayDraft(draft), [draft])
 
   function updateRelay(id: string, patch: Partial<CliRelayProfileDraft>) {
     setDraft((prev) => ({
@@ -249,7 +89,7 @@ export function CliAdapterRelayPanel({
   }
 
   function addBlankRelay() {
-    const next = emptyRelay(engine, draft.relays.length)
+    const next = createEmptyCliRelay(engine, draft.relays.length)
     setDraft((prev) => ({ ...prev, relays: [...prev.relays, next] }))
     setModelsTextMap((prev) => ({ ...prev, [next.id]: '' }))
     setNotice(null)
@@ -264,7 +104,7 @@ export function CliAdapterRelayPanel({
       name = `${preset.name} ${suffix++}`
     }
     const next: CliRelayProfileDraft = {
-      id: makeRelayId('micu'),
+      id: makeCliRelayId('micu'),
       name,
       baseUrl: preset.baseUrl,
       enabled: true,
@@ -275,9 +115,14 @@ export function CliAdapterRelayPanel({
     }
     setDraft((prev) => ({ ...prev, relays: [...prev.relays, next] }))
     setModelsTextMap((prev) => ({ ...prev, [next.id]: next.models.join('\n') }))
-    setNotice(engine === 'codex'
-      ? { tone: 'warning', text: `已添加「${name}」预设。请先确认米醋的 Codex Responses API 地址及可用模型 ID，再填入 API Key 和模型后保存；预设地址尚未验证连通性。` }
-      : { tone: 'success', text: `已添加「${name}」预设，请填入 API Key 后保存生效。` })
+    setNotice(
+      engine === 'codex'
+        ? {
+            tone: 'warning',
+            text: `已添加「${name}」预设。请先确认米醋的 Codex Responses API 地址及可用模型 ID，再填入 API Key 和模型后保存；预设地址尚未验证连通性。`,
+          }
+        : { tone: 'success', text: `已添加「${name}」预设，请填入 API Key 后保存生效。` },
+    )
   }
 
   function removeRelay(id: string) {
@@ -309,7 +154,7 @@ export function CliAdapterRelayPanel({
     setNotice(null)
     try {
       const saved = await window.desktopApi.cliRelay.save(host.id, engine, nextDraft)
-      const normalized = toDraft(saved)
+      const normalized = toCliRelayDraft(saved)
       setDraft(normalized)
       setSavedSnapshot(JSON.stringify(normalized))
       setDiagnostics(saved.diagnostics)
@@ -321,7 +166,9 @@ export function CliAdapterRelayPanel({
           : (normalized.relays.find((r) => r.id === normalized.activeProfileId)?.name ?? '官方账号')
       setNotice({
         tone: 'success',
-        text: successMessage ?? `已保存并生效：${host.name} · ${meta.name} 当前默认使用「${activeName}」（官方账号已保留）。`,
+        text:
+          successMessage ??
+          `已保存并生效：${host.name} · ${meta.name} 当前默认使用「${activeName}」（官方账号已保留）。`,
       })
       onSaved?.(engine)
     } catch (err) {
@@ -395,7 +242,6 @@ export function CliAdapterRelayPanel({
     if (draft.activeProfileId === profileId) return
     const nextDraft: CliAdapterRelayDraft = { ...draft, activeProfileId: profileId }
     setDraft(nextDraft)
-    // If there are no other unsaved edits and config is valid, apply the switch immediately!
     const targetName =
       profileId === OFFICIAL_PROFILE_ID
         ? '官方账号'
@@ -511,24 +357,27 @@ export function CliAdapterRelayPanel({
                   ) : null}
                 </div>
                 <div className="cli-relay-card-actions">
-                  <Tooltip content={
+                  <Tooltip
+                    content={
                       enabledRelays.length === 0 && draft.officialEnabled
                         ? '请先启用至少一个中转站后再停用官方账号'
                         : draft.officialEnabled
                           ? '关闭后将在模型列表中隐藏官方模型，宿主机官方登录态仍保留'
                           : '开启后将在模型列表中显示官方模型'
-                    }><label
-                    className={`cli-official-switch ${enabledRelays.length === 0 && draft.officialEnabled ? 'is-locked' : ''}`}
-
+                    }
                   >
-                    <input
-                      type="checkbox"
-                      checked={draft.officialEnabled}
-                      disabled={saving || (enabledRelays.length === 0 && draft.officialEnabled)}
-                      onChange={(e) => handleToggleOfficialEnabled(e.target.checked)}
-                    />
-                    <span>启用官方</span>
-                  </label></Tooltip>
+                    <label
+                      className={`cli-official-switch ${enabledRelays.length === 0 && draft.officialEnabled ? 'is-locked' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft.officialEnabled}
+                        disabled={saving || (enabledRelays.length === 0 && draft.officialEnabled)}
+                        onChange={(e) => handleToggleOfficialEnabled(e.target.checked)}
+                      />
+                      <span>启用官方</span>
+                    </label>
+                  </Tooltip>
                   <button
                     type="button"
                     className={
@@ -575,19 +424,11 @@ export function CliAdapterRelayPanel({
                   <span className="pi-relay-count-pill">{draft.relays.length} 个中转站</span>
                 </div>
                 <div className="cli-relay-head-actions">
-                  <button
-                    type="button"
-                    className="button-secondary pi-relay-compact-btn"
-                    onClick={addMicuPreset}
-                  >
+                  <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addMicuPreset}>
                     <img className="relay-brand-logo" src="./micu-logo.png" alt="" style={{ width: 14, height: 14 }} />
                     添加米醋预设
                   </button>
-                  <button
-                    type="button"
-                    className="button-secondary pi-relay-compact-btn"
-                    onClick={addBlankRelay}
-                  >
+                  <button type="button" className="button-secondary pi-relay-compact-btn" onClick={addBlankRelay}>
                     <Plus size={14} /> 添加中转站
                   </button>
                 </div>
@@ -616,208 +457,34 @@ export function CliAdapterRelayPanel({
                   {draft.relays.map((relay) => {
                     const isEnabled = relay.enabled !== false
                     const isActive = isEnabled && draft.activeProfileId === relay.id
-                    const isOnlyEnabledSource =
-                      isEnabled && !draft.officialEnabled && enabledRelays.length <= 1
-                    const showSecret = !!visibleSecrets[relay.id]
-                    const isFetching = fetchingRelayId === relay.id
-                    const modelsText = modelsTextMap[relay.id] ?? relay.models.join('\n')
-                    const hasV1Suffix = /\/v1\/?$/i.test(relay.baseUrl.trim())
+                    const isOnlyEnabledSource = isEnabled && !draft.officialEnabled && enabledRelays.length <= 1
                     return (
-                      <section
-                        className={`pi-relay-key-card cli-profile-card ${isActive ? 'is-selected' : ''} ${!isEnabled ? 'is-disabled-official' : ''}`}
+                      <CliRelayProfileCard
                         key={relay.id}
-                      >
-                        <div className="pi-relay-key-head">
-                          <div className="pi-relay-key-badge">
-                            <RelayBrandIcon
-                              id={relay.id}
-                              name={relay.name}
-                              baseUrl={relay.baseUrl}
-                              size={15}
-                              fallback={<KeyRound size={13} />}
-                            />
-                            <span>{relay.name.trim() || '未命名中转站'}</span>
-                            <span className="cli-source-pill is-relay">中转站</span>
-                            {relay.hasSecret && <span className="pi-relay-secret-saved-tag">已保存密钥</span>}
-                            {!isEnabled ? (
-                              <span className="pi-relay-key-label-tag">未启用</span>
-                            ) : isActive ? (
-                              <span className="pi-relay-secret-saved-tag">当前默认</span>
-                            ) : null}
-                          </div>
-                          <div className="cli-relay-card-actions">
-                            <Tooltip content={
-                                isOnlyEnabledSource
-                                  ? '至少需保持官方账号或一个中转站处于启用状态'
-                                  : isEnabled
-                                    ? '停用后将在模型列表中隐藏此中转站，配置与密钥保留'
-                                    : '启用后将在模型列表中显示此中转站'
-                              }><label
-                              className={`cli-official-switch ${isOnlyEnabledSource ? 'is-locked' : ''}`}
-
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isEnabled}
-                                disabled={saving || isOnlyEnabledSource}
-                                onChange={(e) => handleToggleRelayEnabled(relay.id, e.target.checked)}
-                              />
-                              <span>启用</span>
-                            </label></Tooltip>
-                            <button
-                              type="button"
-                              className={
-                                isActive
-                                  ? 'button-secondary pi-relay-compact-btn is-active-switch'
-                                  : 'button-secondary pi-relay-compact-btn'
-                              }
-                              disabled={!isEnabled || isActive || saving}
-                              onClick={() => handleSelectActiveProfile(relay.id)}
-                            >
-                              {isActive ? (
-                                <>
-                                  <Check size={13} /> 当前默认
-                                </>
-                              ) : (
-                                '切换为默认'
-                              )}
-                            </button>
-                            <Tooltip content="删除此中转站（不影响官方账号）"><button
-                              type="button"
-                              className="remote-host-icon-btn is-danger"
-                              aria-label="删除中转站"
-                              onClick={() => removeRelay(relay.id)}
-                            >
-                              <Trash2 size={14} />
-                            </button></Tooltip>
-                          </div>
-                        </div>
-
-                        <div className="pi-relay-grid-2">
-                          <div>
-                            <label className="field-label">中转站名称</label>
-                            <input
-                              className="field-input"
-                              value={relay.name}
-                              placeholder="例如：米醋"
-                              onChange={(e) => updateRelay(relay.id, { name: e.target.value })}
-                            />
-                          </div>
-                          <div>
-                            <label className="field-label">Base URL</label>
-                            <input
-                              type="url"
-                              className="field-input mono-input"
-                              value={relay.baseUrl}
-                              placeholder={meta.urlPlaceholder}
-                              onChange={(e) => updateRelay(relay.id, { baseUrl: e.target.value })}
-                            />
-                            {hasV1Suffix && engine !== 'codex' && (
-                              <span className="cli-field-hint is-warn">
-                                提示：{meta.name} 中转地址通常不带 <code>/v1</code>（如 <code>https://www.micuapi.ai</code>）。
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className={engine === 'claude-code' ? 'pi-relay-grid-2' : ''}>
-                          <div>
-                            <label className="field-label">API Key</label>
-                            <div className="password-wrap">
-                              <input
-                                type={showSecret ? 'text' : 'password'}
-                                autoComplete="off"
-                                className="field-input mono-input"
-                                value={relay.secret}
-                                placeholder={relay.hasSecret ? '已加密保存原密钥，留空则继续保留' : '请输入 API Key (sk-...)'}
-                                onChange={(e) => updateRelay(relay.id, { secret: e.target.value })}
-                              />
-                              <button
-                                type="button"
-                                className="password-eye"
-                                aria-label={showSecret ? '隐藏密钥' : '显示密钥'}
-                                onClick={() => setVisibleSecrets((prev) => ({ ...prev, [relay.id]: !prev[relay.id] }))}
-                              >
-                                {showSecret ? <EyeOff size={15} /> : <Eye size={15} />}
-                              </button>
-                            </div>
-                          </div>
-
-                          {engine === 'claude-code' && (
-                            <div>
-                              <label className="field-label">鉴权方式</label>
-                              <select
-                                className="field-input pi-relay-select"
-                                value={relay.authHeaderMode ?? 'api-key'}
-                                onChange={(e) =>
-                                  updateRelay(relay.id, {
-                                    authHeaderMode: e.target.value as ClaudeAuthHeaderMode,
-                                  })
-                                }
-                              >
-                                <option value="api-key">ANTHROPIC_API_KEY（推荐 · 米醋默认）</option>
-                                <option value="auth-token">ANTHROPIC_AUTH_TOKEN（Bearer Token）</option>
-                              </select>
-                            </div>
-                          )}
-                        </div>
-
-                        {engine === 'claude-code' && (
-                          <div className="cli-claude-aliases">
-                            <span className="field-label">默认模型别名映射（可选，适用于非标准 Claude 分组如 vip_2_cc）</span>
-                            <div className="cli-alias-grid-3">
-                              <input
-                                className="field-input mono-input"
-                                placeholder="Sonnet 默认映射（可留空）"
-                                value={relay.defaultSonnetModel ?? ''}
-                                onChange={(e) => updateRelay(relay.id, { defaultSonnetModel: e.target.value })}
-                              />
-                              <input
-                                className="field-input mono-input"
-                                placeholder="Opus 默认映射（可留空）"
-                                value={relay.defaultOpusModel ?? ''}
-                                onChange={(e) => updateRelay(relay.id, { defaultOpusModel: e.target.value })}
-                              />
-                              <input
-                                className="field-input mono-input"
-                                placeholder="Haiku 默认映射（可留空）"
-                                value={relay.defaultHaikuModel ?? ''}
-                                onChange={(e) => updateRelay(relay.id, { defaultHaikuModel: e.target.value })}
-                              />
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="cli-models-editor">
-                          <div className="pi-relay-models-bar">
-                            <span className="pi-relay-models-title">
-                              可用模型列表（{relay.models.length} 个）
-                            </span>
-                            {(engine === 'gemini' || engine === 'agy') && (
-                              <Tooltip content="向 Base URL 的 /v1beta/models 拉取可用模型"><button
-                                type="button"
-                                className="button-secondary pi-relay-lookup-btn"
-                                disabled={!relay.baseUrl.trim() || isFetching || isRemoteDisconnected}
-                                onClick={() => void handleFetchGeminiModels(relay)}
-                              >
-                                {isFetching ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                                {isFetching ? '拉取中…' : '拉取 /v1beta/models'}
-                              </button></Tooltip>
-                            )}
-                          </div>
-                          <textarea
-                            className="field-textarea cli-models-textarea mono-input"
-                            rows={engine === 'agy' ? 4 : 3}
-                            placeholder={meta.modelsPlaceholder}
-                            value={modelsText}
-                            onChange={(e) => {
-                              const nextText = e.target.value
-                              setModelsTextMap((prev) => ({ ...prev, [relay.id]: nextText }))
-                              updateRelay(relay.id, { models: parseModelsText(nextText) })
-                            }}
-                          />
-                        </div>
-                      </section>
+                        engine={engine}
+                        meta={meta}
+                        relay={relay}
+                        isEnabled={isEnabled}
+                        isActive={isActive}
+                        isOnlyEnabledSource={isOnlyEnabledSource}
+                        showSecret={!!visibleSecrets[relay.id]}
+                        isFetching={fetchingRelayId === relay.id}
+                        saving={saving}
+                        isRemoteDisconnected={isRemoteDisconnected}
+                        modelsText={modelsTextMap[relay.id] ?? relay.models.join('\n')}
+                        onToggleEnabled={(nextEnabled) => handleToggleRelayEnabled(relay.id, nextEnabled)}
+                        onSelectActive={() => handleSelectActiveProfile(relay.id)}
+                        onRemove={() => removeRelay(relay.id)}
+                        onUpdate={(patch) => updateRelay(relay.id, patch)}
+                        onToggleShowSecret={() =>
+                          setVisibleSecrets((prev) => ({ ...prev, [relay.id]: !prev[relay.id] }))
+                        }
+                        onFetchGeminiModels={() => void handleFetchGeminiModels(relay)}
+                        onChangeModelsText={(nextText) => {
+                          setModelsTextMap((prev) => ({ ...prev, [relay.id]: nextText }))
+                          updateRelay(relay.id, { models: parseCliRelayModelsText(nextText) })
+                        }}
+                      />
                     )
                   })}
                 </div>

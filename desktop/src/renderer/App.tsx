@@ -1,26 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { MessageCircle, Sparkles } from 'lucide-react'
+import { Sparkles } from 'lucide-react'
 import {
-  DEFAULT_PROJECT_ID,
-  defaultTabId,
   directConvId,
-  directPaneKey,
-  messageBucketKey,
   projectAssistantId,
   type ArtifactRef,
-  type Conversation,
   type DirectTab,
-  type EngineId,
   type InteractionResolution,
   type Message,
-  type Person,
-  type ThinkingLevel,
 } from '@shared/types'
 import { resolveBotWorkingDir } from '@shared/bot-cwd'
-import { EMPTY_MESSAGES } from './store/message-buckets'
 import {
-  filterSimpleModeTabs,
   persistUiMode,
   readInitialUiMode,
   resolveSimpleModeTarget,
@@ -30,27 +20,20 @@ import { PeopleContext } from './components/Avatars'
 import { AppModals } from './components/AppModals'
 import { AppTitlebar } from './components/AppTitlebar'
 import { AppRail } from './components/AppRail'
-import { ChatHeaderBar } from './components/ChatHeaderBar'
-import { SimpleModeHeader } from './components/SimpleModeHeader'
 import { SimpleProjectSidebar } from './components/SimpleProjectSidebar'
 import { SkillLibraryPanel } from './components/SkillLibraryPanel'
-import { RemoteDirectoryDialog } from './components/RemoteDirectoryDialog'
-import { DirectChatPane } from './components/DirectChatPane'
-import { GroupChatPane } from './components/GroupChatPane'
-import { BrowserPreviewPane } from './components/BrowserPreviewPane'
+import { WorkspaceChatMain } from './components/WorkspaceChatMain'
+import { WorkspaceSidePanels } from './components/WorkspaceSidePanels'
 import { useBrowserPreview } from './hooks/useBrowserPreview'
 import { useGitChanges } from './hooks/useGitChanges'
 import { useComposerController } from './hooks/useComposerController'
 import { useDirectTabs } from './hooks/useDirectTabs'
-import { INITIAL_RENDER_WINDOW, useChatScrollAndShortcuts } from './hooks/useChatScrollAndShortcuts'
+import { useChatScrollAndShortcuts } from './hooks/useChatScrollAndShortcuts'
 import { useEntityDialogs } from './hooks/useEntityDialogs'
-import { SessionHistoryView } from './components/SessionHistoryView'
+import { resolveGroupModel, useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useBtw } from './components/BtwPanel'
 import { confirmAction, toast } from './ui'
 import { ConversationSidebar } from './components/ConversationSidebar'
-import { DetailsSidebar } from './components/DetailsSidebar'
-import { GitChangesSidebar } from './components/GitChangesSidebar'
-import { GitDiffPane } from './components/GitDiffPane'
 import { useWorkspaceStore } from './store/useWorkspaceStore'
 
 export default function App() {
@@ -188,16 +171,11 @@ export default function App() {
   }, [])
   const groupLogoInputRef = useRef<HTMLInputElement>(null)
 
-  const activeHost = hosts.find((h) => h.id === activeHostId) ?? hosts[0]
-  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0]
-  const projectExecHost =
-    hosts.find((h) => h.id === activeProject?.hostId) ?? hosts.find((h) => h.id === 'local') ?? activeHost
-  const effectiveProjectId = activeProject?.id ?? DEFAULT_PROJECT_ID
-
+  const preliminaryActiveProject = projects.find((p) => p.id === activeProjectId) ?? projects[0]
   const dialogs = useEntityDialogs({
     people,
-    activeProject,
-    effectiveProjectId,
+    activeProject: preliminaryActiveProject,
+    effectiveProjectId: preliminaryActiveProject?.id ?? 'default',
     activeHostId,
     activeBotId,
     showMembers,
@@ -252,93 +230,49 @@ export default function App() {
   const handleNoopUnpinArtifact = useCallback(() => {}, [])
   const emptyArtifacts = useMemo<ArtifactRef[]>(() => [], [])
 
-  const projectBotIds = useMemo(() => {
-    if (!activeProject) return Object.keys(people).filter((id) => id !== 'me')
-    if (activeProject.kind === 'general') return dialogs.templateBots.map((b) => b.id)
-    const groupAssistantIds = conversations
-      .filter((c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === activeProject.id)
-      .map((g) => `ga-${g.id}`)
-      .filter((id) => Boolean(people[id]))
-    return Array.from(new Set([...groupAssistantIds, ...activeProject.botIds.filter((id) => Boolean(people[id]))]))
-  }, [activeProject, dialogs.templateBots, people, conversations])
-  const projectBotIdSet = useMemo(() => new Set(projectBotIds), [projectBotIds])
-
-  const projectConversations = useMemo(() => {
-    const groups = conversations.filter(
-      (c) => c.kind === 'group' && (c.projectId ?? DEFAULT_PROJECT_ID) === effectiveProjectId,
-    )
-    const directs: Conversation[] = projectBotIds.map((botId) => {
-      const cid = directConvId(effectiveProjectId, botId)
-      const existing = conversations.find((c) => c.id === cid)
-      const p = people[botId]
-      if (existing) return { ...existing, name: p?.name ?? existing.name, subtitle: p?.role ?? existing.subtitle }
-      return {
-        id: cid,
-        projectId: effectiveProjectId,
-        name: p?.name ?? botId,
-        kind: 'direct',
-        subtitle: p?.role ?? '',
-        members: ['me', botId],
-      }
-    })
-    return [...groups, ...directs]
-  }, [conversations, effectiveProjectId, projectBotIds, people])
-
-  const { streamingConvIds, streamingTabIds, streamingProjectIds } = useMemo(() => {
-    const convIds = new Set<string>()
-    const tabIds = new Set<string>()
-    const projIds = new Set<string>()
-    const convProjectMap = new Map(conversations.map((c) => [c.id, c.projectId ?? DEFAULT_PROJECT_ID]))
-    const tabProjectMap = new Map(directTabs.map((t) => [t.id, t.projectId ?? DEFAULT_PROJECT_ID]))
-    for (const s of Object.values(activeStreams)) {
-      if (s.conversationId) convIds.add(s.conversationId)
-      if (s.tabId) tabIds.add(s.tabId)
-      const pid =
-        (s.tabId ? tabProjectMap.get(s.tabId) : undefined) ??
-        (s.conversationId ? convProjectMap.get(s.conversationId) : undefined) ??
-        (s.conversationId?.includes('::') ? s.conversationId.split('::')[0] : DEFAULT_PROJECT_ID)
-      if (pid) projIds.add(pid)
-    }
-    return { streamingConvIds: convIds, streamingTabIds: tabIds, streamingProjectIds: projIds }
-  }, [activeStreams, conversations, directTabs])
-
-  const simplePaBotId = projectAssistantId(effectiveProjectId)
-  const simplePaConvId = directConvId(effectiveProjectId, simplePaBotId)
-
-  const conversation = useMemo(() => {
-    if (isSimpleMode) {
-      const paConv = projectConversations.find((c) => c.id === simplePaConvId)
-      if (paConv) return paConv
-      const paBot = people[simplePaBotId]
-      if (paBot) {
-        return {
-          id: simplePaConvId,
-          projectId: effectiveProjectId,
-          name: paBot.name,
-          kind: 'direct' as const,
-          subtitle: paBot.role,
-          members: ['me', paBot.id],
-        }
-      }
-    }
-    const found = projectConversations.find((c) => c.id === selectedConversationId)
-    if (found) return found
-    const candidateBotId = selectedConversationId.includes('::')
-      ? selectedConversationId.split('::')[1]
-      : selectedConversationId
-    const assistant = people[candidateBotId]
-    if (assistant && candidateBotId.startsWith('ga-')) {
-      return {
-        id: selectedConversationId,
-        projectId: effectiveProjectId,
-        name: assistant.name,
-        kind: 'direct' as const,
-        subtitle: assistant.role,
-        members: ['me', assistant.id],
-      }
-    }
-    return projectConversations[0]
-  }, [isSimpleMode, simplePaConvId, simplePaBotId, projectConversations, selectedConversationId, people, effectiveProjectId])
+  const {
+    activeHost,
+    activeProject,
+    projectExecHost,
+    effectiveProjectId,
+    projectBotIds,
+    projectBotIdSet,
+    projectConversations,
+    streamingConvIds,
+    streamingTabIds,
+    streamingProjectIds,
+    simplePaBotId,
+    simplePaConvId,
+    conversation,
+    simpleModeTabs,
+    visible,
+    filtered,
+    directBotId,
+    getBotTabs,
+    currentBotTabs,
+    primaryTab,
+    secondaryTab,
+    isSplit,
+    focusedTab,
+    directoryDefaults,
+    defaultDirectory,
+  } = useAppWorkspaceDerived({
+    hosts,
+    activeHostId,
+    projects,
+    activeProjectId,
+    people,
+    templateBots: dialogs.templateBots,
+    conversations,
+    messagesByBucket,
+    directTabs,
+    paneState,
+    activeStreams,
+    selectedConversationId,
+    isSimpleMode,
+    query,
+    focusedPane,
+  })
 
   useEffect(() => {
     if (!ready || !isSimpleMode) return
@@ -347,11 +281,6 @@ export default function App() {
       store.selectConversation(simplePaConvId)
     }
   }, [ready, isSimpleMode, simplePaConvId, simplePaBotId, selectedConversationId, people, dialogs.skillLibraryOpen])
-
-  const simpleModeTabs = useMemo(
-    () => filterSimpleModeTabs({ directTabs, projectId: effectiveProjectId, query }),
-    [directTabs, effectiveProjectId, query],
-  )
 
   const handleSwitchUiMode = useCallback(
     async (nextMode: UiMode) => {
@@ -382,40 +311,6 @@ export default function App() {
     await store.switchProject(projectId)
     store.selectConversation(directConvId(projectId, projectAssistantId(projectId)))
   }, [])
-
-  const visible = useMemo(() => {
-    if (!conversation) return EMPTY_MESSAGES
-    return messagesByBucket[messageBucketKey(conversation.id)] ?? EMPTY_MESSAGES
-  }, [messagesByBucket, conversation])
-  const filtered = projectConversations.filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
-  const directBotId = conversation?.kind === 'direct' ? conversation.members[1] : ''
-  const activePaneKey = directBotId ? directPaneKey(effectiveProjectId, directBotId) : ''
-
-  const getBotTabs = (botId: string, projId = effectiveProjectId): DirectTab[] => {
-    const tabs = directTabs.filter(
-      (t) => t.botId === botId && (t.projectId ?? DEFAULT_PROJECT_ID) === projId,
-    )
-    return tabs.length
-      ? tabs
-      : [{ id: defaultTabId(botId, projId), botId, projectId: projId, title: '主聊天', kind: 'chat' }]
-  }
-
-  const currentBotTabs = directBotId ? getBotTabs(directBotId) : []
-  const currentPane = activePaneKey ? paneState[activePaneKey] : undefined
-  const primaryTab = currentBotTabs.find((t) => t.id === currentPane?.activeTabId) ?? currentBotTabs[0]
-  const secondaryTab = currentPane?.splitTabId
-    ? currentBotTabs.find((t) => t.id === currentPane.splitTabId && t.id !== primaryTab?.id)
-    : undefined
-  const isSplit = Boolean(secondaryTab)
-  const focusedTab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
-
-  const directoryDefaults = { botCwd: people[directBotId]?.cwd, projectRootPath: activeProject?.rootPath }
-  const defaultDirectory = resolveBotWorkingDir(directoryDefaults)
-  const resolveGroupModel = (bot: Person): { engine: EngineId; model: string; thinkingLevel: ThinkingLevel } => ({
-    engine: bot.engine ?? 'pi',
-    model: bot.model ?? '',
-    thinkingLevel: (bot.thinkingLevel ?? '') as ThinkingLevel,
-  })
 
   const composer = useComposerController({
     conversation,
@@ -597,94 +492,6 @@ export default function App() {
     )
   }
 
-  const renderDirectPane = (botId: string, tab: DirectTab, pane: 'primary' | 'secondary', simpleMode = false) => (
-    <DirectChatPane
-      key={`${pane}-${tab.id}`}
-      botId={botId}
-      tab={tab}
-      pane={pane}
-      simpleMode={simpleMode}
-      isSplit={simpleMode ? false : isSplit}
-      focusedPane={focusedPane}
-      setFocusedPane={setFocusedPane}
-      conversation={conversation!}
-      projectConversations={projectConversations}
-      people={people}
-      hosts={hosts}
-      activeHost={activeHost}
-      activeProject={activeProject}
-      effectiveProjectId={effectiveProjectId}
-      projectExecHost={projectExecHost}
-      defaultDirectoryCwd={defaultDirectory.cwd}
-      activeGitCwd={activeGitCwd}
-      visibleGitEntries={git.visibleGitStatus?.entries}
-      messagesByBucket={messagesByBucket}
-      hasMoreMessages={hasMoreMessages}
-      loadingOlderMessages={loadingOlderMessages}
-      renderLimitByBucket={scroll.renderLimitByBucket}
-      initialRenderWindow={INITIAL_RENDER_WINDOW}
-      sendQueue={sendQueue}
-      activeStreams={activeStreams}
-      availableEngines={availableEngines}
-      modelsByEngine={modelsByEngine}
-      botSkillsById={dialogs.botSkillsById}
-      drafts={composer.drafts}
-      setDrafts={composer.setDrafts}
-      pendingAttachments={composer.pendingAttachments}
-      pickedElements={composer.pickedElements}
-      selectedTargetHosts={composer.selectedTargetHosts}
-      directMentionTabId={composer.directMentionTabId}
-      setDirectMentionTabId={composer.setDirectMentionTabId}
-      directMentionIndex={composer.directMentionIndex}
-      setDirectMentionIndex={composer.setDirectMentionIndex}
-      dragOverKey={composer.dragOverKey}
-      setDragOverKey={composer.setDragOverKey}
-      sendWarning={composer.sendWarning}
-      setSendWarning={composer.setSendWarning}
-      compactingTabs={compactingTabs}
-      syncedMsgIds={syncedMsgIds}
-      favoriteMessageIds={favoriteMessageIds}
-      expandedToolIds={expandedToolIds}
-      expandedArtifactIds={expandedArtifactIds}
-      emptyArtifacts={emptyArtifacts}
-      btw={btw}
-      directScrollRefs={scroll.directScrollRefs}
-      directInputRefs={composer.directInputRefs}
-      toggleSplit={tabs.toggleSplit}
-      updateTerminalSlot={updateTerminalSlot}
-      handleLoadOlderForContainer={scroll.handleLoadOlderForContainer}
-      handleSelectConversation={handleSelectConversation}
-      syncDirectReplyToGroup={syncDirectReplyToGroup}
-      openUrlInPreview={browser.openUrlInPreview}
-      handleOpenBubbleFile={handleOpenBubbleFile}
-      handleToggleFavorite={handleToggleFavorite}
-      handleToggleTool={handleToggleTool}
-      handleToggleArtifact={handleToggleArtifact}
-      handleNoopPinArtifact={handleNoopPinArtifact}
-      handleNoopUnpinArtifact={handleNoopUnpinArtifact}
-      handleResolveApproval={handleResolveApproval}
-      handleOpenFileDiff={git.handleOpenFileDiff}
-      handleOpenAllDiffs={git.handleOpenAllDiffs}
-      handleRequestCompactContext={handleRequestCompactContext}
-      setTabDirectory={tabs.setTabDirectory}
-      pickTabDirectory={tabs.pickTabDirectory}
-      openNewTab={tabs.openNewTab}
-      addFilesToComposer={composer.addFilesToComposer}
-      handlePickComposerAttachments={composer.handlePickComposerAttachments}
-      handleComposerPaste={composer.handleComposerPaste}
-      handleComposerHistoryKeyDown={composer.handleComposerHistoryKeyDown}
-      resetInputHistory={composer.resetInputHistory}
-      ensureBotSkillsLoaded={dialogs.ensureBotSkillsLoaded}
-      insertSkillMention={composer.insertSkillMention}
-      attachTargetHost={composer.attachTargetHost}
-      handleSend={composer.handleSend}
-      renderSendQueue={composer.renderSendQueue}
-      renderPendingAttachments={composer.renderPendingAttachments}
-      renderPickedElements={composer.renderPickedElements}
-      renderTargetHosts={composer.renderTargetHosts}
-    />
-  )
-
   return (
     <PeopleContext.Provider value={people}>
       <div className="app-shell">
@@ -774,378 +581,128 @@ export default function App() {
                 />
               )}
 
-              <main className="chat">
-                {conversation ? (
-                  <>
-                    {isSimpleMode ? (
-                      <SimpleModeHeader
-                        activeTab={primaryTab}
-                        activeGitCwd={activeGitCwd}
-                        gitChangeCount={git.gitChangeCount}
-                        showGitChanges={git.showGitChanges}
-                        gitDiffOpen={git.visibleGitDiffPane.open}
-                        browserOpen={browser.browserState.open}
-                        editingTabId={tabs.editingTabId}
-                        editingTabTitle={tabs.editingTabTitle}
-                        onStartRenameTab={(tab) => {
-                          tabs.setEditingTabId(tab.id)
-                          tabs.setEditingTabTitle(tab.title)
-                        }}
-                        onChangeEditingTitle={tabs.setEditingTabTitle}
-                        onCommitRenameTab={() => void tabs.commitRenameTab()}
-                        onCancelRenameTab={() => tabs.setEditingTabId(null)}
-                        onToggleGitChanges={() => {
-                          git.setShowGitChanges((prev) => {
-                            const next = !prev
-                            if (next) void git.refreshGitChanges()
-                            return next
-                          })
-                        }}
-                        onToggleBrowser={() => {
-                          git.closeGitDiffPane()
-                          browser.toggleBrowserPane()
-                        }}
-                      />
-                    ) : (
-                      <ChatHeaderBar
-                      conversation={conversation}
-                      directBotId={directBotId}
-                      effectiveProjectId={effectiveProjectId}
-                      people={people}
-                      activeHost={activeHost}
-                      projectExecHost={projectExecHost}
-                      proxy={proxy}
-                      modelsByEngine={modelsByEngine}
-                      activeStreams={activeStreams}
-                      remoteProxyBySession={remoteProxyBySession}
-                      currentBotTabs={currentBotTabs}
-                      primaryTab={primaryTab}
-                      secondaryTab={secondaryTab}
-                      focusedTab={focusedTab}
-                      isSplit={isSplit}
-                      focusedPane={focusedPane}
-                      streamingTabIds={streamingTabIds}
-                      activeGitCwd={activeGitCwd}
-                      defaultDirectoryCwd={defaultDirectory.cwd}
-                      gitChangeCount={git.gitChangeCount}
-                      showGitChanges={git.showGitChanges}
-                      gitDiffOpen={git.visibleGitDiffPane.open}
-                      browserOpen={browser.browserState.open}
-                      showMembers={showMembers}
-                      sessionHistoryOpen={tabs.sessionHistoryOpen}
-                      editingTabId={tabs.editingTabId}
-                      editingTabTitle={tabs.editingTabTitle}
-                      tabMenu={tabs.tabMenu}
-                      tabMenuRef={tabs.tabMenuRef}
-                      groupLogoInputRef={groupLogoInputRef}
-                      onToggleGitChanges={() => {
-                        git.setShowGitChanges((prev) => {
-                          const next = !prev
-                          if (next) {
-                            setShowMembers(false)
-                            void git.refreshGitChanges()
-                          }
-                          return next
-                        })
-                      }}
-                      onToggleBrowser={() => {
-                        git.closeGitDiffPane()
-                        browser.toggleBrowserPane()
-                      }}
-                      onToggleMembers={() =>
-                        setShowMembers((x) => {
-                          const next = !x
-                          if (next) {
-                            browser.closeBrowserPane()
-                            git.setShowGitChanges(false)
-                          }
-                          return next
-                        })
-                      }
-                      onOpenGroupSettings={() => {
-                        dialogs.setGroupDraft({
-                          name: conversation.name,
-                          logo: conversation.logo ?? '',
-                          members: [...conversation.members],
-                        })
-                        dialogs.setLogoError('')
-                        dialogs.setGroupSettingsOpen(true)
-                      }}
-                      onUploadGroupLogo={(file) => {
-                        dialogs.readLogo(file, (logo) => dialogs.setGroupDraft((d) => (d ? { ...d, logo } : d)))
-                      }}
-                      onSelectTab={tabs.selectTab}
-                      onSetSessionHistoryOpen={tabs.setSessionHistoryOpen}
-                      onSetEditingTabId={tabs.setEditingTabId}
-                      onSetEditingTabTitle={tabs.setEditingTabTitle}
-                      onCommitRenameTab={tabs.commitRenameTab}
-                      onSetTabMenu={tabs.setTabMenu}
-                      onCloseTab={tabs.handleCloseTab}
-                      onCloseTabBatch={tabs.handleCloseTabBatch}
-                      onToggleSplit={tabs.toggleSplit}
-                      onOpenNewTab={tabs.openNewTab}
-                    />
-                    )}
-
-                    <div className="chat-body">
-                      {conversation.kind === 'direct' && directBotId && tabs.sessionHistoryOpen ? (
-                        <SessionHistoryView
-                          projectId={effectiveProjectId}
-                          botId={directBotId}
-                          botName={
-                            isSimpleMode
-                              ? activeProject?.kind === 'general'
-                                ? '通用对话'
-                                : activeProject?.name ?? '会话'
-                              : people[directBotId]?.name ?? 'Bot'
-                          }
-                          projectName={activeProject?.kind === 'project' ? activeProject.name : undefined}
-                          activeTabId={primaryTab?.id}
-                          splitTabId={isSimpleMode ? undefined : secondaryTab?.id}
-                          activeStreamTabIds={
-                            new Set(
-                              Object.values(activeStreams)
-                                .filter((s) => s.conversationId === conversation.id && s.tabId)
-                                .map((s) => s.tabId!),
-                            )
-                          }
-                          onLoadHistory={store.listSessionHistory}
-                          onSelectSession={async (tabId) => {
-                            const pKey = directPaneKey(effectiveProjectId, directBotId)
-                            const alreadyOpen = currentBotTabs.some((t) => t.id === tabId)
-                            if (alreadyOpen) {
-                              await tabs.selectTab(directBotId, tabId)
-                            } else {
-                              await store.restoreSession(directBotId, tabId, pKey)
-                            }
-                            tabs.setSessionHistoryOpen(false)
-                          }}
-                          onNewChat={() => {
-                            tabs.setSessionHistoryOpen(false)
-                            void tabs.openNewTab(directBotId, 'chat')
-                          }}
-                          onDeleteSession={async (tabId) => {
-                            const isOpen = currentBotTabs.some((t) => t.id === tabId)
-                            if (isOpen && currentBotTabs.length > 1) {
-                              await tabs.handleCloseTab(directBotId, tabId)
-                            }
-                            await store.deleteSession(directBotId, tabId)
-                          }}
-                        />
-                      ) : conversation.kind === 'direct' && directBotId && primaryTab ? (
-                        <div className={`chat-panes ${!isSimpleMode && isSplit ? 'split' : ''}`}>
-                          {renderDirectPane(directBotId, primaryTab, 'primary', isSimpleMode)}
-                          {!isSimpleMode && secondaryTab && renderDirectPane(directBotId, secondaryTab, 'secondary', false)}
-                        </div>
-                      ) : (
-                        <GroupChatPane
-                          conversation={conversation}
-                          people={people}
-                          hosts={hosts}
-                          activeHost={activeHost}
-                          activeProject={activeProject}
-                          effectiveProjectId={effectiveProjectId}
-                          projectExecHost={projectExecHost}
-                          activeBotId={activeBotId}
-                          activeGitCwd={activeGitCwd}
-                          visibleGitEntries={git.visibleGitStatus?.entries}
-                          visible={visible}
-                          hasMoreMessages={hasMoreMessages}
-                          loadingOlderMessages={loadingOlderMessages}
-                          renderLimitByBucket={scroll.renderLimitByBucket}
-                          initialRenderWindow={INITIAL_RENDER_WINDOW}
-                          sendQueue={sendQueue}
-                          activeStreams={activeStreams}
-                          availableEngines={availableEngines}
-                          modelsByEngine={modelsByEngine}
-                          botSkillsById={dialogs.botSkillsById}
-                          groupDraftText={groupDraftText}
-                          draftMentionedBots={draftMentionedBots}
-                          groupBots={groupBots}
-                          setDrafts={composer.setDrafts}
-                          pendingAttachments={composer.pendingAttachments}
-                          pickedElements={composer.pickedElements}
-                          selectedTargetHosts={composer.selectedTargetHosts}
-                          pinnedArtifacts={composer.pinnedArtifacts}
-                          selectedContextMessageIds={composer.selectedContextMessageIds}
-                          setSelectedContextMessageIds={composer.setSelectedContextMessageIds}
-                          contextScope={composer.contextScope}
-                          setContextScope={composer.setContextScope}
-                          mentionOpen={composer.mentionOpen}
-                          setMentionOpen={composer.setMentionOpen}
-                          mentionIndex={composer.mentionIndex}
-                          setMentionIndex={composer.setMentionIndex}
-                          expandedRouteMsgId={expandedRouteMsgId}
-                          setExpandedRouteMsgId={setExpandedRouteMsgId}
-                          dragOverKey={composer.dragOverKey}
-                          setDragOverKey={composer.setDragOverKey}
-                          sendWarning={composer.sendWarning}
-                          setSendWarning={composer.setSendWarning}
-                          retryError={retryError}
-                          setRetryError={setRetryError}
-                          retryingGroupBots={retryingGroupBots}
-                          favoriteMessageIds={favoriteMessageIds}
-                          expandedToolIds={expandedToolIds}
-                          expandedArtifactIds={expandedArtifactIds}
-                          groupScrollRef={scroll.groupScrollRef}
-                          groupInputRef={composer.groupInputRef}
-                          bottomRef={scroll.bottomRef}
-                          resolveGroupModel={resolveGroupModel}
-                          handleLoadOlderForContainer={scroll.handleLoadOlderForContainer}
-                          openUrlInPreview={browser.openUrlInPreview}
-                          handleOpenBubbleFile={handleOpenBubbleFile}
-                          handleToggleFavorite={handleToggleFavorite}
-                          retryGroupBot={retryGroupBot}
-                          handleToggleTool={handleToggleTool}
-                          handleToggleArtifact={handleToggleArtifact}
-                          handlePinCurrentGroupArtifact={composer.handlePinCurrentGroupArtifact}
-                          handleUnpinCurrentGroupArtifact={composer.handleUnpinCurrentGroupArtifact}
-                          unpinArtifact={composer.unpinArtifact}
-                          handleResolveApproval={handleResolveApproval}
-                          handleOpenFileDiff={git.handleOpenFileDiff}
-                          handleOpenAllDiffs={git.handleOpenAllDiffs}
-                          openHandoffTab={tabs.openHandoffTab}
-                          addFilesToComposer={composer.addFilesToComposer}
-                          handlePickComposerAttachments={composer.handlePickComposerAttachments}
-                          handleComposerPaste={composer.handleComposerPaste}
-                          handleComposerHistoryKeyDown={composer.handleComposerHistoryKeyDown}
-                          resetInputHistory={composer.resetInputHistory}
-                          ensureBotSkillsLoaded={dialogs.ensureBotSkillsLoaded}
-                          appendMention={composer.appendMention}
-                          insertSkillMention={composer.insertSkillMention}
-                          attachTargetHost={composer.attachTargetHost}
-                          handleSend={composer.handleSend}
-                          renderSendQueue={composer.renderSendQueue}
-                          renderPendingAttachments={composer.renderPendingAttachments}
-                          renderPickedElements={composer.renderPickedElements}
-                          renderTargetHosts={composer.renderTargetHosts}
-                        />
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <div className="empty-chat">
-                    <MessageCircle size={28} />
-                    <p>当前主机下暂无聊天，点击左上角 + 新建群聊或创建 Bot。</p>
-                  </div>
-                )}
-              </main>
-
-              <GitDiffPane
-                key={gitScopeKey}
-                state={git.visibleGitDiffPane}
-                cwd={activeGitCwd}
-                hostId={gitHostId}
-                themeMode={theme}
-                width={git.gitDiffWidth}
-                isResizing={git.isResizingGitDiff}
-                busy={git.gitActionBusy}
-                refreshTick={git.gitDiffRefreshTick}
-                onStartResize={git.startResizeGitDiff}
-                onClose={git.closeGitDiffPane}
-                onRefresh={() => void git.refreshGitChanges()}
-                onStagePaths={git.handleStageGitPaths}
-                onUnstagePaths={git.handleUnstageGitPaths}
+              <WorkspaceChatMain
+                isSimpleMode={isSimpleMode}
+                conversation={conversation}
+                directBotId={directBotId}
+                effectiveProjectId={effectiveProjectId}
+                projectConversations={projectConversations}
+                people={people}
+                hosts={hosts}
+                activeHost={activeHost}
+                activeProject={activeProject}
+                projectExecHost={projectExecHost}
+                activeBotId={activeBotId}
+                proxy={proxy}
+                availableEngines={availableEngines}
+                modelsByEngine={modelsByEngine}
+                activeStreams={activeStreams}
+                remoteProxyBySession={remoteProxyBySession}
+                sendQueue={sendQueue}
+                messagesByBucket={messagesByBucket}
+                visible={visible}
+                hasMoreMessages={hasMoreMessages}
+                loadingOlderMessages={loadingOlderMessages}
+                currentBotTabs={currentBotTabs}
+                primaryTab={primaryTab}
+                secondaryTab={secondaryTab}
+                focusedTab={focusedTab}
+                isSplit={isSplit}
+                focusedPane={focusedPane}
+                setFocusedPane={setFocusedPane}
+                streamingTabIds={streamingTabIds}
+                activeGitCwd={activeGitCwd}
+                defaultDirectoryCwd={defaultDirectory.cwd}
+                groupDraftText={groupDraftText}
+                draftMentionedBots={draftMentionedBots}
+                groupBots={groupBots}
+                showMembers={showMembers}
+                setShowMembers={setShowMembers}
+                botSkillsById={dialogs.botSkillsById}
+                compactingTabs={compactingTabs}
+                syncedMsgIds={syncedMsgIds}
+                favoriteMessageIds={favoriteMessageIds}
+                expandedToolIds={expandedToolIds}
+                expandedArtifactIds={expandedArtifactIds}
+                expandedRouteMsgId={expandedRouteMsgId}
+                setExpandedRouteMsgId={setExpandedRouteMsgId}
+                retryError={retryError}
+                setRetryError={setRetryError}
+                retryingGroupBots={retryingGroupBots}
+                emptyArtifacts={emptyArtifacts}
+                groupLogoInputRef={groupLogoInputRef}
+                btw={btw}
+                tabs={tabs}
+                git={git}
+                browser={browser}
+                composer={composer}
+                scroll={scroll}
+                resolveGroupModel={resolveGroupModel}
+                updateTerminalSlot={updateTerminalSlot}
+                handleSelectConversation={handleSelectConversation}
+                syncDirectReplyToGroup={syncDirectReplyToGroup}
+                retryGroupBot={retryGroupBot}
+                handleOpenBubbleFile={handleOpenBubbleFile}
+                handleToggleFavorite={handleToggleFavorite}
+                handleToggleTool={handleToggleTool}
+                handleToggleArtifact={handleToggleArtifact}
+                handleNoopPinArtifact={handleNoopPinArtifact}
+                handleNoopUnpinArtifact={handleNoopUnpinArtifact}
+                handleResolveApproval={handleResolveApproval}
+                handleRequestCompactContext={handleRequestCompactContext}
+                ensureBotSkillsLoaded={dialogs.ensureBotSkillsLoaded}
+                onOpenGroupSettings={() => {
+                  if (!conversation) return
+                  dialogs.setGroupDraft({
+                    name: conversation.name,
+                    logo: conversation.logo ?? '',
+                    members: [...conversation.members],
+                  })
+                  dialogs.setLogoError('')
+                  dialogs.setGroupSettingsOpen(true)
+                }}
+                onUploadGroupLogo={(file) => {
+                  dialogs.readLogo(file, (logo) => dialogs.setGroupDraft((d) => (d ? { ...d, logo } : d)))
+                }}
+                onLoadHistory={store.listSessionHistory}
+                onRestoreSession={store.restoreSession}
+                onDeleteSession={store.deleteSession}
               />
 
-              {browser.browserState.open && browser.browserState.tabs.length > 0 && (
-                <BrowserPreviewPane
-                  visible={browser.browserState.open}
-                  tabs={browser.browserState.tabs}
-                  activeTabId={browser.browserState.activeTabId}
-                  width={browser.browserWidth}
-                  isResizing={browser.isResizingBrowser}
-                  onStartResize={browser.startResizeBrowser}
-                  onSelectTab={browser.selectBrowserTab}
-                  onAddTab={browser.handleAddBrowserTab}
-                  onCloseTab={browser.handleCloseBrowserTab}
-                  onUpdateTab={browser.handleUpdateBrowserTab}
-                  onNavigateTab={browser.handleNavigateBrowserTab}
-                  onClosePane={browser.closeBrowserPane}
-                  onPickElement={composer.handlePickBrowserElement}
-                />
-              )}
-
-              <GitChangesSidebar
-                open={git.showGitChanges}
-                cwd={activeGitCwd}
-                summary={git.visibleGitStatus}
-                loading={git.gitStatusLoading}
-                busy={git.gitActionBusy}
-                activeEntryKey={git.visibleGitDiffPane.open ? git.visibleGitDiffPane.activeKey : null}
-                onClose={() => git.setShowGitChanges(false)}
-                onRefresh={() => void git.refreshGitChanges()}
-                onOpenFileDiff={git.handleOpenFileDiff}
-                onOpenAllDiffs={git.handleOpenAllDiffs}
-                onStagePaths={git.handleStageGitPaths}
-                onUnstagePaths={git.handleUnstageGitPaths}
-                onDiscardItems={git.handleDiscardGitItems}
+              <WorkspaceSidePanels
+                isSimpleMode={isSimpleMode}
+                theme={theme}
+                gitScopeKey={gitScopeKey}
+                activeGitCwd={activeGitCwd}
+                gitHostId={gitHostId}
+                currentBotTabs={currentBotTabs}
+                focusedTab={focusedTab}
+                conversation={conversation}
+                showMembers={showMembers}
+                onCloseMembers={() => setShowMembers(false)}
+                visible={visible}
+                people={people}
+                activeHost={activeHost}
+                activeProject={activeProject}
+                projectExecHost={projectExecHost}
+                activeBotId={activeBotId}
+                activeStreams={activeStreams}
+                soul={soul}
+                memory={memory}
+                botDetailTab={botDetailTab}
+                onBotDetailTabChange={setBotDetailTab}
+                favorites={favorites}
+                onRemoveFavorite={(id) => void store.removeFavorite(id)}
+                onPickLocalDir={() => store.pickDataDir()}
+                onDeleteArtifact={(id) => store.deleteArtifact(id)}
+                onUpdateBot={(botId, patch) => store.updateBot(botId, patch)}
+                git={git}
+                browser={browser}
+                tabs={tabs}
+                composer={composer}
+                scroll={scroll}
+                dialogs={dialogs}
               />
-
-              {tabs.directoryPicker && (
-                <RemoteDirectoryDialog
-                  open
-                  host={tabs.directoryPicker.host}
-                  initialPath={tabs.directoryPicker.cwd}
-                  onOpenChange={(open) => {
-                    if (!open) tabs.setDirectoryPicker(null)
-                  }}
-                  onSelect={(path) =>
-                    void tabs.setTabDirectory(tabs.directoryPicker!.tab, path).catch((err) => composer.setSendWarning(String(err)))
-                  }
-                />
-              )}
-
-              {!isSimpleMode && (
-                <DetailsSidebar
-                  botTabs={currentBotTabs}
-                  focusedTab={focusedTab}
-                  onFollowBot={(tab) => tabs.setTabDirectory(tab)}
-                  conversation={conversation}
-                  showMembers={showMembers}
-                  onClose={() => setShowMembers(false)}
-                  visibleMessages={visible}
-                  people={people}
-                  activeHost={activeHost}
-                  activeProject={activeProject}
-                  projectExecHost={projectExecHost}
-                  activeBotId={activeBotId}
-                  activeStreams={activeStreams}
-                  pinnedArtifacts={composer.pinnedArtifacts}
-                  soul={soul}
-                  memory={memory}
-                  botSkillsCount={dialogs.botSkills.skills.length}
-                  botDetailTab={botDetailTab}
-                  onBotDetailTabChange={setBotDetailTab}
-                  favorites={favorites}
-                  onRemoveFavorite={(id) => void store.removeFavorite(id)}
-                  onInsertFavorite={composer.insertFavoriteIntoComposer}
-                  onJumpToFavorite={scroll.jumpToFavorite}
-                  logoError={dialogs.logoError}
-                  onReadLogo={dialogs.readLogo}
-                  onPickLocalDir={() => store.pickDataDir()}
-                  onOpenGroupSettings={(draft) => {
-                    dialogs.setGroupDraft(draft)
-                    dialogs.setLogoError('')
-                    dialogs.setGroupSettingsOpen(true)
-                  }}
-                  onStartDirect={tabs.startDirect}
-                  onPinArtifact={composer.pinArtifactForHandoff}
-                  onUnpinArtifact={composer.unpinArtifact}
-                  onDeleteArtifact={(id) => store.deleteArtifact(id)}
-                  onUpdateBot={(botId, patch) => store.updateBot(botId, patch)}
-                  onDeleteBot={dialogs.handleDeleteBot}
-                  onOpenDocModal={(kind) => {
-                    dialogs.setDocModalKind(kind)
-                    dialogs.setDocModalOpen(true)
-                  }}
-                  onOpenSkillsModal={(botId) => {
-                    dialogs.setSkillsModalOpen(true)
-                    void dialogs.refreshBotSkills(botId)
-                  }}
-                  onOpenToolPolicyModal={() => dialogs.setToolPolicyModalOpen(true)}
-                />
-              )}
             </>
           )}
 

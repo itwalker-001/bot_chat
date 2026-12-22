@@ -1,10 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
-import * as Dialog from '@radix-ui/react-dialog'
-import * as Popover from '@radix-ui/react-popover'
 import {
-  Check,
-  ChevronDown,
-  ExternalLink,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -24,8 +19,6 @@ import {
   SKILL_CURATOR_PROJECT_ID,
   defaultTabId,
   directConvId,
-  engineNames,
-  type ArtifactRef,
   type Conversation,
   type DirectTab,
   type EngineId,
@@ -35,28 +28,21 @@ import {
   type Person,
   type ThinkingLevel,
 } from '../../shared/types'
-import { Avatar } from './Avatars'
-import { confirmAction } from '../ui'
-import { ChatComposer } from './ChatComposer'
-import { ComposerAttachmentsStrip } from './ComposerAttachmentsStrip'
+import { confirmAction, toast } from '../ui'
 import { readFileAsBase64 } from './ComposerParts'
-import { ComposerStatusBar } from './ComposerStatusBar'
-import { ImageLightbox, MessageBubble, MessageExtras, MessageToolTrace } from './MessageCards'
-import { customThinkingLabel, displayModel, EngineIcon, ModelFields } from './ModelFields'
+import { ImageLightbox } from './MessageCards'
+import { customThinkingLabel } from './ModelFields'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
-import { toast } from '../ui'
 import {
-  SKILL_COLOR_OPTIONS,
-  SKILL_ICON_OPTIONS,
   SUGGESTED_SKILL_CATEGORIES,
   SkillBadgeIcon,
   getSkillCategory,
   resolveSkillColorId,
   resolveSkillIconId,
 } from './SkillBadgeIcon'
+import { SkillCuratorDrawer } from './SkillCuratorDrawer'
+import { SkillMetaDialog } from './SkillMetaDialog'
 import { Tooltip } from './Tooltip'
-
-const EMPTY_ARTIFACTS: ArtifactRef[] = []
 
 export interface SkillLibraryViewProps {
   people: Record<string, Person>
@@ -594,395 +580,57 @@ export function SkillLibraryView({
       </div>
 
       {assistantOpen && (
-        <aside className="skill-curator-drawer">
-          <div className="skill-curator-head">
-            <div className="skill-curator-title">
-              <Avatar id={SKILL_CURATOR_BOT_ID} size="small" />
-              <div>
-                <strong>技能助手</strong>
-                <small>内置助手 · 专属维护全局技能库</small>
-              </div>
-            </div>
-            <button type="button" className="icon-btn" aria-label="收起技能助手" onClick={() => setAssistantOpen(false)}>
-              <X size={16} />
-            </button>
-          </div>
-
-          <div className="skill-curator-quick-prompts">
-            <button
-              type="button"
-              disabled={curatorStreaming}
-              onClick={() =>
-                void openAssistant(
-                  '请整理当前全局技能库里所有技能的 displayName（中文显示名）、description、category、author、icon 和 color。',
-                  true,
-                )
-              }
-            >
-              <Wand2 size={12} /> 整理显示名/Logo
-            </button>
-            <button
-              type="button"
-              disabled={curatorStreaming}
-              onClick={() => setCuratorDraft('帮我搜索并安装一个关于「」的 skill 到全局技能库，并补全中文显示名和 Logo。')}
-            >
-              <Search size={12} /> 搜索安装 Skill
-            </button>
-            <button
-              type="button"
-              disabled={curatorStreaming}
-              onClick={() => setCuratorDraft('帮我在全局技能库新建一个 skill，用途是：')}
-            >
-              <Sparkles size={12} /> 新建 Skill
-            </button>
-          </div>
-
-          <div className="messages skill-curator-messages" ref={curatorScrollRef}>
-            <div className="timeline">
-              {curatorMessages.length === 0 ? (
-                <div className="skill-curator-welcome">
-                  <p>你好！我是内置的<strong>技能助手</strong>。</p>
-                  <small>
-                    我的工作目录锁定在全局技能库，已内置 <code>find-skills</code>，可以帮你搜索安装开源 Skill、编写自定义 Skill，或一键智能整理所有 Skill 的中文显示名、Logo 图标和分类。
-                  </small>
-                </div>
-              ) : (
-                curatorMessages.map((m) => {
-                  const isMe = m.sender === 'me'
-                  const sender = people[m.sender]
-                  const fallbackConv: Conversation = curatorConversation ?? {
-                    id: curatorConvId,
-                    projectId: SKILL_CURATOR_PROJECT_ID,
-                    kind: 'direct',
-                    name: '技能助手',
-                    subtitle: '',
-                    members: ['me', SKILL_CURATOR_BOT_ID],
-                    pinned: false,
-                    unread: 0,
-                  }
-                  return (
-                    <div key={m.id} className={`message-row ${isMe ? 'mine' : ''}`}>
-                      {!isMe && <Avatar id={m.sender} size="small" />}
-                      <div className="message-body">
-                        <div className="message-meta">
-                          <strong>{isMe ? '我' : (sender?.name ?? '技能助手')}</strong>
-                          <span>{m.time}</span>
-                        </div>
-                        <MessageBubble
-                          message={m}
-                          people={people}
-                          onOpenUrl={onOpenUrl}
-                          projectId={SKILL_CURATOR_PROJECT_ID}
-                        />
-                        <MessageToolTrace
-                          message={m}
-                          expandedToolIds={expandedToolIds}
-                          onToggleTool={(id) =>
-                            setExpandedToolIds((prev) => ({ ...prev, [id]: !prev[id] }))
-                          }
-                        />
-                        <MessageExtras
-                          message={m}
-                          conversation={fallbackConv}
-                          expandedToolIds={expandedToolIds}
-                          expandedArtifactIds={expandedArtifactIds}
-                          pinnedArtifacts={EMPTY_ARTIFACTS}
-                          onToggleTool={(id) =>
-                            setExpandedToolIds((prev) => ({ ...prev, [id]: !prev[id] }))
-                          }
-                          onToggleArtifact={(id) =>
-                            setExpandedArtifactIds((prev) => ({ ...prev, [id]: !prev[id] }))
-                          }
-                          onPinArtifact={() => {}}
-                          onUnpinArtifact={() => {}}
-                          onResolveApproval={(msgId, decision) => void onResolveApproval(msgId, decision)}
-                        />
-                      </div>
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          </div>
-
-          <ChatComposer
-            className="skill-curator-composer-area"
-            beforeComposer={
-              <ComposerStatusBar
-                execHostId="local"
-                hostReady={true}
-                cwd={globalSkills.skillsDir}
-                engine={curatorEngine}
-                model={curatorModel}
-                compact={true}
-              />
-            }
-            topSlot={
-              <ComposerAttachmentsStrip
-                attachments={curatorAttachments}
-                onRemove={(attId) =>
-                  setCuratorAttachments((prev) => prev.filter((item) => item.id !== attId))
-                }
-                onPreviewImage={setCuratorLightbox}
-              />
-            }
-            ariaLabel="发送消息给技能助手"
-            placeholder="发送消息给技能助手，例如：帮我搜索并安装 SVG Logo Designer skill…"
-            value={curatorDraft}
-            onChange={setCuratorDraft}
-            onPaste={handleCuratorPaste}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void handleSendCurator()
-              }
-            }}
-            isDragOver={curatorDragOver}
-            onDragOverChange={setCuratorDragOver}
-            onDropFiles={(files) => void addCuratorFiles(files)}
-            leftHint={null}
-            onPickAttachments={async () => {
-              const picked = await onPickAttachments()
-              if (picked.length > 0) {
-                setCuratorAttachments((prev) => [...prev, ...picked])
-              }
-            }}
-            actionsSlot={
-              <Popover.Root>
-                <Tooltip
-                  content={`${engineNames[curatorEngine] ?? curatorEngine} · 切换适配器、模型与思考等级${curatorThinkingText ? `（当前：${curatorThinkingText}）` : ''}`}
-                >
-                  <Popover.Trigger asChild>
-                    <button
-                      type="button"
-                      className={`composer-model ${!curatorModel.trim() ? 'is-unset' : ''}`}
-                      aria-label="选择适配器和模型"
-                    >
-                      <EngineIcon engine={curatorEngine} />
-                      <span>{displayModel(curatorEngine, curatorModel, modelsByEngine[curatorEngine])}</span>
-                      {curatorThinkingText && <em className="composer-model-effort">{curatorThinkingText}</em>}
-                      <ChevronDown size={14} />
-                    </button>
-                  </Popover.Trigger>
-                </Tooltip>
-                <Popover.Portal>
-                  <Popover.Content className="model-popover" align="end" side="top" sideOffset={10}>
-                    <ModelFields
-                      prefix="skill-curator"
-                      engine={curatorEngine}
-                      model={curatorModel}
-                      thinkingLevel={curatorThinkingLevel}
-                      availableEngines={availableEngines}
-                      dynamicModels={modelsByEngine[curatorEngine]}
-                      onEngine={(engine) => {
-                        void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                          engine,
-                          model: '',
-                          thinkingLevel: '',
-                        })
-                        void onRefreshModels(engine)
-                      }}
-                      onModel={(model) => {
-                        void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                          engine: curatorEngine,
-                          model,
-                          thinkingLevel: curatorThinkingLevel,
-                        })
-                      }}
-                      onThinkingLevel={(thinkingLevel) => {
-                        void onUpdateCuratorConfig(SKILL_CURATOR_BOT_ID, curatorTabId, {
-                          engine: curatorEngine,
-                          model: curatorModel,
-                          thinkingLevel,
-                        })
-                      }}
-                      onRefreshModels={onRefreshModels}
-                    />
-                  </Popover.Content>
-                </Popover.Portal>
-              </Popover.Root>
-            }
-            showStop={Boolean(curatorStreaming && curatorStreamKey)}
-            stopTooltip="停止生成"
-            onStop={() => {
-              if (curatorStreamKey) void onStopCurator(curatorStreamKey)
-            }}
-            sendDisabled={curatorStreaming || (!curatorDraft.trim() && curatorAttachments.length === 0)}
-            onSend={() => void handleSendCurator()}
-          />
-        </aside>
+        <SkillCuratorDrawer
+          people={people}
+          curatorConversation={curatorConversation}
+          curatorConvId={curatorConvId}
+          curatorTabId={curatorTabId}
+          curatorMessages={curatorMessages}
+          curatorScrollRef={curatorScrollRef}
+          curatorStreaming={curatorStreaming}
+          curatorStreamKey={curatorStreamKey}
+          curatorDraft={curatorDraft}
+          setCuratorDraft={setCuratorDraft}
+          curatorAttachments={curatorAttachments}
+          setCuratorAttachments={setCuratorAttachments}
+          curatorDragOver={curatorDragOver}
+          setCuratorDragOver={setCuratorDragOver}
+          setCuratorLightbox={setCuratorLightbox}
+          expandedToolIds={expandedToolIds}
+          setExpandedToolIds={setExpandedToolIds}
+          expandedArtifactIds={expandedArtifactIds}
+          setExpandedArtifactIds={setExpandedArtifactIds}
+          skillsDir={globalSkills.skillsDir}
+          curatorEngine={curatorEngine}
+          curatorModel={curatorModel}
+          curatorThinkingLevel={curatorThinkingLevel}
+          curatorThinkingText={curatorThinkingText}
+          availableEngines={availableEngines}
+          modelsByEngine={modelsByEngine}
+          onClose={() => setAssistantOpen(false)}
+          onOpenAssistant={openAssistant}
+          onOpenUrl={onOpenUrl}
+          onResolveApproval={onResolveApproval}
+          onHandlePaste={handleCuratorPaste}
+          onAddFiles={addCuratorFiles}
+          onPickAttachments={onPickAttachments}
+          onUpdateCuratorConfig={onUpdateCuratorConfig}
+          onRefreshModels={onRefreshModels}
+          onStopCurator={onStopCurator}
+          onSendCurator={handleSendCurator}
+        />
       )}
 
-      {/* Edit Display Name / Logo / Metadata Dialog */}
-      <Dialog.Root
-        open={Boolean(editingSkill)}
-        onOpenChange={(open) => {
-          if (!open && !savingMeta) setEditingSkill(null)
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="dialog skill-meta-dialog">
-            <div className="dialog-head">
-              <div>
-                <Dialog.Title>编辑技能展示信息</Dialog.Title>
-                <Dialog.Description>
-                  自定义卡片的显示名、Logo 图标、配色、分类与简介（写入 SKILL.md frontmatter）。
-                </Dialog.Description>
-              </div>
-              <Dialog.Close className="icon-btn" aria-label="关闭" disabled={savingMeta}>
-                <X size={18} />
-              </Dialog.Close>
-            </div>
-
-            {editingSkill && (
-              <div className="skill-meta-form">
-                <div className="skill-meta-preview">
-                  <SkillBadgeIcon
-                    skill={{
-                      ...editingSkill,
-                      icon: editDraft.icon,
-                      color: editDraft.color,
-                      category: editDraft.category,
-                    }}
-                    size={20}
-                  />
-                  <div>
-                    <strong>{editDraft.displayName || editingSkill.name}</strong>
-                    <small>{editDraft.author ? `by ${editDraft.author}` : editingSkill.name}</small>
-                  </div>
-                </div>
-
-                <div className="skill-meta-row-2">
-                  <div>
-                    <label className="field-label" htmlFor="skill-display-name">显示名</label>
-                    <input
-                      id="skill-display-name"
-                      className="field-input"
-                      value={editDraft.displayName ?? ''}
-                      placeholder={editingSkill.name}
-                      onChange={(e) => setEditDraft((d) => ({ ...d, displayName: e.target.value }))}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="skill-author">作者 / 来源</label>
-                    <input
-                      id="skill-author"
-                      className="field-input"
-                      value={editDraft.author ?? ''}
-                      placeholder="例如：z.ai"
-                      onChange={(e) => setEditDraft((d) => ({ ...d, author: e.target.value }))}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="field-label" htmlFor="skill-category">分类（决定技能库动态 Tab）</label>
-                  <input
-                    id="skill-category"
-                    className="field-input"
-                    list="skill-category-suggestions"
-                    value={editDraft.category ?? ''}
-                    placeholder="输入自定义分类，例如：研发、文档办公、设计…"
-                    onChange={(e) => setEditDraft((d) => ({ ...d, category: e.target.value }))}
-                  />
-                  <datalist id="skill-category-suggestions">
-                    {categorySuggestions.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
-                </div>
-
-                <div>
-                  <label className="field-label" htmlFor="skill-source-url">原始 Git 仓库地址</label>
-                  <div className="skill-source-input-row">
-                    <input
-                      id="skill-source-url"
-                      className="field-input mono-input"
-                      value={editDraft.sourceUrl ?? ''}
-                      placeholder="例如：https://github.com/owner/repo"
-                      onChange={(e) => setEditDraft((d) => ({ ...d, sourceUrl: e.target.value }))}
-                    />
-                    {editDraft.sourceUrl?.trim() && (
-                      <Tooltip content="在浏览器打开原始仓库">
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => onOpenUrl(editDraft.sourceUrl!.trim(), { external: true })}
-                        >
-                          <ExternalLink size={14} />
-                        </button>
-                      </Tooltip>
-                    )}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="field-label" htmlFor="skill-desc">简介</label>
-                  <textarea
-                    id="skill-desc"
-                    className="field-input"
-                    rows={3}
-                    value={editDraft.description ?? ''}
-                    placeholder="简明描述这个技能的用途…"
-                    onChange={(e) => setEditDraft((d) => ({ ...d, description: e.target.value }))}
-                  />
-                </div>
-
-                <div>
-                  <span className="field-label">Logo 图标</span>
-                  <div className="skill-icon-picker">
-                    {SKILL_ICON_OPTIONS.map(({ id, label, Icon }) => (
-                      <Tooltip key={id} content={label}>
-                        <button
-                          type="button"
-                          className={`skill-icon-choice ${editDraft.icon === id ? 'is-selected' : ''}`}
-                          onClick={() => setEditDraft((d) => ({ ...d, icon: id }))}
-                        >
-                          <Icon size={15} />
-                        </button>
-                      </Tooltip>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <span className="field-label">Logo 配色</span>
-                  <div className="skill-color-picker">
-                    {SKILL_COLOR_OPTIONS.map(({ id, label }) => (
-                      <Tooltip key={id} content={label}>
-                        <button
-                          type="button"
-                          className={`skill-color-choice skill-logo-${id} ${editDraft.color === id ? 'is-selected' : ''}`}
-                          onClick={() => setEditDraft((d) => ({ ...d, color: id }))}
-                        >
-                          {editDraft.color === id && <Check size={12} />}
-                        </button>
-                      </Tooltip>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="dialog-actions">
-              <Dialog.Close asChild>
-                <button type="button" className="button-secondary" disabled={savingMeta}>
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="button"
-                className="button-primary"
-                disabled={savingMeta}
-                onClick={() => void handleSaveMeta()}
-              >
-                {savingMeta ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <SkillMetaDialog
+        editingSkill={editingSkill}
+        editDraft={editDraft}
+        setEditDraft={setEditDraft}
+        savingMeta={savingMeta}
+        categorySuggestions={categorySuggestions}
+        onClose={() => setEditingSkill(null)}
+        onSave={() => void handleSaveMeta()}
+        onOpenUrl={onOpenUrl}
+      />
       {curatorLightbox && (
         <ImageLightbox
           src={curatorLightbox.src}
