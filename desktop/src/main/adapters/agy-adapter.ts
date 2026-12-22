@@ -26,6 +26,7 @@ import {
 import { getAdapterClientVersion, resolveSessionCwd } from './adapter-utils'
 import {
   BaseAgentAdapter,
+  SessionNotReadyError,
   shellQuote,
   type AdapterCompactInput,
   type AdapterCompactResult,
@@ -237,7 +238,7 @@ export class AgyAdapter extends BaseAgentAdapter {
   private cachedQuota = new Map<string, EngineQuotaSnapshot>()
   private inFlightQuota = new Map<string, Promise<EngineQuotaSnapshot>>()
   private pendingSessionConfigs = new Map<string, AgySessionConfig>()
-  private acpStates = new Map<string, AcpSessionState>()
+  private acpStates = new WeakMap<ManagedSession, AcpSessionState>()
   private startedTools = new Map<string, Set<string>>()
   private pendingInteractions = new Map<string, Map<string, PendingAcpInteraction>>()
   private compactingSessions = new Set<string>()
@@ -649,17 +650,22 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
   }
 
-  private getOrCreateAcpState(sessionKey: string): AcpSessionState {
-    let state = this.acpStates.get(sessionKey)
+  private createAcpState(session: ManagedSession): AcpSessionState {
+    const state: AcpSessionState = {
+      sessionId: '',
+      supportsSystemPromptAppend: false,
+      systemInjected: false,
+      nextRpcId: 1,
+      pendingClientRpc: new Map(),
+    }
+    this.acpStates.set(session, state)
+    return state
+  }
+
+  private getOrCreateAcpState(session: ManagedSession): AcpSessionState {
+    let state = this.acpStates.get(session)
     if (!state) {
-      state = {
-        sessionId: '',
-        supportsSystemPromptAppend: false,
-        systemInjected: false,
-        nextRpcId: 1,
-        pendingClientRpc: new Map(),
-      }
-      this.acpStates.set(sessionKey, state)
+      state = this.createAcpState(session)
     }
     return state
   }
@@ -670,7 +676,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     params: Record<string, unknown>,
     timeoutMs: number | null = 30_000,
   ): Promise<unknown> {
-    const state = this.getOrCreateAcpState(session.sessionKey)
+    const state = this.getOrCreateAcpState(session)
     const id = state.nextRpcId++
     const key = String(id)
     return new Promise((resolve, reject) => {
@@ -709,34 +715,42 @@ export class AgyAdapter extends BaseAgentAdapter {
     )
   }
 
-  private cleanupAcpState(sessionKey: string, reason = 'Antigravity 会话已关闭'): void {
-    const state = this.acpStates.get(sessionKey)
+  private cleanupAcpState(session: ManagedSession, reason = 'Antigravity 会话已关闭'): void {
+    const state = this.acpStates.get(session)
     if (state) {
       for (const pending of state.pendingClientRpc.values()) {
         if (pending.timer) clearTimeout(pending.timer)
         pending.reject(new Error(reason))
       }
       state.pendingClientRpc.clear()
-      this.acpStates.delete(sessionKey)
+      this.acpStates.delete(session)
     }
-    this.pendingSessionConfigs.delete(sessionKey)
-    this.startedTools.delete(sessionKey)
-    this.pendingInteractions.delete(sessionKey)
+    const active = this.sessions.get(session.sessionKey)
+    if (!active || active === session) {
+      this.cancelPendingInteractions(session)
+      this.pendingSessionConfigs.delete(session.sessionKey)
+      this.startedTools.delete(session.sessionKey)
+      this.pendingInteractions.delete(session.sessionKey)
+      this.compactingSessions.delete(session.sessionKey)
+    }
   }
 
   private cancelPendingInteractions(session: ManagedSession): void {
     cancelPendingAcpInteractions(session, this.pendingInteractions)
   }
 
+  protected override isSessionReady(session: ManagedSession): boolean {
+    return Boolean(this.acpStates.get(session)?.sessionId)
+  }
+
+  protected override onSessionDisposed(session: ManagedSession, reason: string): void {
+    this.cleanupAcpState(session, reason || 'Antigravity ACP 进程已退出')
+  }
+
   protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
     const config = this.pendingSessionConfigs.get(session.sessionKey)
-    const state = this.getOrCreateAcpState(session.sessionKey)
-
-    session.transport.onExit(() => {
-      if (this.acpStates.get(session.sessionKey) !== state) return
-      this.cancelPendingInteractions(session)
-      this.cleanupAcpState(session.sessionKey, 'Antigravity ACP 进程已退出')
-    })
+    const state = this.createAcpState(session)
+    session.transport.onExit(() => this.cleanupAcpState(session, 'Antigravity ACP 进程已退出'))
 
     const initRes = (await this.sendAcpRequest(
       session,
@@ -895,9 +909,9 @@ export class AgyAdapter extends BaseAgentAdapter {
   }
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
-    const state = this.acpStates.get(session.sessionKey)
+    const state = this.acpStates.get(session)
     if (!state?.sessionId) {
-      throw new Error('Antigravity ACP 会话尚未就绪')
+      throw new SessionNotReadyError('Antigravity ACP 会话尚未就绪')
     }
 
     const shouldInjectSystem = Boolean(input.systemPrompt?.trim()) && !state.systemInjected
@@ -972,9 +986,9 @@ export class AgyAdapter extends BaseAgentAdapter {
     session: ManagedSession,
     input: AdapterCompactInput,
   ): Promise<AdapterCompactResult> {
-    const state = this.acpStates.get(session.sessionKey)
+    const state = this.acpStates.get(session)
     if (!state?.sessionId) {
-      return { ok: false, message: 'Antigravity 会话尚未就绪，无法压缩上下文' }
+      throw new SessionNotReadyError('Antigravity 会话尚未就绪，无法压缩上下文')
     }
     const cmdText = input.customInstructions?.trim()
       ? `/compact ${input.customInstructions.trim()}`
@@ -1028,7 +1042,7 @@ export class AgyAdapter extends BaseAgentAdapter {
 
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
     this.cancelPendingInteractions(session)
-    const state = this.acpStates.get(session.sessionKey)
+    const state = this.acpStates.get(session)
     if (state?.sessionId && session.transport?.isAlive()) {
       try {
         this.sendAcpNotification(session, 'session/cancel', { sessionId: state.sessionId })
@@ -1084,7 +1098,7 @@ export class AgyAdapter extends BaseAgentAdapter {
 
     // 1. JSON-RPC response to our outgoing ACP request
     if (msg.id !== undefined && msg.method === undefined) {
-      const state = this.acpStates.get(session.sessionKey)
+      const state = this.acpStates.get(session)
       const pending = state?.pendingClientRpc.get(String(msg.id))
       if (!pending) return
       state!.pendingClientRpc.delete(String(msg.id))

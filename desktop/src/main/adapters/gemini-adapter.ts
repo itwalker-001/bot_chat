@@ -24,7 +24,14 @@ import {
   type PendingAcpInteraction,
 } from './acp-helpers'
 import { getAdapterClientVersion, resolveSessionCwd } from './adapter-utils'
-import { BaseAgentAdapter, shellQuote, type AdapterSendInput, type InteractionReply, type ManagedSession } from './base-adapter'
+import {
+  BaseAgentAdapter,
+  SessionNotReadyError,
+  shellQuote,
+  type AdapterSendInput,
+  type InteractionReply,
+  type ManagedSession,
+} from './base-adapter'
 import type { SpawnSpec } from './transport'
 
 const execFileAsync = promisify(execFile)
@@ -157,7 +164,7 @@ interface GeminiAcpState {
 export class GeminiAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'gemini'
   private readonly pendingConfigs = new Map<string, GeminiSessionConfig>()
-  private readonly acpStates = new Map<string, GeminiAcpState>()
+  private readonly acpStates = new WeakMap<ManagedSession, GeminiAcpState>()
   private readonly startedTools = new Map<string, Set<string>>()
   private readonly pendingInteractions = new Map<string, Map<string, PendingAcpInteraction>>()
   private readonly cliRelayStore?: CliRelayStore
@@ -436,16 +443,21 @@ export class GeminiAdapter extends BaseAgentAdapter {
     return { command: bin, args, cwd, ...(env ? { env } : {}) }
   }
 
-  private getOrCreateAcpState(sessionKey: string): GeminiAcpState {
-    let state = this.acpStates.get(sessionKey)
+  private createAcpState(session: ManagedSession): GeminiAcpState {
+    const state: GeminiAcpState = {
+      sessionId: '',
+      systemInjected: false,
+      nextRpcId: 1,
+      pendingClientRpc: new Map(),
+    }
+    this.acpStates.set(session, state)
+    return state
+  }
+
+  private getOrCreateAcpState(session: ManagedSession): GeminiAcpState {
+    let state = this.acpStates.get(session)
     if (!state) {
-      state = {
-        sessionId: '',
-        systemInjected: false,
-        nextRpcId: 1,
-        pendingClientRpc: new Map(),
-      }
-      this.acpStates.set(sessionKey, state)
+      state = this.createAcpState(session)
     }
     return state
   }
@@ -456,7 +468,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
     params: Record<string, unknown>,
     timeoutMs: number | null = 30_000,
   ): Promise<unknown> {
-    const state = this.getOrCreateAcpState(session.sessionKey)
+    const state = this.getOrCreateAcpState(session)
     const id = state.nextRpcId++
     const key = String(id)
     return new Promise((resolve, reject) => {
@@ -485,30 +497,37 @@ export class GeminiAdapter extends BaseAgentAdapter {
     })
   }
 
-  private cleanupAcpState(sessionKey: string, reason = 'Gemini ACP 会话已关闭'): void {
-    const state = this.acpStates.get(sessionKey)
+  private cleanupAcpState(session: ManagedSession, reason = 'Gemini ACP 会话已关闭'): void {
+    const state = this.acpStates.get(session)
     if (state) {
       for (const pending of state.pendingClientRpc.values()) {
         if (pending.timer) clearTimeout(pending.timer)
         pending.reject(new Error(reason))
       }
       state.pendingClientRpc.clear()
-      this.acpStates.delete(sessionKey)
+      this.acpStates.delete(session)
     }
-    this.pendingConfigs.delete(sessionKey)
-    this.startedTools.delete(sessionKey)
-    this.pendingInteractions.delete(sessionKey)
+    const active = this.sessions.get(session.sessionKey)
+    if (!active || active === session) {
+      cancelPendingAcpInteractions(session, this.pendingInteractions)
+      this.pendingConfigs.delete(session.sessionKey)
+      this.startedTools.delete(session.sessionKey)
+      this.pendingInteractions.delete(session.sessionKey)
+    }
+  }
+
+  protected override isSessionReady(session: ManagedSession): boolean {
+    return Boolean(this.acpStates.get(session)?.sessionId)
+  }
+
+  protected override onSessionDisposed(session: ManagedSession, reason: string): void {
+    this.cleanupAcpState(session, reason || 'Gemini ACP 进程已退出')
   }
 
   protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
     const config = this.pendingConfigs.get(session.sessionKey)
-    const state = this.getOrCreateAcpState(session.sessionKey)
-
-    session.transport.onExit(() => {
-      if (this.acpStates.get(session.sessionKey) !== state) return
-      cancelPendingAcpInteractions(session, this.pendingInteractions)
-      this.cleanupAcpState(session.sessionKey, 'Gemini ACP 进程已退出')
-    })
+    const state = this.createAcpState(session)
+    session.transport.onExit(() => this.cleanupAcpState(session, 'Gemini ACP 进程已退出'))
 
     await this.sendAcpRequest(
       session,
@@ -601,9 +620,9 @@ export class GeminiAdapter extends BaseAgentAdapter {
   }
 
   protected async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
-    const state = this.acpStates.get(session.sessionKey)
+    const state = this.acpStates.get(session)
     if (!state?.sessionId) {
-      throw new Error('Gemini ACP 会话尚未就绪')
+      throw new SessionNotReadyError('Gemini ACP 会话尚未就绪')
     }
 
     const shouldInjectSystem = Boolean(input.systemPrompt?.trim()) && !state.systemInjected
@@ -671,7 +690,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
 
   protected async dispatchAbort(session: ManagedSession): Promise<void> {
     cancelPendingAcpInteractions(session, this.pendingInteractions)
-    const state = this.acpStates.get(session.sessionKey)
+    const state = this.acpStates.get(session)
     if (state?.sessionId && session.transport?.isAlive()) {
       try {
         session.transport.writeLine(
@@ -703,7 +722,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
 
     if (msg.id !== undefined && msg.method === undefined) {
-      const state = this.acpStates.get(session.sessionKey)
+      const state = this.acpStates.get(session)
       const pending = state?.pendingClientRpc.get(String(msg.id))
       if (!pending) return
       state!.pendingClientRpc.delete(String(msg.id))

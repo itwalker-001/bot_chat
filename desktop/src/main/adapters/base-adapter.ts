@@ -102,6 +102,15 @@ export interface PendingRpcRequest {
   timer: NodeJS.Timeout
 }
 
+export class SessionNotReadyError extends Error {
+  constructor(message = '底层会话尚未就绪') {
+    super(message)
+    this.name = 'SessionNotReadyError'
+  }
+}
+
+export type ManagedSessionPhase = 'initializing' | 'ready' | 'disposing' | 'closed'
+
 export interface ManagedSession {
   sessionKey: string
   hostId: string
@@ -114,6 +123,9 @@ export interface ManagedSession {
   agentProxyUrl?: string
   remoteNoProxy?: string
   transport: ProcessTransport
+  phase: ManagedSessionPhase
+  readyPromise?: Promise<void>
+  disposedNotified?: boolean
   activeRunId: string | null
   busy: boolean
   turnEnded?: Promise<void>
@@ -487,27 +499,70 @@ export abstract class BaseAgentAdapter {
     return true
   }
 
-  private async ensureSession(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<ManagedSession> {
-    const existing = this.sessions.get(input.sessionKey)
+  private notifySessionDisposed(session: ManagedSession, reason: string): void {
+    if (session.disposedNotified) return
+    session.disposedNotified = true
+    session.phase = 'closed'
+    try {
+      this.onSessionDisposed(session, reason)
+    } catch {
+      // Never let cleanup hook errors break teardown
+    }
+  }
+
+  private doesSessionMatchConfig(
+    session: ManagedSession,
+    input: AdapterSendInput,
+    policySignature: string,
+    agentProxyUrl: string | undefined,
+    remoteNoProxy: string | undefined,
+    routeKey: string,
+  ): boolean {
+    const modelMatches =
+      this.getCapabilities().hotModelSwitch ||
+      input.model === undefined ||
+      input.model === session.model
+    return (
+      session.cwd === input.cwd &&
+      session.policySignature === policySignature &&
+      session.agentProxyUrl === agentProxyUrl &&
+      session.remoteNoProxy === remoteNoProxy &&
+      session.routeKey === routeKey &&
+      session.thinkingLevel === (input.thinkingLevel ?? '') &&
+      modelMatches
+    )
+  }
+
+  private async ensureSession(
+    input: AdapterSendInput,
+    emit: (event: AgentEvent) => void,
+  ): Promise<{ session: ManagedSession; reused: boolean }> {
     const policySignature = JSON.stringify(input.toolPolicy ?? null)
     const agentProxyUrl = input.host.kind === 'remote' ? input.host.agentProxyUrl : undefined
     const remoteNoProxy = input.host.kind === 'remote' ? input.host.remoteNoProxy : undefined
     const routeKey = this.getSessionRouteKey(input.host.id, input.model)
-    const modelMatches =
-      this.getCapabilities().hotModelSwitch ||
-      input.model === undefined ||
-      input.model === existing?.model
+
+    const existingInit = this.sessions.get(input.sessionKey)
+    if (existingInit && existingInit.phase === 'initializing' && existingInit.readyPromise) {
+      if (this.doesSessionMatchConfig(existingInit, input, policySignature, agentProxyUrl, remoteNoProxy, routeKey)) {
+        await existingInit.readyPromise.catch(() => {})
+        input.signal?.throwIfAborted()
+      } else {
+        await this.disposeSession(input.sessionKey)
+      }
+    }
+
+    const existing = this.sessions.get(input.sessionKey)
     if (
       existing &&
+      existing.phase === 'ready' &&
       existing.transport.isAlive() &&
-      existing.cwd === input.cwd &&
-      existing.policySignature === policySignature &&
-      existing.agentProxyUrl === agentProxyUrl &&
-      existing.remoteNoProxy === remoteNoProxy &&
-      existing.routeKey === routeKey &&
-      existing.thinkingLevel === (input.thinkingLevel ?? '') &&
-      modelMatches
+      this.isSessionReady(existing) &&
+      this.doesSessionMatchConfig(existing, input, policySignature, agentProxyUrl, remoteNoProxy, routeKey)
     ) {
+      if (existing.busy) {
+        return { session: existing, reused: true }
+      }
       existing.emit = emit
       existing.lastUsedAt = Date.now()
       if (input.model !== undefined && input.model !== existing.model) {
@@ -519,7 +574,7 @@ export abstract class BaseAgentAdapter {
           throw err
         }
       }
-      return existing
+      return { session: existing, reused: true }
     }
 
     if (existing) {
@@ -534,6 +589,15 @@ export abstract class BaseAgentAdapter {
       transport.kill('SIGKILL')
       input.signal.throwIfAborted()
     }
+    let resolveReady!: () => void
+    let rejectReady!: (err: unknown) => void
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve
+      rejectReady = reject
+    })
+    // Prevent unhandled rejection when no concurrent caller awaits readyPromise.
+    readyPromise.catch(() => {})
+
     const session: ManagedSession = {
       sessionKey: input.sessionKey,
       hostId: input.host.id,
@@ -546,6 +610,8 @@ export abstract class BaseAgentAdapter {
       agentProxyUrl,
       remoteNoProxy,
       transport,
+      phase: 'initializing',
+      readyPromise,
       activeRunId: null,
       busy: false,
       lastUsedAt: Date.now(),
@@ -574,6 +640,7 @@ export abstract class BaseAgentAdapter {
       const runId = session.activeRunId
       session.busy = false
       session.activeRunId = null
+      this.notifySessionDisposed(session, `Agent 进程已退出 (code=${code})`)
       if (runId) {
         const tail = session.stderrTail.join('').trim()
         session.emit({
@@ -591,69 +658,113 @@ export abstract class BaseAgentAdapter {
     this.sessions.set(input.sessionKey, session)
     try {
       await this.onSessionStarted(session, input)
+      if (
+        this.sessions.get(input.sessionKey) !== session ||
+        session.phase !== 'initializing' ||
+        !session.transport.isAlive() ||
+        !this.isSessionReady(session)
+      ) {
+        throw new SessionNotReadyError(`${this.id} 会话初始化后尚未就绪`)
+      }
+      session.phase = 'ready'
+      resolveReady()
     } catch (err) {
       // Never reuse a session whose initialization/model selection was not confirmed.
       if (this.sessions.get(input.sessionKey) === session) {
         this.sessions.delete(input.sessionKey)
       }
+      this.notifySessionDisposed(session, '会话初始化失败')
       session.transport.kill('SIGTERM')
+      rejectReady(err)
       throw err
     }
-    return session
+    return { session, reused: false }
   }
 
   async sendMessage(input: AdapterSendInput, emit: (event: AgentEvent) => void): Promise<string> {
-    input.signal?.throwIfAborted()
-    const existing = this.sessions.get(input.sessionKey)
-    if (existing && existing.transport.isAlive() && existing.busy) {
-      throw new Error('当前会话仍在处理上一轮任务，请等待完成后再发送或先停止当前任务')
-    }
-    const session = await this.ensureSession(input, emit)
-    input.signal?.throwIfAborted()
-    const runId = crypto.randomUUID()
-    let finishTurn!: () => void
-    session.turnEnded = new Promise<void>((resolve) => { finishTurn = resolve })
-    const estimatedPromptTokens = estimateTextTokens(input.promptText)
-    let turnOutputText = ''
-    session.emit = (event) => {
-      if (event.type === 'text_delta' || event.type === 'thinking_delta') {
-        turnOutputText += event.delta
+    let currentInput = input
+    for (let attempt = 0; attempt < 2; attempt++) {
+      currentInput.signal?.throwIfAborted()
+      const existing = this.sessions.get(currentInput.sessionKey)
+      if (existing && existing.transport.isAlive() && existing.busy) {
+        throw new Error('当前会话仍在处理上一轮任务，请等待完成后再发送或先停止当前任务')
       }
-      if (event.type === 'turn_end' && event.runId === runId) {
-        if (!event.aborted && !event.failed && session.exactContextReportedRunId !== runId) {
-          const outTokens = estimateTextTokens(event.finalText || turnOutputText)
-          const prev = session.lastContextTokens ?? 0
-          const total = prev + estimatedPromptTokens + outTokens
-          if (total > 0) {
-            this.reportContextUsage(session, {
-              contextTokens: total,
-              inputTokens: estimatedPromptTokens,
-              outputTokens: outTokens,
-              source: 'estimated',
-            })
-          }
+      const { session, reused } = await this.ensureSession(currentInput, emit)
+      currentInput.signal?.throwIfAborted()
+      if (session.busy) {
+        throw new Error('当前会话仍在处理上一轮任务，请等待完成后再发送或先停止当前任务')
+      }
+      const runId = crypto.randomUUID()
+      let finishTurn!: () => void
+      session.turnEnded = new Promise<void>((resolve) => { finishTurn = resolve })
+      const estimatedPromptTokens = estimateTextTokens(currentInput.promptText)
+      let turnOutputText = ''
+      let emittedTurnProgress = false
+      session.emit = (event) => {
+        if (
+          event.type === 'turn_start' ||
+          event.type === 'text_delta' ||
+          event.type === 'thinking_delta' ||
+          event.type === 'tool_start' ||
+          event.type === 'interaction_request'
+        ) {
+          emittedTurnProgress = true
         }
-        finishTurn()
+        if (event.type === 'text_delta' || event.type === 'thinking_delta') {
+          turnOutputText += event.delta
+        }
+        if (event.type === 'turn_end' && event.runId === runId) {
+          if (!event.aborted && !event.failed && session.exactContextReportedRunId !== runId) {
+            const outTokens = estimateTextTokens(event.finalText || turnOutputText)
+            const prev = session.lastContextTokens ?? 0
+            const total = prev + estimatedPromptTokens + outTokens
+            if (total > 0) {
+              this.reportContextUsage(session, {
+                contextTokens: total,
+                inputTokens: estimatedPromptTokens,
+                outputTokens: outTokens,
+                source: 'estimated',
+              })
+            }
+          }
+          finishTurn()
+        }
+        emit(event)
       }
-      emit(event)
+      session.activeRunId = runId
+      session.busy = true
+      session.lastUsedAt = Date.now()
+      try {
+        if (session.agentProxyUrl) {
+          emit({ type: 'remote_agent_proxy_applied', runId, url: session.agentProxyUrl })
+        }
+        await this.dispatchPrompt(session, currentInput, runId)
+        return runId
+      } catch (err) {
+        if (session.activeRunId === runId && !currentInput.signal?.aborted) {
+          session.busy = false
+          session.activeRunId = null
+          finishTurn()
+        }
+        const canRetry =
+          attempt === 0 &&
+          reused &&
+          !emittedTurnProgress &&
+          !currentInput.signal?.aborted &&
+          this.isRetryablePreDispatchError(err, session)
+        if (canRetry) {
+          const resumeId = session.externalSessionId || currentInput.externalSessionId
+          await this.disposeSession(currentInput.sessionKey)
+          emit({ type: 'status_notice', runId, text: '底层会话已失效，正在自动重建连接…' })
+          if (resumeId && !currentInput.externalSessionId) {
+            currentInput = { ...currentInput, externalSessionId: resumeId }
+          }
+          continue
+        }
+        throw err
+      }
     }
-    session.activeRunId = runId
-    session.busy = true
-    session.lastUsedAt = Date.now()
-    try {
-      if (session.agentProxyUrl) {
-        emit({ type: 'remote_agent_proxy_applied', runId, url: session.agentProxyUrl })
-      }
-      await this.dispatchPrompt(session, input, runId)
-      return runId
-    } catch (err) {
-      if (session.activeRunId === runId && !input.signal?.aborted) {
-        session.busy = false
-        session.activeRunId = null
-        finishTurn()
-      }
-      throw err
-    }
+    throw new SessionNotReadyError('底层会话重建失败')
   }
 
   canCompact(): boolean {
@@ -662,7 +773,12 @@ export abstract class BaseAgentAdapter {
 
   hasAliveSession(sessionKey: string): boolean {
     const existing = this.sessions.get(sessionKey)
-    return Boolean(existing && existing.transport.isAlive())
+    return Boolean(
+      existing &&
+      existing.phase === 'ready' &&
+      existing.transport.isAlive() &&
+      this.isSessionReady(existing),
+    )
   }
 
   getSessionContextUsage(sessionKey: string): SessionContextUsage | undefined {
@@ -678,61 +794,89 @@ export abstract class BaseAgentAdapter {
         message: this.getUnsupportedCompactMessage(),
       }
     }
-    input.signal?.throwIfAborted()
-    const existing = this.sessions.get(input.sessionKey)
-    if (existing && existing.transport.isAlive() && existing.busy) {
-      return {
-        ok: false,
-        message: '当前会话仍在处理任务，请等待完成后再压缩上下文',
-      }
-    }
-    if ((!existing || !existing.transport.isAlive()) && !input.externalSessionId) {
-      return {
-        ok: false,
-        message: '当前尚未建立底层会话，暂无可压缩的上下文',
-      }
-    }
-
-    const session = await this.ensureSession({ ...input, promptText: '' }, emit)
-    input.signal?.throwIfAborted()
-    const runId = `compact-${crypto.randomUUID()}`
-    const prevContextTokens = session.lastContextTokens
-    session.emit = emit
-    session.activeRunId = runId
-    session.busy = true
-    session.lastUsedAt = Date.now()
-    try {
-      const result = await this.dispatchCompact(session, input, runId)
-      if (result.ok) {
-        if (typeof result.tokensAfter === 'number' && result.tokensAfter > 0) {
-          this.reportContextUsage(session, {
-            contextTokens: result.tokensAfter,
-            source: result.tokensAfterSource ?? 'exact',
-          })
-        } else {
-          const reducedLive =
-            typeof prevContextTokens === 'number' &&
-            typeof session.lastContextTokens === 'number' &&
-            session.lastContextTokens < prevContextTokens
-          if (!reducedLive) {
-            const baseline = result.tokensBefore ?? prevContextTokens
-            const estimatedAfter = baseline
-              ? Math.max(2_000, Math.min(Math.round(baseline * 0.2), Math.max(2_000, baseline - 1)))
-              : 2_000
-            this.reportContextUsage(session, {
-              contextTokens: estimatedAfter,
-              source: 'estimated',
-            })
-          }
+    let currentInput = input
+    for (let attempt = 0; attempt < 2; attempt++) {
+      currentInput.signal?.throwIfAborted()
+      const existing = this.sessions.get(currentInput.sessionKey)
+      if (existing && existing.transport.isAlive() && existing.busy) {
+        return {
+          ok: false,
+          message: '当前会话仍在处理任务，请等待完成后再压缩上下文',
         }
       }
-      return result
-    } finally {
-      if (session.activeRunId === runId) {
-        session.busy = false
-        session.activeRunId = null
+      if ((!existing || !existing.transport.isAlive()) && !currentInput.externalSessionId) {
+        return {
+          ok: false,
+          message: '当前尚未建立底层会话，暂无可压缩的上下文',
+        }
+      }
+
+      const { session, reused } = await this.ensureSession({ ...currentInput, promptText: '' }, emit)
+      currentInput.signal?.throwIfAborted()
+      if (session.busy) {
+        return {
+          ok: false,
+          message: '当前会话仍在处理任务，请等待完成后再压缩上下文',
+        }
+      }
+      const runId = `compact-${crypto.randomUUID()}`
+      const prevContextTokens = session.lastContextTokens
+      session.emit = emit
+      session.activeRunId = runId
+      session.busy = true
+      session.lastUsedAt = Date.now()
+      try {
+        const result = await this.dispatchCompact(session, currentInput, runId)
+        if (result.ok) {
+          if (typeof result.tokensAfter === 'number' && result.tokensAfter > 0) {
+            this.reportContextUsage(session, {
+              contextTokens: result.tokensAfter,
+              source: result.tokensAfterSource ?? 'exact',
+            })
+          } else {
+            const reducedLive =
+              typeof prevContextTokens === 'number' &&
+              typeof session.lastContextTokens === 'number' &&
+              session.lastContextTokens < prevContextTokens
+            if (!reducedLive) {
+              const baseline = result.tokensBefore ?? prevContextTokens
+              const estimatedAfter = baseline
+                ? Math.max(2_000, Math.min(Math.round(baseline * 0.2), Math.max(2_000, baseline - 1)))
+                : 2_000
+              this.reportContextUsage(session, {
+                contextTokens: estimatedAfter,
+                source: 'estimated',
+              })
+            }
+          }
+        }
+        return result
+      } catch (err) {
+        const canRetry =
+          attempt === 0 &&
+          reused &&
+          !currentInput.signal?.aborted &&
+          this.isRetryablePreDispatchError(err, session)
+        if (canRetry) {
+          const resumeId = session.externalSessionId || currentInput.externalSessionId
+          await this.disposeSession(currentInput.sessionKey)
+          if (resumeId && !currentInput.externalSessionId) {
+            currentInput = { ...currentInput, externalSessionId: resumeId }
+          }
+          continue
+        }
+        if (err instanceof SessionNotReadyError) {
+          return { ok: false, message: err.message }
+        }
+        throw err
+      } finally {
+        if (session.activeRunId === runId) {
+          session.busy = false
+          session.activeRunId = null
+        }
       }
     }
+    return { ok: false, message: '底层会话重建失败，无法压缩上下文' }
   }
 
   async abort(sessionKey: string): Promise<void> {
@@ -763,6 +907,7 @@ export abstract class BaseAgentAdapter {
         if (this.sessions.get(sessionKey) === session) this.sessions.delete(sessionKey)
         session.busy = false
         session.activeRunId = null
+        this.notifySessionDisposed(session, '会话已中止')
         resolve()
       }
       const unsubscribe = transport.onExit(finish)
@@ -780,6 +925,7 @@ export abstract class BaseAgentAdapter {
   async disposeSession(sessionKey: string): Promise<void> {
     const session = this.sessions.get(sessionKey)
     if (!session) return
+    session.phase = 'disposing'
     this.sessions.delete(sessionKey)
     try {
       if (session.transport.isAlive()) {
@@ -788,6 +934,7 @@ export abstract class BaseAgentAdapter {
     } catch {
       // ignore abort error during teardown
     }
+    this.notifySessionDisposed(session, '会话已关闭')
     session.transport.kill('SIGTERM')
     const killTimer = setTimeout(() => {
       if (session.transport.isAlive()) {
@@ -826,6 +973,25 @@ export abstract class BaseAgentAdapter {
   }
 
   // --- Subclass protocol hooks ---
+  protected isSessionReady(_session: ManagedSession): boolean {
+    return true
+  }
+
+  protected onSessionDisposed(_session: ManagedSession, _reason: string): void {}
+
+  protected isRetryablePreDispatchError(err: unknown, _session: ManagedSession): boolean {
+    if (err instanceof SessionNotReadyError) return true
+    if (!err || typeof err !== 'object') return false
+    const name = 'name' in err ? String((err as { name?: unknown }).name ?? '') : ''
+    if (name === 'AbortError') return false
+    const code = 'code' in err ? String((err as { code?: unknown }).code ?? '') : ''
+    if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || code === 'ERR_STREAM_WRITE_AFTER_END') {
+      return true
+    }
+    const msg = err instanceof Error ? err.message : String(err)
+    return /EPIPE|write after end|stream destroyed|进程已退出|会话已关闭|会话尚未就绪|broken pipe/i.test(msg)
+  }
+
   protected supportsManualCompact(): boolean {
     return false
   }

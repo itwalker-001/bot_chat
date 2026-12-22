@@ -657,13 +657,14 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     }
   }
 
-  protected override async onSessionStarted(session: ManagedSession, _input: AdapterSendInput): Promise<void> {
-    session.transport.onExit(() => {
-      if (this.sessions.get(session.sessionKey) !== session) return
+  protected override onSessionDisposed(session: ManagedSession, _reason: string): void {
+    this.replyThisTurn.delete(session)
+    this.authFailureThisTurn.delete(session)
+    const active = this.sessions.get(session.sessionKey)
+    if (!active || active === session) {
       this.cancelPendingControls(session)
-      this.replyThisTurn.delete(session)
       this.startedTools.delete(session.sessionKey)
-    })
+    }
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {
@@ -674,7 +675,6 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     this.replyThisTurn.delete(session)
     this.authFailureThisTurn.delete(session)
     this.startedTools.set(session.sessionKey, new Set())
-    session.emit({ type: 'turn_start', runId })
 
     if (input.host.kind === 'remote' && this.sshPool && input.skillsDir) {
       try {
@@ -713,6 +713,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
         },
       }),
     )
+    session.emit({ type: 'turn_start', runId })
   }
 
   private writeControlSuccess(session: ManagedSession, requestId: string, response: Record<string, unknown>): void {

@@ -42,6 +42,7 @@ function makeIdleSession(sessionKey, extra = {}) {
     routeKey: '',
     thinkingLevel: '',
     policySignature: 'null',
+    phase: 'ready',
     activeRunId: null,
     busy: false,
     lastUsedAt: Date.now(),
@@ -154,7 +155,7 @@ test('CodexAppServerAdapter compactSession calls thread/compact/start and waits 
   const adapter = new CodexAppServerAdapter()
   const { session, written } = makeIdleSession('local:proj:tab-codex')
   adapter.sessions.set(session.sessionKey, session)
-  adapter.states.set(session.sessionKey, {
+  adapter.states.set(session, {
     nextId: 1,
     threadId: 'thread-123',
     pending: new Map(),
@@ -246,7 +247,7 @@ test('AgyAdapter compactSession sends /compact via ACP session/prompt and emits 
   const adapter = new AgyAdapter()
   const { session, written } = makeIdleSession('local:proj:tab-agy', { lastContextTokens: 950_000 })
   adapter.sessions.set(session.sessionKey, session)
-  adapter.acpStates.set(session.sessionKey, {
+  adapter.acpStates.set(session, {
     nextRpcId: 1,
     sessionId: 'acp-sess-1',
     systemInjected: true,

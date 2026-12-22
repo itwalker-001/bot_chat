@@ -88,7 +88,7 @@ class TestGeminiAdapter extends GeminiAdapter {
 /** 驱动一次 ACP 轮次，并按给定的 stopReason 结束，返回本轮发出的事件。 */
 async function runAcpTurn(adapter, stopReason) {
   const { session, written, events } = makeMockSession()
-  adapter.acpStates.set(session.sessionKey, makeAcpState())
+  adapter.acpStates.set(session, makeAcpState())
   await adapter.prompt(session, { promptText: 'hi' }, 'run-1')
   const promptReq = written.find((m) => m.method === 'session/prompt')
   assert.ok(promptReq, 'expected session/prompt request')

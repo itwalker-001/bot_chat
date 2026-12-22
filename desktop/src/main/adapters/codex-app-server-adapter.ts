@@ -15,12 +15,13 @@ import {
   resolveLocalSessionCwd,
   resolveSessionCwd,
 } from './adapter-utils'
-import type {
-  AdapterCompactInput,
-  AdapterCompactResult,
-  AdapterSendInput,
-  InteractionReply,
-  ManagedSession,
+import {
+  SessionNotReadyError,
+  type AdapterCompactInput,
+  type AdapterCompactResult,
+  type AdapterSendInput,
+  type InteractionReply,
+  type ManagedSession,
 } from './base-adapter'
 import type { SpawnSpec } from './transport'
 
@@ -50,7 +51,7 @@ const str = (value: unknown): string => typeof value === 'string' ? value : ''
 
 /** Interactive Codex CLI protocol (`codex app-server` over JSONL JSON-RPC). */
 export class CodexAppServerAdapter extends CodexBaseAdapter {
-  private states = new Map<string, State>()
+  private states = new WeakMap<ManagedSession, State>()
 
   constructor(sshPool?: SshPool, private readonly cliRelayStore?: CliRelayStore) {
     super(sshPool)
@@ -104,10 +105,6 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     if (input.toolPolicy?.denyTools.length) {
       throw new Error('Codex app-server 暂不支持按工具禁用（denyTools），请调整工具策略后重试')
     }
-    this.states.set(input.sessionKey, {
-      nextId: 1, threadId: '', pending: new Map(), prompts: new Map(), started: new Set(),
-      textItems: new Set(), systemInjected: false, policy: input.toolPolicy,
-    })
     const args = ['app-server']
     if (input.readOnlyQuestion) args.push('-c', 'mcp_servers={}')
     const env: Record<string, string> = {}
@@ -138,8 +135,8 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
   }
 
   private state(session: ManagedSession): State {
-    const state = this.states.get(session.sessionKey)
-    if (!state) throw new Error('Codex app-server 会话已关闭')
+    const state = this.states.get(session)
+    if (!state) throw new SessionNotReadyError('Codex app-server 会话已关闭')
     return state
   }
 
@@ -191,32 +188,46 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     state.prompts.clear()
   }
 
-  private closeState(sessionKey: string, expectedState?: State, session?: ManagedSession): void {
-    const state = this.states.get(sessionKey)
-    if (!state || (expectedState && state !== expectedState)) return
-    this.states.delete(sessionKey)
-    if (session) {
-      this.cancelPendingPrompts(session, state, false)
-    } else {
-      state.prompts.clear()
-    }
+  private closeState(session: ManagedSession, reason = 'Codex app-server 已退出'): void {
+    const state = this.states.get(session)
+    if (!state) return
+    this.states.delete(session)
+    this.cancelPendingPrompts(session, state, false)
     for (const pending of state.pending.values()) {
       if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(new Error('Codex app-server 已退出'))
+      pending.reject(new Error(reason))
     }
     state.pending.clear()
     if (state.pendingCompact) {
       clearTimeout(state.pendingCompact.timer)
       const pc = state.pendingCompact
       state.pendingCompact = undefined
-      pc.reject(new Error('Codex app-server 已退出'))
+      pc.reject(new Error(reason))
     }
   }
 
+  protected override isSessionReady(session: ManagedSession): boolean {
+    return Boolean(this.states.get(session)?.threadId)
+  }
+
+  protected override onSessionDisposed(session: ManagedSession, reason: string): void {
+    this.closeState(session, reason || 'Codex app-server 已退出')
+  }
+
   protected override async onSessionStarted(session: ManagedSession, input: AdapterSendInput): Promise<void> {
-    const state = this.state(session)
+    const state: State = {
+      nextId: 1,
+      threadId: '',
+      pending: new Map(),
+      prompts: new Map(),
+      started: new Set(),
+      textItems: new Set(),
+      systemInjected: false,
+      policy: input.toolPolicy,
+    }
+    this.states.set(session, state)
+    session.transport.onExit(() => this.closeState(session, 'Codex app-server 已退出'))
     const effectiveModel = this.resolveRawModel(input)
-    session.transport.onExit(() => this.closeState(session.sessionKey, state, session))
     try {
       await this.request(session, 'initialize', {
         clientInfo: { name: 'bot_chat', title: 'BotChat', version: getAdapterClientVersion() },
@@ -267,7 +278,7 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       session.externalSessionId = threadId
       session.emit({ type: 'session_ready', externalSessionId: threadId })
     } catch (err) {
-      this.closeState(session.sessionKey, state, session)
+      this.closeState(session, 'Codex 会话初始化失败')
       session.transport.kill('SIGTERM')
       throw err
     }
@@ -285,6 +296,9 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
 
   protected override async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
     const state = this.state(session)
+    if (!state.threadId) {
+      throw new SessionNotReadyError('Codex 会话尚未就绪')
+    }
     const effectiveModel = this.resolveRawModel(input)
     state.started.clear()
     state.textItems.clear()
@@ -331,7 +345,7 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
   ): Promise<AdapterCompactResult> {
     const state = this.state(session)
     if (!state.threadId) {
-      return { ok: false, message: 'Codex 会话尚未就绪，无法压缩上下文' }
+      throw new SessionNotReadyError('Codex 会话尚未就绪，无法压缩上下文')
     }
     const compactDone = new Promise<AdapterCompactResult>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -355,7 +369,7 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
   }
 
   protected override async dispatchAbort(session: ManagedSession): Promise<void> {
-    const state = this.states.get(session.sessionKey)
+    const state = this.states.get(session)
     if (state) {
       this.cancelPendingPrompts(session, state, true)
     }
@@ -401,7 +415,7 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
   protected override handleProtocolLine(session: ManagedSession, line: string): void {
     let msg: Record<string, unknown>
     try { msg = record(JSON.parse(line)) } catch { return }
-    const state = this.states.get(session.sessionKey)
+    const state = this.states.get(session)
     if (!state) return
     if (msg.id !== undefined && !msg.method) {
       const pending = state.pending.get(String(msg.id))
@@ -562,12 +576,5 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
         session.emit({ type: 'error', runId, message: errMessage || 'Codex 执行失败' })
       }
     }
-  }
-
-  override async disposeSession(sessionKey: string): Promise<void> {
-    const session = this.sessions.get(sessionKey)
-    const state = this.states.get(sessionKey)
-    await super.disposeSession(sessionKey)
-    this.closeState(sessionKey, state, session)
   }
 }
