@@ -5,7 +5,7 @@ import type { BotSkillInfo, GlobalSkillsResult } from '../../shared/ipc'
 import type { HostConfig, ProxyConfig } from '../../shared/types'
 import { normalizeProxyUrl } from '../../shared/network-proxy'
 import { Avatar, AvatarChoices } from './Avatars'
-import type { ConfirmDialogState } from './BotSkillsDialog'
+import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
 
 export interface AppSettingsDialogProps {
@@ -27,7 +27,6 @@ export interface AppSettingsDialogProps {
   onSaveProxy: (next: ProxyConfig) => Promise<unknown>
   onPickDataDir: () => Promise<string | null>
   onChangeDataDir: (nextDir: string, mode: 'move' | 'switch') => Promise<{ ok: boolean; dataDir: string; error?: string }>
-  onRequestConfirm?: (dialog: ConfirmDialogState) => void
 }
 
 export function AppSettingsDialog({
@@ -44,7 +43,6 @@ export function AppSettingsDialog({
   onSaveProxy,
   onPickDataDir,
   onChangeDataDir,
-  onRequestConfirm,
 }: AppSettingsDialogProps) {
   const [profileTab, setProfileTab] = useState<'identity' | 'skills' | 'storage' | 'proxy'>('identity')
   const [globalSkills, setGlobalSkills] = useState<GlobalSkillsResult>({ skillsDir: '', skills: [] })
@@ -101,16 +99,12 @@ export function AppSettingsDialog({
         setGlobalSkillError(err instanceof Error ? err.message : '移除全局技能失败')
       }
     }
-    if (onRequestConfirm) {
-      onRequestConfirm({
-        title: `删除全局技能「${skill.name}」`,
-        description: '将从全局技能库中移除该技能文件，已复制到各 Bot 专属目录的副本不受影响。',
-        confirmLabel: '确认删除',
-        onConfirm: doRemove,
-      })
-    } else {
-      void doRemove()
-    }
+    void confirmAction({
+      title: `删除全局技能「${skill.name}」`,
+      description: '将从全局技能库中移除该技能文件，已复制到各 Bot 专属目录的副本不受影响。',
+      confirmLabel: '确认删除',
+      onConfirm: doRemove,
+    })
   }
 
   const filteredGlobalSkills = useMemo(() => {

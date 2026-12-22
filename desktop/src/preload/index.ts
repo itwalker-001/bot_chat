@@ -31,6 +31,7 @@ const desktopApi: DesktopApi = {
   },
   files: {
     readPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.FILES_READ_PREVIEW, input),
+    download: (input) => ipcRenderer.invoke(IPC_CHANNELS.FILES_DOWNLOAD, input),
   },
   proxy: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PROXY_GET),

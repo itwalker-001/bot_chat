@@ -5,7 +5,7 @@ import '@xterm/xterm/css/xterm.css'
 import { RotateCw, TerminalSquare } from 'lucide-react'
 import type { HostConfig } from '@shared/types'
 import { workingDirLabels, type WorkingDirSource } from '@shared/bot-cwd'
-import type { ConfirmDialogState } from './BotSkillsDialog'
+import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
 
 export function TerminalView({
@@ -18,7 +18,6 @@ export function TerminalView({
   cwd,
   source,
   onFollowBot,
-  onRequestConfirm,
   branch,
   visible = true,
 }: {
@@ -31,7 +30,6 @@ export function TerminalView({
   cwd: string
   source: WorkingDirSource
   onFollowBot: () => Promise<void>
-  onRequestConfirm: (dialog: ConfirmDialogState) => void
   branch?: string
   visible?: boolean
 }) {
@@ -47,7 +45,7 @@ export function TerminalView({
   const [retrySeq, setRetrySeq] = useState(0)
   const [startedCwd, setStartedCwd] = useState(cwd)
   const pendingDirectory = status === 'connected' && startedCwd !== cwd
-  const restart = () => onRequestConfirm({
+  const restart = () => void confirmAction({
     title: '在新目录重启终端？',
     description: `将结束当前终端及其中正在执行的命令，重新进入 ${cwd}。`,
     confirmLabel: '重启终端',

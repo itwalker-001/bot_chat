@@ -18,7 +18,7 @@ import type { UpsertHostInput } from '../../shared/ipc'
 import { canReuseSshCredentials } from '../../shared/ssh-credentials'
 import { normalizeRemoteAgentProxyUrl, normalizeRemoteNoProxy } from '../../shared/network-proxy'
 import type { AuthMethod, HostConfig, Project } from '../../shared/types'
-import type { ConfirmDialogState } from './BotSkillsDialog'
+import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
 
 export interface RemoteHostDialogsProps {
@@ -34,7 +34,6 @@ export interface RemoteHostDialogsProps {
   onToggleHostConnection: (hostId: string) => Promise<void>
   onUpsertHost: (input: UpsertHostInput) => Promise<void>
   onRemoveHost: (hostId: string) => Promise<void>
-  onRequestConfirm: (dialog: ConfirmDialogState) => void
 }
 
 export function RemoteHostDialogs({
@@ -50,7 +49,6 @@ export function RemoteHostDialogs({
   onToggleHostConnection,
   onUpsertHost,
   onRemoveHost,
-  onRequestConfirm,
 }: RemoteHostDialogsProps) {
   const [connHost, setConnHost] = useState('')
   const [connPort, setConnPort] = useState('22')
@@ -277,7 +275,7 @@ export function RemoteHostDialogs({
                             className="remote-host-icon-btn is-danger"
                             aria-label={`删除 ${h.name}`}
                             onClick={() =>
-                              onRequestConfirm({
+                              void confirmAction({
                                 title: `删除远程主机「${h.name}」`,
                                 description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
                                 confirmLabel: '删除主机',

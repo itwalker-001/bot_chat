@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Code2, Copy, Eye, FileCode2, FileText, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
+import { Check, Code2, Copy, Download, Eye, FileCode2, FileText, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
@@ -10,6 +10,7 @@ import { DocumentImage } from './DocumentImage'
 import { highlightCodeToLines } from './code-highlight'
 import { Tooltip } from './Tooltip'
 import { useCopy } from '../hooks/useCopy'
+import { toast } from '../ui'
 
 export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   input: FilePreviewInput
@@ -23,6 +24,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   const [revision, setRevision] = useState(0)
   const [wordWrap, setWordWrap] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const { copied, copy } = useCopy()
   const [activeLine, setActiveLine] = useState<number | null>(null)
   const codeContainerRef = useRef<HTMLDivElement>(null)
@@ -76,6 +78,23 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
     await copy(doc.content)
   }
 
+  async function handleDownload() {
+    if (downloading) return
+    setDownloading(true)
+    try {
+      const res = await window.desktopApi.files.download(request)
+      if (!res.ok) {
+        toast.error(res.error || '下载文件失败')
+      } else if (!res.canceled) {
+        toast.success(`已保存到 ${res.savedPath}`)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setDownloading(false)
+    }
+  }
+
   const isCodeView = Boolean(doc && !doc.imageDataUrl && mode === 'source')
   const lineCount = highlighted?.lines.length ?? 0
 
@@ -123,6 +142,15 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
             <div className="markdown-modes" role="group" aria-label="文件视图">
               <Tooltip content="重新读取"><button type="button" className="icon-btn"  aria-label="重新读取文件"
                 disabled={!result} onClick={() => setRevision((value) => value + 1)}><RotateCw size={15} /></button></Tooltip>
+              <Tooltip content={downloading ? '正在下载…' : '下载文件'}><button
+                type="button"
+                className="icon-btn"
+                aria-label="下载文件"
+                disabled={downloading}
+                onClick={() => void handleDownload()}
+              >
+                {downloading ? <Loader2 size={15} className="spin-icon" /> : <Download size={15} />}
+              </button></Tooltip>
               {isCodeView && (
                 <>
                   <Tooltip content={wordWrap ? '取消自动换行' : '自动换行'}><button

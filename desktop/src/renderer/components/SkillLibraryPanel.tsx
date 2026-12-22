@@ -8,14 +8,12 @@ import {
 import { EMPTY_MESSAGES } from '../store/message-buckets'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import { SkillLibraryView } from './SkillLibraryView'
-import type { ConfirmDialogState } from '../ui'
 
 interface SkillLibraryPanelProps {
-  onRequestConfirm: (dialog: ConfirmDialogState | null) => void
   onOpenUrl: (url: string) => void
 }
 
-export function SkillLibraryPanel({ onRequestConfirm, onOpenUrl }: SkillLibraryPanelProps) {
+export function SkillLibraryPanel({ onOpenUrl }: SkillLibraryPanelProps) {
   const people = useWorkspaceStore((s) => s.people)
   const conversations = useWorkspaceStore((s) => s.conversations)
   const directTabs = useWorkspaceStore((s) => s.directTabs)
@@ -43,7 +41,6 @@ export function SkillLibraryPanel({ onRequestConfirm, onOpenUrl }: SkillLibraryP
       curatorStreamKey={curatorStreamEntry?.[0]}
       availableEngines={availableEngines}
       modelsByEngine={modelsByEngine}
-      onRequestConfirm={onRequestConfirm}
       onEnsureCurator={async () => {
         const res = await useWorkspaceStore.getState().ensureSkillCurator()
         return {

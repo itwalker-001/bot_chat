@@ -1,7 +1,8 @@
+import path from 'node:path'
 import { app, dialog, ipcMain } from 'electron'
 import { IPC_CHANNELS, type FilePreviewInput } from '../../shared/ipc'
 import type { ProxyConfig } from '../../shared/types'
-import { readFilePreview } from '../runtime/file-preview'
+import { downloadPreviewFile, readFilePreview, resolveFilePreviewTarget } from '../runtime/file-preview'
 import { normalizeProxyUrl } from '../../shared/network-proxy'
 import { applyProxyConfig, validateProxyConfig } from '../runtime/proxy'
 import type { IpcRegisterContext } from './context'
@@ -103,5 +104,29 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
       }
     }
     return result
+  })
+
+  ipcMain.handle(IPC_CHANNELS.FILES_DOWNLOAD, async (_ev, input: FilePreviewInput) => {
+    if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
+    const storageHost = getStorageHost()
+    const project = await hostStore.getProject(storageHost, input.projectId)
+    if (!project) return { ok: false, error: '项目不存在' }
+    const execHost = project.hostId ? hostsRegistry.getHost(project.hostId) : storageHost
+    if (!execHost) return { ok: false, error: '项目绑定的主机不存在' }
+    let resolved: { absolutePath: string; remote: boolean }
+    try {
+      resolved = await resolveFilePreviewTarget(input, project.rootPath, execHost, sshPool)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    const defaultName = resolved.absolutePath.split(/[\\/]/).pop() || 'download'
+    const win = getMainWindow()
+    const saveOpts: Electron.SaveDialogOptions = {
+      title: '下载文件',
+      defaultPath: path.join(app.getPath('downloads'), defaultName),
+    }
+    const saveRes = win ? await dialog.showSaveDialog(win, saveOpts) : await dialog.showSaveDialog(saveOpts)
+    if (saveRes.canceled || !saveRes.filePath) return { ok: true, canceled: true }
+    return downloadPreviewFile(resolved.absolutePath, resolved.remote, execHost, sshPool, saveRes.filePath)
   })
 }

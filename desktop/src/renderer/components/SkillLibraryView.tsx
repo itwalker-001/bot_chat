@@ -36,7 +36,7 @@ import {
   type ThinkingLevel,
 } from '../../shared/types'
 import { Avatar } from './Avatars'
-import type { ConfirmDialogState } from './BotSkillsDialog'
+import { confirmAction } from '../ui'
 import { ChatComposer } from './ChatComposer'
 import { ComposerAttachmentsStrip } from './ComposerAttachmentsStrip'
 import { readFileAsBase64 } from './ComposerParts'
@@ -66,7 +66,6 @@ export interface SkillLibraryViewProps {
   curatorStreamKey: string | undefined
   availableEngines: EngineId[]
   modelsByEngine: Record<string, ModelOption[]>
-  onRequestConfirm: (dialog: ConfirmDialogState) => void
   onEnsureCurator: () => Promise<{ bot: Person; conversationId: string; tabId: string } | null>
   onSendCuratorMessage: (
     conversationId: string,
@@ -97,7 +96,6 @@ export function SkillLibraryView({
   curatorStreamKey,
   availableEngines,
   modelsByEngine,
-  onRequestConfirm,
   onEnsureCurator,
   onSendCuratorMessage,
   onStopCurator,
@@ -267,7 +265,7 @@ export function SkillLibraryView({
   }
 
   function handleRequestDelete(skill: BotSkillInfo) {
-    onRequestConfirm({
+    void confirmAction({
       title: `删除全局技能「${skill.displayName || skill.name}」`,
       description: '将从全局技能库中移除该技能文件，已复制到各 Bot 专属目录的副本不受影响。',
       confirmLabel: '确认删除',

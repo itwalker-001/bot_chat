@@ -10,7 +10,7 @@ import type {
   Project,
 } from '@shared/types'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
-import type { ConfirmDialogState } from '../ui'
+import { confirmAction } from '../ui'
 
 export interface UseEntityDialogsParams {
   people: Record<string, Person>
@@ -38,7 +38,6 @@ export function useEntityDialogs({
   const [editingHost, setEditingHost] = useState<HostConfig | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
-  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null)
   const [docModalOpen, setDocModalOpen] = useState(false)
   const [filePreview, setFilePreview] = useState<FilePreviewInput | null>(null)
   const [docModalKind, setDocModalKind] = useState<'soul' | 'memory'>('soul')
@@ -203,7 +202,7 @@ export function useEntityDialogs({
     if (!conversation || conversation.kind !== 'group') return
     const targetId = conversation.id
     const targetName = conversation.name
-    setConfirmDialog({
+    void confirmAction({
       title: `解散群聊「${targetName}」？`,
       description: '解散后该群的聊天记录与路由快照将被永久清除，无法恢复。',
       confirmLabel: '确认解散',
@@ -242,7 +241,7 @@ export function useEntityDialogs({
     if (!people[activeBotId]) return
     const targetId = activeBotId
     const targetName = people[activeBotId].name
-    setConfirmDialog({
+    void confirmAction({
       title: `删除 Bot「${targetName}」？`,
       description: '删除后该 Bot 的私聊记录、多开标签、SOUL.md / MEMORY.md 与群成员关系都会一并移除。',
       confirmLabel: '确认删除',
@@ -266,8 +265,6 @@ export function useEntityDialogs({
     setEditingHost,
     createOpen,
     setCreateOpen,
-    confirmDialog,
-    setConfirmDialog,
     docModalOpen,
     setDocModalOpen,
     filePreview,

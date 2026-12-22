@@ -24,7 +24,7 @@ import type {
   GitDiscardItem,
   GitStatusSummary,
 } from '../../shared/git-changes'
-import type { ConfirmDialogState } from './BotSkillsDialog'
+import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
 
 export interface GitChangesSidebarProps {
@@ -41,7 +41,6 @@ export interface GitChangesSidebarProps {
   onStagePaths: (paths: string[]) => Promise<void>
   onUnstagePaths: (paths: string[]) => Promise<void>
   onDiscardItems: (items: GitDiscardItem[]) => Promise<void>
-  onRequestConfirm: (dialog: ConfirmDialogState) => void
 }
 
 export function getGitEntryKey(entry: Pick<GitChangeEntry, 'area' | 'path'>): string {
@@ -192,7 +191,6 @@ export function GitChangesSidebar({
   onStagePaths,
   onUnstagePaths,
   onDiscardItems,
-  onRequestConfirm,
 }: GitChangesSidebarProps) {
   const [viewMode, setViewMode] = useState<'list' | 'tree'>('list')
   const [filterOpen, setFilterOpen] = useState(false)
@@ -268,7 +266,7 @@ export function GitChangesSidebar({
 
   const confirmDiscard = (items: GitDiscardItem[], label: string) => {
     const hasUntracked = items.some((i) => i.area === 'untracked')
-    onRequestConfirm({
+    void confirmAction({
       title: hasUntracked ? '确认放弃或删除文件？' : '确认放弃改动？',
       description: `${label}。此操作无法撤销，未提交的内容将被永久清除。`,
       confirmLabel: hasUntracked ? '确认清除' : '放弃改动',

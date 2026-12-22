@@ -30,7 +30,7 @@ import type {
 } from '../../shared/types'
 import { ActivityWave, Avatar, AvatarChoices, GroupAvatar, accessories } from './Avatars'
 import { BotProfileTextField } from './BotProfileTextField'
-import type { ConfirmDialogState } from './BotSkillsDialog'
+import { confirmAction } from '../ui'
 import { BotWorkingDirField } from './BotWorkingDirField'
 import { BotDirectoryStatus } from './BotDirectoryStatus'
 import { formatToolPolicySummary } from './ToolPolicyDialog'
@@ -73,7 +73,6 @@ export interface DetailsSidebarProps {
   onOpenDocModal: (kind: 'soul' | 'memory') => void
   onOpenSkillsModal: (botId: string) => void
   onOpenToolPolicyModal: () => void
-  onRequestConfirm: (dialog: ConfirmDialogState) => void
 }
 
 export function DetailsSidebar({
@@ -113,7 +112,6 @@ export function DetailsSidebar({
   onOpenDocModal,
   onOpenSkillsModal,
   onOpenToolPolicyModal,
-  onRequestConfirm,
 }: DetailsSidebarProps) {
   const [favQuery, setFavQuery] = useState('')
   const [favScope, setFavScope] = useState<'bot' | 'project'>('bot')
@@ -295,7 +293,7 @@ export function DetailsSidebar({
                           className="group-artifact-action-btn is-danger"
                           aria-label={`移除群产物 ${art.title}`}
                           onClick={() => {
-                            onRequestConfirm({
+                            void confirmAction({
                               title: `移除群产物「${art.title}」？`,
                               description: '移除后该产物将从当前群产物列表中清除，不影响底层代码或文件。',
                               confirmLabel: '确认移除',

@@ -23,7 +23,7 @@ import { AppSettingsDialog } from './AppSettingsDialog'
 import { BotSkillsDialog } from './BotSkillsDialog'
 import { RemoteHostDialogs } from './RemoteHostDialogs'
 import { WorkspaceEntityDialogs, type WorkspaceEntityDialogsProps } from './WorkspaceEntityDialogs'
-import { ConfirmDialog, ConfirmHost, ToastHost, type ConfirmDialogState } from '../ui'
+import { ConfirmHost, ToastHost, confirmAction } from '../ui'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 
 export interface AppModalsProps {
@@ -43,9 +43,7 @@ export interface AppModalsProps {
   logoError: string
   onReadLogo: (file: File | undefined, onRead: (value: string) => void) => void
 
-  // Confirm & file preview
-  confirmDialog: ConfirmDialogState | null
-  setConfirmDialog: Dispatch<SetStateAction<ConfirmDialogState | null>>
+  // File preview
   filePreview: FilePreviewInput | null
   setFilePreview: Dispatch<SetStateAction<FilePreviewInput | null>>
   openFileInPreview: (input: FilePreviewInput) => void
@@ -121,8 +119,6 @@ export function AppModals({
   proxy,
   logoError,
   onReadLogo,
-  confirmDialog,
-  setConfirmDialog,
   filePreview,
   setFilePreview,
   openFileInPreview,
@@ -172,7 +168,6 @@ export function AppModals({
 
   return (
     <>
-      <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
       <ConfirmHost />
       <ToastHost />
 
@@ -223,7 +218,7 @@ export function AppModals({
             setBotSkillsById((prev) => ({ ...prev, [targetBotId]: next.skills }))
           }}
           onRequestRemoveSkill={(skill) => {
-            setConfirmDialog({
+            void confirmAction({
               title: `卸载技能「${skill.name}」`,
               description: `将从 ${people[activeBotId].name} 的专属目录中移除该技能文件，且不影响其他 Bot。`,
               confirmLabel: '确认卸载',
@@ -260,7 +255,7 @@ export function AppModals({
         onAddRemoteHost={openConnectModal}
         onEditRemoteHost={openEditHostModal}
         onRemoveRemoteHost={(h) =>
-          setConfirmDialog({
+          void confirmAction({
             title: `删除远程主机「${h.name}」`,
             description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
             confirmLabel: '删除主机',
@@ -290,7 +285,7 @@ export function AppModals({
         onAddRemoteHost={openConnectModal}
         onEditRemoteHost={openEditHostModal}
         onRemoveRemoteHost={(h) =>
-          setConfirmDialog({
+          void confirmAction({
             title: `删除远程主机「${h.name}」`,
             description: '删除后，已绑定该主机的项目将自动回退为本机目录，不会删除任何本地聊天记录。',
             confirmLabel: '删除主机',
@@ -309,7 +304,7 @@ export function AppModals({
           const targetId = activeProject.id
           const targetName = activeProject.name
           setProjectSettingsOpen(false)
-          setConfirmDialog({
+          void confirmAction({
             title: `删除项目「${targetName}」？`,
             description: '将删除该项目空间下的项目群聊、项目标签与本项目独立 Bot，Bot 库不会受影响。',
             confirmLabel: '确认删除',
@@ -346,7 +341,6 @@ export function AppModals({
         onToggleHostConnection={(hostId) => store.toggleHostConnection(hostId)}
         onUpsertHost={(input) => store.upsertHost(input)}
         onRemoveHost={(hostId) => store.removeHost(hostId)}
-        onRequestConfirm={setConfirmDialog}
       />
 
       {/* Adapter Settings Dialog */}
@@ -391,7 +385,6 @@ export function AppModals({
         onSaveProxy={(next) => store.saveProxy(next)}
         onPickDataDir={() => store.pickDataDir()}
         onChangeDataDir={(nextDir, mode) => store.changeDataDir(nextDir, mode)}
-        onRequestConfirm={setConfirmDialog}
       />
 
       {directTabs.map((tab) => {
@@ -421,7 +414,6 @@ export function AppModals({
             cwd={cwd}
             source={source}
             onFollowBot={() => setTabDirectory(tab)}
-            onRequestConfirm={setConfirmDialog}
             branch={tab.branch}
           />
         )

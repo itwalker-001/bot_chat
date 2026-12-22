@@ -36,7 +36,7 @@ import { INITIAL_RENDER_WINDOW, useChatScrollAndShortcuts } from './hooks/useCha
 import { useEntityDialogs } from './hooks/useEntityDialogs'
 import { SessionHistoryView } from './components/SessionHistoryView'
 import { useBtw } from './components/BtwPanel'
-import { toast } from './ui'
+import { confirmAction, toast } from './ui'
 import { ConversationSidebar } from './components/ConversationSidebar'
 import { DetailsSidebar } from './components/DetailsSidebar'
 import { GitChangesSidebar } from './components/GitChangesSidebar'
@@ -442,36 +442,35 @@ export default function App() {
     setSessionHistoryOpen: tabs.setSessionHistoryOpen,
   })
 
-  function handleRequestCompactContext(convId: string, tab: DirectTab, botId: string) {
+  async function handleRequestCompactContext(convId: string, tab: DirectTab, botId: string) {
     if (compactingTabs[tab.id]) return
-    dialogs.setConfirmDialog({
+    const ok = await confirmAction({
       title: '手动压缩上下文',
       description: '将对当前会话的历史上下文进行压缩摘要以释放上下文窗口，不会删除左侧聊天记录。确定现在压缩吗？',
       confirmLabel: '确认压缩',
       confirmTone: 'primary',
-      onConfirm: async () => {
-        setCompactingTabs((prev) => ({ ...prev, [tab.id]: true }))
-        composer.setSendWarning('')
-        try {
-          const res = await window.desktopApi.chat.compact({
-            conversationId: convId,
-            projectId: tab.projectId ?? activeProjectId,
-            botId,
-            tabId: tab.id,
-          })
-          if (res.ok) toast.success(res.message)
-          else toast.warning(res.message)
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : String(err))
-        } finally {
-          setCompactingTabs((prev) => {
-            const next = { ...prev }
-            delete next[tab.id]
-            return next
-          })
-        }
-      },
     })
+    if (!ok) return
+    setCompactingTabs((prev) => ({ ...prev, [tab.id]: true }))
+    composer.setSendWarning('')
+    try {
+      const res = await window.desktopApi.chat.compact({
+        conversationId: convId,
+        projectId: tab.projectId ?? activeProjectId,
+        botId,
+        tabId: tab.id,
+      })
+      if (res.ok) toast.success(res.message)
+      else toast.warning(res.message)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCompactingTabs((prev) => {
+        const next = { ...prev }
+        delete next[tab.id]
+        return next
+      })
+    }
   }
 
   async function syncDirectReplyToGroup(targetGroupId: string, botName: string, message: Message) {
@@ -634,7 +633,7 @@ export default function App() {
           />
 
           {dialogs.skillLibraryOpen ? (
-            <SkillLibraryPanel onRequestConfirm={dialogs.setConfirmDialog} onOpenUrl={browser.openUrlInPreview} />
+            <SkillLibraryPanel onOpenUrl={browser.openUrlInPreview} />
           ) : (
             <>
               <ConversationSidebar
@@ -925,7 +924,6 @@ export default function App() {
                 onStagePaths={git.handleStageGitPaths}
                 onUnstagePaths={git.handleUnstageGitPaths}
                 onDiscardItems={git.handleDiscardGitItems}
-                onRequestConfirm={dialogs.setConfirmDialog}
               />
 
               {tabs.directoryPicker && (
@@ -989,7 +987,6 @@ export default function App() {
                   void dialogs.refreshBotSkills(botId)
                 }}
                 onOpenToolPolicyModal={() => dialogs.setToolPolicyModalOpen(true)}
-                onRequestConfirm={dialogs.setConfirmDialog}
               />
             </>
           )}
@@ -1010,8 +1007,6 @@ export default function App() {
             proxy={proxy}
             logoError={dialogs.logoError}
             onReadLogo={dialogs.readLogo}
-            confirmDialog={dialogs.confirmDialog}
-            setConfirmDialog={dialogs.setConfirmDialog}
             filePreview={dialogs.filePreview}
             setFilePreview={dialogs.setFilePreview}
             openFileInPreview={browser.openFileInPreview}

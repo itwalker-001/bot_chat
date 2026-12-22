@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Maximize2, Minimize2, X } from 'lucide-react'
 import { cn } from './cn'
 import { Button, IconButton } from './Button'
+import { toast } from './Toast'
 
 export type DialogSize = 'sm' | 'md' | 'lg' | 'wide'
 
@@ -130,15 +131,23 @@ export function ConfirmDialog({
               loading={submitting}
               onClick={() => {
                 if (!dialog) return
-                const res = dialog.onConfirm()
-                if (res && typeof (res as Promise<void>).then === 'function') {
-                  setSubmitting(true)
-                  void (res as Promise<void>)
-                    .finally(() => {
-                      setSubmitting(false)
-                      onClose()
-                    })
-                } else {
+                try {
+                  const res = dialog.onConfirm()
+                  if (res && typeof (res as Promise<void>).then === 'function') {
+                    setSubmitting(true)
+                    void (res as Promise<void>)
+                      .catch((err) => {
+                        toast.error(err instanceof Error ? err.message : String(err))
+                      })
+                      .finally(() => {
+                        setSubmitting(false)
+                        onClose()
+                      })
+                  } else {
+                    onClose()
+                  }
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : String(err))
                   onClose()
                 }
               }}
@@ -159,6 +168,8 @@ export interface ConfirmOptions {
   confirmLabel?: string
   cancelLabel?: string
   confirmTone?: 'danger' | 'primary'
+  /** Optional async/sync action executed inside the dialog with loading state before closing. */
+  onConfirm?: () => void | Promise<void>
 }
 
 type PendingConfirm = {
@@ -206,7 +217,19 @@ export function ConfirmHost() {
         pending
           ? {
               ...pending.options,
-              onConfirm: () => finish(true),
+              onConfirm: async () => {
+                if (pending.options.onConfirm) {
+                  try {
+                    await pending.options.onConfirm()
+                    finish(true)
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : String(err))
+                    finish(false)
+                  }
+                } else {
+                  finish(true)
+                }
+              },
             }
           : null
       }

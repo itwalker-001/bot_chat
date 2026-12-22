@@ -351,6 +351,11 @@ export interface ToggleFavoriteMessageInput {
   attachments?: MessageAttachment[]
 }
 
+export type FileDownloadResult =
+  | { ok: true; savedPath: string; canceled?: false }
+  | { ok: true; canceled: true }
+  | { ok: false; error: string }
+
 export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'window:toggleMaximize',
@@ -365,6 +370,7 @@ export const IPC_CHANNELS = {
   STORAGE_PICK_DIR: 'storage:pickDir',
   STORAGE_CHANGE_DIR: 'storage:changeDir',
   FILES_READ_PREVIEW: 'files:readPreview',
+  FILES_DOWNLOAD: 'files:download',
 
   PROXY_GET: 'proxy:get',
   PROXY_SET: 'proxy:set',
@@ -490,6 +496,7 @@ export interface DesktopApi {
   }
   files: {
     readPreview(input: FilePreviewInput): Promise<FilePreviewResult>
+    download(input: FilePreviewInput): Promise<FileDownloadResult>
   }
   proxy: {
     get(): Promise<ProxyConfig>

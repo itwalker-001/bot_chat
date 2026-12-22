@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { FileText, Plus, Trash2 } from 'lucide-react'
+import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
 
 export function WikiPages({
@@ -97,7 +98,14 @@ export function WikiPages({
   }
 
   async function removePage() {
-    if (selected === 'MEMORY.md' || !window.confirm(`删除 ${selected}？`)) return
+    if (selected === 'MEMORY.md') return
+    const ok = await confirmAction({
+      title: `删除记忆页面「${selected}」？`,
+      description: '删除后该页面内容及 MEMORY.md 中的对应索引条目将被移除，无法恢复。',
+      confirmLabel: '确认删除',
+      confirmTone: 'danger',
+    })
+    if (!ok) return
     try {
       const index = await window.desktopApi.workspace.readWikiPage(scope, id, 'MEMORY.md')
       const updated = index.split('\n').filter((line) => !line.includes(`](${selected})`)).join('\n')
