@@ -292,7 +292,7 @@ export function SimpleProjectSidebar({
           aria-pressed={sessionHistoryOpen}
           onClick={onToggleSessionHistory}
         >
-          <History size={13} />
+          <History size={14} />
           <span>历史归档</span>
         </button>
       </div>
