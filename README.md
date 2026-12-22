@@ -1,5 +1,7 @@
 # BotChat 使用教程
 
+> **新用户推荐入口（v0.10.0+）**：Bot Chat 默认以轻量化 **Chat 模式** 启动。首次使用请先阅读 **[新用户上手指南（Chat 模式）](docs/ONBOARDING_CHAT_MODE.md)**，5 分钟完成配置并开聊；需要多 Bot 协作与群聊时可参考下方完整教程。
+
 本文面向 Bot Chat 桌面版的日常使用。Bot Chat 将项目、Bot、私聊会话和群聊放在同一个工作区中；Bot 通过本机或 SSH 主机上已安装并完成配置的 CLI 运行。
 
 下方截图取自隔离的示例工作区。SSH 地址使用不可连接的示例域名，截图不包含可用凭据。
@@ -190,4 +192,4 @@ Pi 配置写入目标主机的 `~/.pi/agent/models.json`，其中 API Key 以明
 
 ---
 
-更多架构与开发说明见 [DEVELOPMENT.md](docs/DEVELOPMENT.md) 和 [TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。原型的交互说明见 [prototype/README.md](prototype/README.md)，其中部分功能只是演示，不代表桌面版行为。
+更多文档见 [新用户上手指南（Chat 模式）](docs/ONBOARDING_CHAT_MODE.md)、[DEVELOPMENT.md](docs/DEVELOPMENT.md) 和 [TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。原型的交互说明见 [prototype/README.md](prototype/README.md)，其中部分功能只是演示，不代表桌面版行为。
