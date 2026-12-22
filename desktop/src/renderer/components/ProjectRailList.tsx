@@ -22,6 +22,15 @@ interface DragState {
 }
 
 const DRAG_THRESHOLD_PX = 5
+const AVATAR_TONE_COUNT = 6
+
+function getProjectTone(seed: string): number {
+  let hash = 0
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0
+  }
+  return hash % AVATAR_TONE_COUNT
+}
 
 export function ProjectRailList({
   projects,
@@ -189,7 +198,8 @@ export function ProjectRailList({
                 }
               }}
               type="button"
-              className={`rail-project-btn ${p.logo ? 'has-logo' : ''} ${activeProjectId === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''} ${isDragging ? 'is-dragging' : ''}`}
+              className={`rail-project-btn ${p.logo ? 'has-logo' : 'has-initials'} ${activeProjectId === p.id ? 'active' : ''} ${isStreaming ? 'is-streaming' : ''} ${isDragging ? 'is-dragging' : ''}`}
+              data-tone={p.logo ? undefined : getProjectTone(p.name || p.id)}
               aria-label={p.name}
               onPointerDown={(e) => startDragSession(e, p, index)}
               onKeyDown={(e) => handleKeyDown(e, index)}
@@ -221,7 +231,8 @@ export function ProjectRailList({
         draggingProject &&
         createPortal(
           <div
-            className={`rail-project-btn rail-project-ghost ${draggingProject.logo ? 'has-logo' : ''}`}
+            className={`rail-project-btn rail-project-ghost ${draggingProject.logo ? 'has-logo' : 'has-initials'}`}
+            data-tone={draggingProject.logo ? undefined : getProjectTone(draggingProject.name || draggingProject.id)}
             style={{
               left: `${dragState.ghostLeft}px`,
               top: `${dragState.ghostTop}px`,

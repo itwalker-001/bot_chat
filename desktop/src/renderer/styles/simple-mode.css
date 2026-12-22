@@ -90,19 +90,27 @@
 }
 
 .simple-session-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  max-width: 0;
-  overflow: hidden;
+  padding-left: 14px;
+  border-radius: 0 6px 6px 0;
+  background: linear-gradient(90deg, transparent, var(--bg-hover) 14px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease, max-width 120ms ease;
+  transition: opacity 120ms ease;
+}
+
+.simple-session-row.active .simple-session-actions {
+  background: linear-gradient(90deg, transparent, var(--bg-active) 14px);
 }
 
 .simple-session-row:hover .simple-session-actions,
 .simple-session-row:focus-within .simple-session-actions {
-  max-width: 48px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -153,7 +161,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 0 16px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid transparent;
   background: var(--bg-app);
 }
 

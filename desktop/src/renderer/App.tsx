@@ -683,19 +683,14 @@ export default function App() {
     />
   )
 
-  const titlebarProjectLabel = isSimpleMode
-    ? `${activeProject?.kind === 'general' ? '通用对话' : activeProject?.name ?? 'Bot Chat'} · 简洁模式`
-    : dialogs.skillLibraryOpen
-      ? '技能库'
-      : activeProject?.name
-
   return (
     <PeopleContext.Provider value={people}>
       <div className="app-shell">
         <AppTitlebar
           isMac={isMac}
           winMaximized={winMaximized}
-          projectLabel={titlebarProjectLabel}
+          uiMode={uiMode}
+          onToggleUiMode={() => void handleSwitchUiMode(isSimpleMode ? 'bot' : 'simple')}
         />
         <div className="app">
           <AppRail
@@ -706,7 +701,6 @@ export default function App() {
             skillLibraryOpen={!isSimpleMode && dialogs.skillLibraryOpen}
             theme={theme}
             appVersion={appVersion}
-            onToggleUiMode={() => void handleSwitchUiMode(isSimpleMode ? 'bot' : 'simple')}
             onSelectProject={isSimpleMode ? (pid) => void handleSimpleSelectProject(pid) : undefined}
             onSetSkillLibraryOpen={dialogs.setSkillLibraryOpen}
             onOpenCreateProject={() => dialogs.setCreateProjectOpen(true)}

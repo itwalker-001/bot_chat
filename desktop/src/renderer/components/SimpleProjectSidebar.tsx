@@ -83,7 +83,7 @@ export function SimpleProjectSidebar({
             <Tooltip content={pathTitle}>
               <span className="app-caption project-path-caption">
                 {isGeneral ? (
-                  '通用对话'
+                  '不绑定项目目录'
                 ) : pHost?.kind === 'remote' ? (
                   <span className="project-remote-caption">
                     <span className={`host-live-dot ${pHost.status}`} />
@@ -168,7 +168,7 @@ export function SimpleProjectSidebar({
         {activeProject?.kind === 'project' && (
           <button type="button" className="project-memory-pill" onClick={onOpenProjectMemory}>
             <FileText size={13} />
-            <span>项目记忆 · MEMORY.md</span>
+            <span>项目共享记忆 · MEMORY.md</span>
             <small>查看</small>
           </button>
         )}
