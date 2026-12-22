@@ -123,6 +123,7 @@ export interface ManagedSession {
   stderrTail: string[]
   externalSessionId?: string
   lastContextTokens?: number
+  lastContextUsage?: SessionContextUsage
   exactContextReportedRunId?: string
 }
 
@@ -381,6 +382,7 @@ export abstract class BaseAgentAdapter {
       source,
       updatedAt: Date.now(),
     }
+    session.lastContextUsage = usage
     session.emit({ type: 'context_usage', runId: session.activeRunId ?? undefined, usage })
   }
 
@@ -652,6 +654,20 @@ export abstract class BaseAgentAdapter {
       }
       throw err
     }
+  }
+
+  canCompact(): boolean {
+    return this.supportsManualCompact()
+  }
+
+  hasAliveSession(sessionKey: string): boolean {
+    const existing = this.sessions.get(sessionKey)
+    return Boolean(existing && existing.transport.isAlive())
+  }
+
+  getSessionContextUsage(sessionKey: string): SessionContextUsage | undefined {
+    const existing = this.sessions.get(sessionKey)
+    return existing?.lastContextUsage
   }
 
   async compactSession(input: AdapterCompactInput, emit: (event: AgentEvent) => void): Promise<AdapterCompactResult> {

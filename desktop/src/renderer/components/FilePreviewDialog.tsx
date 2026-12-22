@@ -1,16 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
+import { File as PierreFile, Virtualizer, WorkerPoolContextProvider, type FileContents, type SelectedLineRange } from '@pierre/diffs/react'
+import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Code2, Copy, Download, Eye, FileCode2, FileText, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
+import { Check, Code2, Copy, Download, ExternalLink, Eye, FileCode2, FileText, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import { DocumentImage } from './DocumentImage'
-import { highlightCodeToLines } from './code-highlight'
+import { detectCodeLanguage } from './code-highlight'
+import { ImageLightbox } from './ImageLightbox'
+import { PanZoomImageViewer } from './PanZoomImageViewer'
 import { Tooltip } from './Tooltip'
 import { useCopy } from '../hooks/useCopy'
 import { toast } from '../ui'
+
+const FILE_WORKER_POOL_OPTIONS = {
+  workerFactory: () => new DiffWorker(),
+  poolSize: 1,
+  totalASTLRUCacheSize: 10,
+}
+
+const FILE_HIGHLIGHTER_OPTIONS = {
+  theme: {
+    dark: 'github-dark-default' as const,
+    light: 'github-light-default' as const,
+  },
+}
+
+function readDocumentThemeMode(): 'light' | 'dark' {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+}
 
 export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   input: FilePreviewInput
@@ -26,24 +47,43 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   const [fullscreen, setFullscreen] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const { copied, copy } = useCopy()
-  const [activeLine, setActiveLine] = useState<number | null>(null)
-  const codeContainerRef = useRef<HTMLDivElement>(null)
+  const [selectedLines, setSelectedLines] = useState<SelectedLineRange | null>(null)
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(readDocumentThemeMode)
+  const scrolledTargetLineRef = useRef<string | null>(null)
   const onOpenUrlRef = useRef(onOpenUrl)
   onOpenUrlRef.current = onOpenUrl
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const doc = result?.ok ? result : null
+
+  useEffect(() => {
+    const root = document.documentElement
+    const observer = new MutationObserver(() => {
+      setThemeMode(readDocumentThemeMode())
+    })
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     let cancelled = false
     setResult(null)
-    setActiveLine(null)
+    setSelectedLines(null)
+    scrolledTargetLineRef.current = null
     void window.desktopApi.files.readPreview(request).then((next) => {
       if (cancelled) return
-      if (next.ok && next.previewUrl) {
+      if (next.ok && next.previewUrl && /\.pdf$/i.test(next.path)) {
         onOpenUrlRef.current(next.previewUrl)
+        onCloseRef.current()
         return
       }
-      setMode(next.ok && !next.imageDataUrl && (!next.markdown || next.line) ? 'source' : 'preview')
-      setActiveLine(next.ok && next.line ? next.line : null)
+      const isRichPreviewable = next.ok && !next.imageDataUrl && (
+        next.markdown ||
+        /\.html?$/i.test(next.path) ||
+        /\.svg$/i.test(next.path)
+      )
+      setMode(isRichPreviewable && !next.line ? 'preview' : 'source')
+      setSelectedLines(next.ok && next.line ? { start: next.line, end: next.line } : null)
       setResult(next)
     }).catch((error: unknown) => {
       if (!cancelled) setResult({ ok: false, error: error instanceof Error ? error.message : String(error) })
@@ -59,19 +99,71 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   }
   const filePath = doc?.path ?? pendingPath
   const fileName = filePath.split(/[\\/]/).pop() || filePath
+  const isHtmlDoc = Boolean(doc && !doc.imageDataUrl && /\.html?$/i.test(doc.path))
+  const isSvgDoc = Boolean(doc && !doc.imageDataUrl && /\.svg$/i.test(doc.path))
+  const supportsPreviewToggle = Boolean(doc && !doc.imageDataUrl && (doc.markdown || isHtmlDoc || isSvgDoc))
 
-  const highlighted = useMemo(() => {
+  const [svgBlobUrl, setSvgBlobUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!isSvgDoc || !doc) {
+      setSvgBlobUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(new Blob([doc.content], { type: 'image/svg+xml' }))
+    setSvgBlobUrl(url)
+    return () => {
+      URL.revokeObjectURL(url)
+    }
+  }, [isSvgDoc, doc])
+
+  const langLabel = useMemo(() => detectCodeLanguage(filePath).label, [filePath])
+  const lineCount = useMemo(() => {
+    if (!doc || doc.imageDataUrl || mode !== 'source') return 0
+    if (doc.content.length === 0) return 0
+    return doc.content.replace(/\r\n/g, '\n').split('\n').length
+  }, [doc, mode])
+
+  const pierreFile: FileContents | null = useMemo(() => {
     if (!doc || doc.imageDataUrl || mode !== 'source') return null
-    return highlightCodeToLines(doc.content, filePath)
+    return {
+      name: filePath,
+      contents: doc.content,
+    }
   }, [doc, filePath, mode])
 
-  useEffect(() => {
-    if (!doc?.line || mode !== 'source' || !codeContainerRef.current) return
-    const target = codeContainerRef.current.querySelector<HTMLElement>(`[data-line="${doc.line}"]`)
-    if (target) {
-      target.scrollIntoView({ block: 'center' })
-    }
-  }, [doc, mode, highlighted])
+  const handlePostRender = useCallback(
+    (node: HTMLElement) => {
+      if (!doc?.line) return
+      const key = `${doc.path}:${doc.line}:${revision}`
+      if (scrolledTargetLineRef.current === key) return
+      const target =
+        node.shadowRoot?.querySelector<HTMLElement>(`[data-line="${doc.line}"]`) ??
+        node.querySelector<HTMLElement>(`[data-line="${doc.line}"]`)
+      if (target) {
+        scrolledTargetLineRef.current = key
+        target.scrollIntoView({ block: 'center' })
+      }
+    },
+    [doc?.line, doc?.path, revision],
+  )
+
+  const pierreOptions = useMemo(
+    () => ({
+      theme: {
+        dark: 'github-dark-default' as const,
+        light: 'github-light-default' as const,
+      },
+      themeType: themeMode,
+      overflow: wordWrap ? ('wrap' as const) : ('scroll' as const),
+      disableFileHeader: true,
+      enableLineSelection: true,
+      onLineSelected: (range: SelectedLineRange | null) => {
+        setSelectedLines(range)
+      },
+      onPostRender: handlePostRender,
+    }),
+    [themeMode, wordWrap, handlePostRender],
+  )
 
   async function handleCopy() {
     if (!doc || doc.imageDataUrl) return
@@ -96,7 +188,24 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   }
 
   const isCodeView = Boolean(doc && !doc.imageDataUrl && mode === 'source')
-  const lineCount = highlighted?.lines.length ?? 0
+  const selectedLineSummary = selectedLines
+    ? selectedLines.start === selectedLines.end
+      ? ` · 第 ${selectedLines.start} 行`
+      : ` · 第 ${Math.min(selectedLines.start, selectedLines.end)}–${Math.max(selectedLines.start, selectedLines.end)} 行`
+    : ''
+
+  if (result?.ok && result.imageDataUrl) {
+    return (
+      <ImageLightbox
+        src={result.imageDataUrl}
+        name={fileName}
+        filePath={filePath}
+        downloading={downloading}
+        onDownload={() => void handleDownload()}
+        onClose={onClose}
+      />
+    )
+  }
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -128,11 +237,11 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
           </div>
           <div className="doc-dialog-toolbar">
             <div className="file-preview-meta">
-              {isCodeView && highlighted ? (
+              {isCodeView ? (
                 <>
-                  <span className="file-preview-lang-badge">{highlighted.label}</span>
+                  <span className="file-preview-lang-badge">{langLabel}</span>
                   <span className="file-preview-label">
-                    {lineCount} 行{activeLine ? ` · 第 ${activeLine} 行` : ''}
+                    {lineCount} 行{selectedLineSummary}
                   </span>
                 </>
               ) : (
@@ -172,7 +281,22 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                   </button></Tooltip>
                 </>
               )}
-              {doc?.markdown && (
+              {isHtmlDoc && doc?.previewUrl && (
+                <Tooltip content="在右侧内置浏览器打开">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="在右侧内置浏览器打开"
+                    onClick={() => {
+                      onOpenUrl(doc.previewUrl!)
+                      onClose()
+                    }}
+                  >
+                    <ExternalLink size={15} />
+                  </button>
+                </Tooltip>
+              )}
+              {supportsPreviewToggle && (
                 <>
                   <Tooltip content="预览"><button type="button" className={mode === 'preview' ? 'selected-tool' : ''}
                      aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button></Tooltip>
@@ -190,14 +314,9 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                 <p>{result.error}</p>
                 <button type="button" className="button-secondary" onClick={() => setRevision((value) => value + 1)}>重试</button>
               </div>
-            ) : result.imageDataUrl ? (
-              <div className="file-image-preview">
-                <DocumentImage src={request.href} alt={fileName} dataUrl={result.imageDataUrl} />
-              </div>
-            ) : mode === 'source' && highlighted ? (
+            ) : mode === 'source' && pierreFile ? (
               <div
-                ref={codeContainerRef}
-                className={`code-viewer${wordWrap ? ' is-wrapped' : ''}`}
+                className="file-pierre-viewer"
                 role="region"
                 aria-label={`${fileName} 源码（只读）`}
                 tabIndex={0}
@@ -205,39 +324,41 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                 {result.content.length === 0 ? (
                   <div className="code-viewer-empty">空文件</div>
                 ) : (
-                  <table className="code-viewer-table">
-                    <tbody>
-                      {highlighted.lines.map((lineHtml, idx) => {
-                        const lineNo = idx + 1
-                        const isHighlightedLine = activeLine === lineNo
-                        return (
-                          <tr
-                            key={lineNo}
-                            data-line={lineNo}
-                            className={`code-viewer-row${isHighlightedLine ? ' is-active' : ''}`}
-                          >
-                            <td className="code-viewer-gutter">
-                              <button
-                                type="button"
-                                className="code-viewer-line-btn"
-                                onClick={() => setActiveLine((prev) => (prev === lineNo ? null : lineNo))}
-                                aria-label={`第 ${lineNo} 行`}
-                              >
-                                {lineNo}
-                              </button>
-                            </td>
-                            <td className="code-viewer-cell">
-                              <code
-                                className="code-viewer-line hljs"
-                                dangerouslySetInnerHTML={{ __html: lineHtml || '\u00a0' }}
-                              />
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
+                  <WorkerPoolContextProvider
+                    poolOptions={FILE_WORKER_POOL_OPTIONS}
+                    highlighterOptions={FILE_HIGHLIGHTER_OPTIONS}
+                  >
+                    <Virtualizer className="file-pierre-virtualizer">
+                      <PierreFile
+                        file={pierreFile}
+                        options={pierreOptions}
+                        selectedLines={selectedLines}
+                      />
+                    </Virtualizer>
+                  </WorkerPoolContextProvider>
                 )}
+              </div>
+            ) : isHtmlDoc ? (
+              <div className="file-html-preview">
+                {result.previewUrl ? (
+                  <webview
+                    key={`${result.previewUrl}:${revision}`}
+                    className="file-html-webview"
+                    src={result.previewUrl}
+                    partition="persist:preview"
+                  />
+                ) : (
+                  <iframe
+                    title={fileName}
+                    className="file-html-webview"
+                    srcDoc={result.content}
+                    sandbox="allow-scripts"
+                  />
+                )}
+              </div>
+            ) : isSvgDoc && svgBlobUrl ? (
+              <div className="file-image-preview">
+                <PanZoomImageViewer src={svgBlobUrl} alt={fileName} />
               </div>
             ) : (
               <div className="markdown-preview doc-dialog-preview">

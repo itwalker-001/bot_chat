@@ -947,6 +947,9 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       if (type !== 'result') {
         return
       }
+    } else if (type === 'system' && msg.subtype === 'compact_boundary') {
+      session.emit({ type: 'status_notice', runId, text: 'Claude Code 已自动压缩上下文' })
+      return
     }
 
     if (type === 'control_request' && typeof msg.request_id === 'string' && msg.request && typeof msg.request === 'object') {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Check, Copy, X } from 'lucide-react'
+import { Check, Copy, Download, Loader2, X } from 'lucide-react'
+import { PanZoomImageViewer } from './PanZoomImageViewer'
 import { Tooltip } from './Tooltip'
 
 async function copyImageToClipboard(dataUrl: string): Promise<boolean> {
@@ -33,7 +34,21 @@ async function copyImageToClipboard(dataUrl: string): Promise<boolean> {
   }
 }
 
-export function ImageLightbox({ src, name, onClose }: { src: string; name?: string; onClose: () => void }) {
+export function ImageLightbox({
+  src,
+  name,
+  filePath,
+  downloading = false,
+  onDownload,
+  onClose,
+}: {
+  src: string
+  name?: string
+  filePath?: string
+  downloading?: boolean
+  onDownload?: () => void
+  onClose: () => void
+}) {
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<number | null>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
@@ -70,7 +85,6 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name?: stri
           }}
           onClick={(e) => {
             e.stopPropagation()
-            if (e.target === e.currentTarget) onClose()
           }}
           onKeyDown={(e) => {
             e.stopPropagation()
@@ -81,22 +95,53 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name?: stri
           }}
         >
           <Dialog.Title className="visually-hidden">{name || '图片预览'}</Dialog.Title>
+          {(name || filePath) && (
+            <Tooltip content={filePath || name || ''}>
+              <div className="image-lightbox-title">
+                <strong>{name || filePath}</strong>
+                {filePath && filePath !== name && <span>{filePath}</span>}
+              </div>
+            </Tooltip>
+          )}
           <Tooltip content="关闭 (Esc)" side="bottom">
             <Dialog.Close className="image-lightbox-close" aria-label="关闭预览">
               <X size={18} />
             </Dialog.Close>
           </Tooltip>
-          <img className="image-lightbox-img" src={src} alt={name || '图片预览'} />
-          <div className="image-lightbox-bar">
-            <Tooltip content="复制图片 (Ctrl/Cmd+C)"><button
-              type="button"
-              className={`image-lightbox-copy-btn${copied ? ' copied' : ''}`}
-              onClick={() => void handleCopyImage()}
-            >
-              {copied ? <Check size={15} /> : <Copy size={15} />}
-              <span>{copied ? '已复制到剪贴板' : '复制图片'}</span>
-            </button></Tooltip>
-          </div>
+          <PanZoomImageViewer
+            src={src}
+            alt={name || '图片预览'}
+            variant="lightbox"
+            enableKeyboardZoom
+            onBackdropClick={onClose}
+            extraControls={
+              <>
+                <Tooltip content="复制图片 (Ctrl/Cmd+C)">
+                  <button
+                    type="button"
+                    className={`image-lightbox-copy-btn${copied ? ' copied' : ''}`}
+                    onClick={() => void handleCopyImage()}
+                  >
+                    {copied ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copied ? '已复制' : '复制图片'}</span>
+                  </button>
+                </Tooltip>
+                {onDownload && (
+                  <Tooltip content={downloading ? '正在下载…' : '下载图片'}>
+                    <button
+                      type="button"
+                      className="lightbox-tool-btn is-labeled"
+                      disabled={downloading}
+                      onClick={onDownload}
+                    >
+                      {downloading ? <Loader2 size={14} className="spin-icon" /> : <Download size={14} />}
+                      <span>下载</span>
+                    </button>
+                  </Tooltip>
+                )}
+              </>
+            }
+          />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

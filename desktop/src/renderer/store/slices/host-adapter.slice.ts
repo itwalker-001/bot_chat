@@ -1,8 +1,10 @@
 import {
+  DEFAULT_AUTO_COMPACT_CONFIG,
   DEFAULT_PROJECT_ID,
   DEFAULT_PROXY_CONFIG,
   ENABLED_ENGINES,
   directConvId,
+  type AutoCompactConfig,
   type EngineId,
   type HostConfig,
   type HostDbSnapshot,
@@ -29,6 +31,7 @@ export interface HostAdapterSlice {
   defaultDataDir: string
   appVersion: string
   proxy: ProxyConfig
+  autoCompact: AutoCompactConfig
   hosts: HostConfig[]
   activeHostId: string
   modelsByEngine: Record<string, ModelOption[]>
@@ -56,6 +59,7 @@ export interface HostAdapterSlice {
   pickDataDir(): Promise<string | null>
   changeDataDir(nextDir: string, mode: 'move' | 'switch'): Promise<{ ok: boolean; dataDir: string; error?: string }>
   saveProxy(config: ProxyConfig): Promise<ProxyConfig>
+  saveAutoCompact(config: AutoCompactConfig): Promise<AutoCompactConfig>
 }
 
 let ipcCleanups: Array<() => void> = []
@@ -67,6 +71,7 @@ export const createHostAdapterSlice: WorkspaceSlice<HostAdapterSlice> = (set, ge
   defaultDataDir: '',
   appVersion: '',
   proxy: { ...DEFAULT_PROXY_CONFIG },
+  autoCompact: { ...DEFAULT_AUTO_COMPACT_CONFIG },
   hosts: [],
   activeHostId: 'local',
   modelsByEngine: {},
@@ -252,9 +257,10 @@ export const createHostAdapterSlice: WorkspaceSlice<HostAdapterSlice> = (set, ge
 
   async init() {
     const api = window.desktopApi
-    const [storageInfo, proxyConfig, hostList] = await Promise.all([
+    const [storageInfo, proxyConfig, autoCompactConfig, hostList] = await Promise.all([
       api.storage.getInfo(),
       api.proxy.get(),
+      api.autoCompact.get(),
       api.hosts.list(),
     ])
     const snapshot = await api.workspace.load('local')
@@ -263,6 +269,7 @@ export const createHostAdapterSlice: WorkspaceSlice<HostAdapterSlice> = (set, ge
       defaultDataDir: storageInfo.defaultDataDir,
       appVersion: storageInfo.appVersion,
       proxy: proxyConfig,
+      autoCompact: autoCompactConfig,
       hosts: hostList.hosts,
       activeHostId: 'local',
       ready: true,
@@ -389,6 +396,12 @@ export const createHostAdapterSlice: WorkspaceSlice<HostAdapterSlice> = (set, ge
     for (const eng of available.length ? available : ENABLED_ENGINES) {
       void get().refreshModels(eng)
     }
+    return saved
+  },
+
+  async saveAutoCompact(config) {
+    const saved = await window.desktopApi.autoCompact.set(config)
+    set({ autoCompact: saved })
     return saved
   },
 

@@ -20,6 +20,7 @@ import type {
 import type {
   ArtifactRef,
   AuthMethod,
+  AutoCompactConfig,
   BotPaneState,
   ContextScope,
   Conversation,
@@ -375,6 +376,9 @@ export const IPC_CHANNELS = {
   PROXY_GET: 'proxy:get',
   PROXY_SET: 'proxy:set',
 
+  AUTO_COMPACT_GET: 'autoCompact:get',
+  AUTO_COMPACT_SET: 'autoCompact:set',
+
   HOSTS_LIST: 'hosts:list',
   HOSTS_SWITCH: 'hosts:switch',
   HOSTS_UPSERT: 'hosts:upsert',
@@ -501,6 +505,10 @@ export interface DesktopApi {
   proxy: {
     get(): Promise<ProxyConfig>
     set(config: ProxyConfig): Promise<ProxyConfig>
+  }
+  autoCompact: {
+    get(): Promise<AutoCompactConfig>
+    set(config: AutoCompactConfig): Promise<AutoCompactConfig>
   }
   hosts: {
     list(): Promise<{ hosts: HostConfig[]; activeHostId: string }>

@@ -5,6 +5,7 @@ import type { BotSkillInfo, FilePreviewInput } from '@shared/ipc'
 import {
   DEFAULT_PROJECT_ID,
   engineNames,
+  type AutoCompactConfig,
   type DirectTab,
   type HostConfig,
   type Person,
@@ -41,6 +42,7 @@ export interface AppModalsProps {
   dataDir: string
   defaultDataDir: string
   proxy: ProxyConfig
+  autoCompact: AutoCompactConfig
   logoError: string
   onReadLogo: (file: File | undefined, onRead: (value: string) => void) => void
 
@@ -119,6 +121,7 @@ export function AppModals({
   dataDir,
   defaultDataDir,
   proxy,
+  autoCompact,
   logoError,
   onReadLogo,
   filePreview,
@@ -383,10 +386,12 @@ export function AppModals({
         dataDir={dataDir}
         defaultDataDir={defaultDataDir}
         proxy={proxy}
+        autoCompact={autoCompact}
         logoError={logoError}
         onReadLogo={onReadLogo}
         onUpdateActiveHostProfile={(patch) => store.updateActiveHostProfile(patch)}
         onSaveProxy={(next) => store.saveProxy(next)}
+        onSaveAutoCompact={(next) => store.saveAutoCompact(next)}
         onPickDataDir={() => store.pickDataDir()}
         onChangeDataDir={(nextDir, mode) => store.changeDataDir(nextDir, mode)}
       />

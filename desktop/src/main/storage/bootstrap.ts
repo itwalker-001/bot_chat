@@ -1,7 +1,13 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from '../../shared/types'
+import {
+  DEFAULT_AUTO_COMPACT_CONFIG,
+  DEFAULT_PROXY_CONFIG,
+  normalizeAutoCompactConfig,
+  type AutoCompactConfig,
+  type ProxyConfig,
+} from '../../shared/types'
 import { expandTilde } from '../runtime/path-resolver'
 import { proxyUrlHasCredentials } from '../../shared/network-proxy'
 import type { SecretCipher } from './hosts-registry'
@@ -13,6 +19,7 @@ export interface BootstrapConfig {
   dataDir: string
   version: number
   proxy?: StoredProxyConfig
+  autoCompact?: AutoCompactConfig
 }
 
 const MIGRATE_FILES = ['hosts.json', 'cli-relays.json'] as const
@@ -28,6 +35,7 @@ export class BootstrapStorage {
   private readonly defaultDataDir: string
   private currentDataDir: string
   private currentProxy: ProxyConfig = { ...DEFAULT_PROXY_CONFIG }
+  private currentAutoCompact: AutoCompactConfig = { ...DEFAULT_AUTO_COMPACT_CONFIG }
 
   private readonly cipher?: SecretCipher
   private needsProxyRewrite = false
@@ -68,6 +76,9 @@ export class BootstrapStorage {
                 : DEFAULT_PROXY_CONFIG.noProxy,
           }
         }
+        if (parsed.autoCompact && typeof parsed.autoCompact === 'object') {
+          this.currentAutoCompact = normalizeAutoCompactConfig(parsed.autoCompact)
+        }
         if (parsed.dataDir && typeof parsed.dataDir === 'string') {
           const resolved = path.resolve(parsed.dataDir)
           fs.mkdirSync(resolved, { recursive: true })
@@ -83,15 +94,29 @@ export class BootstrapStorage {
     return fallback
   }
 
-  private writeBootstrap(dataDir: string, proxy: ProxyConfig = this.currentProxy): void {
+  private writeBootstrap(
+    dataDir: string,
+    proxy: ProxyConfig = this.currentProxy,
+    autoCompact: AutoCompactConfig = this.currentAutoCompact,
+  ): void {
     const tmp = `${this.bootstrapPath}.tmp`
     const stored: StoredProxyConfig =
       this.cipher && proxyUrlHasCredentials(proxy.url)
         ? { ...proxy, url: '', encryptedUrl: this.cipher.encrypt(proxy.url) }
         : proxy
-    const payload: BootstrapConfig = { dataDir, version: 1, proxy: stored }
+    const payload: BootstrapConfig = { dataDir, version: 1, proxy: stored, autoCompact }
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8')
     fs.renameSync(tmp, this.bootstrapPath)
+  }
+
+  getAutoCompact(): AutoCompactConfig {
+    return { ...this.currentAutoCompact }
+  }
+
+  setAutoCompact(next: Partial<AutoCompactConfig>): AutoCompactConfig {
+    this.currentAutoCompact = normalizeAutoCompactConfig(next)
+    this.writeBootstrap(this.currentDataDir, this.currentProxy, this.currentAutoCompact)
+    return this.getAutoCompact()
   }
 
   getProxy(): ProxyConfig {

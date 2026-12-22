@@ -37,6 +37,10 @@ const desktopApi: DesktopApi = {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PROXY_GET),
     set: (config) => ipcRenderer.invoke(IPC_CHANNELS.PROXY_SET, config),
   },
+  autoCompact: {
+    get: () => ipcRenderer.invoke(IPC_CHANNELS.AUTO_COMPACT_GET),
+    set: (config) => ipcRenderer.invoke(IPC_CHANNELS.AUTO_COMPACT_SET, config),
+  },
   hosts: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_LIST),
     switch: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_SWITCH, hostId),

@@ -1130,30 +1130,133 @@
   position: fixed;
   inset: 0;
   z-index: 301;
-  display: grid;
-  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
-  place-items: center;
-  gap: 12px;
-  padding: 56px 16px 16px;
-  cursor: zoom-out;
+  display: flex;
+  flex-direction: column;
   -webkit-app-region: no-drag;
+  outline: none;
+}
+.image-lightbox-title {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 2;
+  max-width: min(60vw, 560px);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(24, 24, 27, 0.72);
+  backdrop-filter: blur(8px);
+  color: #f4f4f5;
+  pointer-events: auto;
+}
+.image-lightbox-title strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.image-lightbox-title span {
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.68);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .image-lightbox-img {
-  grid-area: 1 / 1;
   display: block;
-  min-width: 0;
-  min-height: 0;
-  max-width: 100%;
-  max-height: 100%;
+  max-width: calc(100vw - 64px);
+  max-height: calc(100vh - 140px);
   object-fit: contain;
   border-radius: 6px;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-  cursor: default;
+  transform-origin: center center;
+  will-change: transform;
+  cursor: grab;
+}
+.pan-zoom-viewer.is-lightbox {
+  background: transparent;
+}
+.pan-zoom-stage.is-lightbox {
+  background: transparent;
+  background-image: none;
+  padding: 56px 24px 80px;
+  cursor: zoom-out;
+}
+.pan-zoom-stage.is-lightbox.is-dragging,
+.pan-zoom-stage.is-lightbox.is-dragging .image-lightbox-img {
+  cursor: grabbing;
+}
+.pan-zoom-lightbox-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(24, 24, 27, 0.82);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  color: #f4f4f5;
+}
+.pan-zoom-lightbox-bar .pan-zoom-pct {
+  color: #f4f4f5;
+}
+.pan-zoom-lightbox-bar .pan-zoom-meta {
+  color: rgba(244, 244, 245, 0.72);
+}
+.pan-zoom-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.pan-zoom-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lightbox-tool-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+.lightbox-tool-btn.is-labeled {
+  padding: 0 11px;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+}
+.lightbox-tool-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+.lightbox-tool-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
 }
 .image-lightbox-close {
   position: absolute;
-  top: 12px;
+  top: 14px;
   right: 16px;
+  z-index: 2;
   width: 36px;
   height: 36px;
   border-radius: 999px;
@@ -1171,27 +1274,20 @@
   background: rgba(39, 39, 42, 0.92);
   border-color: rgba(255, 255, 255, 0.34);
 }
-.image-lightbox-bar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: default;
-}
 .image-lightbox-copy-btn {
-  height: 38px;
-  padding: 0 18px;
+  height: 28px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.9);
   background: #ffffff;
   color: #18181b;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 5px;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .image-lightbox-copy-btn:hover {

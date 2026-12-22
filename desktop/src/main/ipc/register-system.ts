@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { app, dialog, ipcMain } from 'electron'
 import { IPC_CHANNELS, type FilePreviewInput } from '../../shared/ipc'
-import type { ProxyConfig } from '../../shared/types'
+import type { AutoCompactConfig, ProxyConfig } from '../../shared/types'
 import { downloadPreviewFile, readFilePreview, resolveFilePreviewTarget } from '../runtime/file-preview'
 import { normalizeProxyUrl } from '../../shared/network-proxy'
 import { applyProxyConfig, validateProxyConfig } from '../runtime/proxy'
@@ -85,6 +85,12 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
     return saved
   })
 
+  // Auto-compaction (global app preference, applies to both local and remote hosts)
+  ipcMain.handle(IPC_CHANNELS.AUTO_COMPACT_GET, () => bootstrap.getAutoCompact())
+  ipcMain.handle(IPC_CHANNELS.AUTO_COMPACT_SET, (_ev, next: Partial<AutoCompactConfig>) =>
+    bootstrap.setAutoCompact(next),
+  )
+
   // File & HTML/PDF Preview
   ipcMain.handle(IPC_CHANNELS.FILES_READ_PREVIEW, async (_ev, input: FilePreviewInput) => {
     if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
@@ -94,11 +100,13 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
     const execHost = project.hostId ? hostsRegistry.getHost(project.hostId) : storageHost
     if (!execHost) return { ok: false, error: '项目绑定的主机不存在' }
     const result = await readFilePreview(input, project.rootPath, execHost, sshPool)
-    if (result.ok && ((/\.html?$/i.test(result.path) && !result.line) || /\.pdf$/i.test(result.path))) {
+    if (result.ok && (/\.html?$/i.test(result.path) || /\.pdf$/i.test(result.path))) {
       try {
         const url = await ctx.services.htmlPreview.open(execHost, result.path, project.rootPath)
         const hashIndex = input.href.indexOf('#')
-        return { ...result, previewUrl: url + (hashIndex >= 0 ? input.href.slice(hashIndex) : '') }
+        const rawHash = hashIndex >= 0 ? input.href.slice(hashIndex) : ''
+        const preserveHash = rawHash && !/^#L\d+/i.test(rawHash) ? rawHash : ''
+        return { ...result, previewUrl: url + preserveHash }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }

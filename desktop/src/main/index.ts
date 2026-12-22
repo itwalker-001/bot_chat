@@ -221,6 +221,7 @@ app.whenReady().then(() => {
     hostStore,
     fileStore,
     registry: adapterRegistry,
+    getAutoCompactConfig: () => bootstrap.getAutoCompact(),
     emitScoped: (ev) => sendToRenderer(IPC_CHANNELS.CHAT_AGENT_EVENT, ev),
     onProjectMemorySynced: (ev) => sendToRenderer(IPC_CHANNELS.WORKSPACE_PROJECT_MEMORY_CHANGED, ev),
     onBotDocSynced: (ev) => sendToRenderer(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, ev),

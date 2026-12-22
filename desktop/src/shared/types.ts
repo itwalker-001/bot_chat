@@ -28,6 +28,32 @@ export const DEFAULT_PROXY_CONFIG: ProxyConfig = {
   noProxy: 'localhost,127.0.0.1,::1',
 }
 
+export interface AutoCompactConfig {
+  enabled: boolean
+  /** Trigger auto-compaction before sending the next turn when context usage reaches this percentage (50-95). */
+  thresholdPct: number
+}
+
+export const MIN_AUTO_COMPACT_THRESHOLD_PCT = 50
+export const MAX_AUTO_COMPACT_THRESHOLD_PCT = 95
+
+export const DEFAULT_AUTO_COMPACT_CONFIG: AutoCompactConfig = {
+  enabled: true,
+  thresholdPct: 80,
+}
+
+export function normalizeAutoCompactConfig(raw?: Partial<AutoCompactConfig> | null): AutoCompactConfig {
+  const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_AUTO_COMPACT_CONFIG.enabled
+  const rawThreshold = typeof raw?.thresholdPct === 'number' && Number.isFinite(raw.thresholdPct)
+    ? Math.round(raw.thresholdPct)
+    : DEFAULT_AUTO_COMPACT_CONFIG.thresholdPct
+  const thresholdPct = Math.min(
+    MAX_AUTO_COMPACT_THRESHOLD_PCT,
+    Math.max(MIN_AUTO_COMPACT_THRESHOLD_PCT, rawThreshold),
+  )
+  return { enabled, thresholdPct }
+}
+
 export interface HostConfig {
   id: string
   name: string

@@ -91,7 +91,9 @@ export function ConversationSidebar({
       <div className="sidebar-top">
         <div className="section-title">
           <div className="project-header-meta">
-            <span className="app-name">{activeProject?.name ?? 'Bot Chat'}</span>
+            <Tooltip content={activeProject?.name ?? 'Bot Chat'}>
+              <span className="app-name">{activeProject?.name ?? 'Bot Chat'}</span>
+            </Tooltip>
             <Tooltip content={pathTitle}><span className="app-caption project-path-caption" >
               {activeProject?.kind === 'general' ? (
                 'Bot 库'

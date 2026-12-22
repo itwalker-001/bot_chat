@@ -491,6 +491,8 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
         const pc = state.pendingCompact
         state.pendingCompact = undefined
         pc.resolve({ ok: true, message: '上下文压缩完成' })
+      } else {
+        session.emit({ type: 'status_notice', runId, text: 'Codex 已自动压缩上下文' })
       }
     } else if (method === 'turn/completed') {
       const status = str(record(params.turn).status)

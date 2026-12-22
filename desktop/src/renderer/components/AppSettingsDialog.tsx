@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Check, FolderOpen, FolderPlus, HardDrive, Library, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react'
-import type { BotSkillInfo, GlobalSkillsResult } from '../../shared/ipc'
-import type { HostConfig, ProxyConfig } from '../../shared/types'
+import { Check, FolderOpen, HardDrive, Upload, X } from 'lucide-react'
+import {
+  MAX_AUTO_COMPACT_THRESHOLD_PCT,
+  MIN_AUTO_COMPACT_THRESHOLD_PCT,
+  type AutoCompactConfig,
+  type HostConfig,
+  type ProxyConfig,
+} from '../../shared/types'
 import { normalizeProxyUrl } from '../../shared/network-proxy'
 import { Avatar, AvatarChoices } from './Avatars'
-import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
 
 export interface AppSettingsDialogProps {
@@ -16,6 +20,7 @@ export interface AppSettingsDialogProps {
   dataDir: string
   defaultDataDir: string
   proxy: ProxyConfig
+  autoCompact: AutoCompactConfig
   logoError: string
   onReadLogo: (file: File | undefined, onRead: (value: string) => void) => void
   onUpdateActiveHostProfile: (patch: {
@@ -25,6 +30,7 @@ export interface AppSettingsDialogProps {
     profileAvatarSeed?: string
   }) => Promise<void>
   onSaveProxy: (next: ProxyConfig) => Promise<unknown>
+  onSaveAutoCompact: (next: AutoCompactConfig) => Promise<unknown>
   onPickDataDir: () => Promise<string | null>
   onChangeDataDir: (nextDir: string, mode: 'move' | 'switch') => Promise<{ ok: boolean; dataDir: string; error?: string }>
 }
@@ -37,19 +43,20 @@ export function AppSettingsDialog({
   dataDir,
   defaultDataDir,
   proxy,
+  autoCompact,
   logoError,
   onReadLogo,
   onUpdateActiveHostProfile,
   onSaveProxy,
+  onSaveAutoCompact,
   onPickDataDir,
   onChangeDataDir,
 }: AppSettingsDialogProps) {
-  const [profileTab, setProfileTab] = useState<'identity' | 'skills' | 'storage' | 'proxy'>('identity')
-  const [globalSkills, setGlobalSkills] = useState<GlobalSkillsResult>({ skillsDir: '', skills: [] })
-  const [globalSkillsLoading, setGlobalSkillsLoading] = useState(false)
-  const [globalSkillQuery, setGlobalSkillQuery] = useState('')
-  const [globalSkillNotice, setGlobalSkillNotice] = useState('')
-  const [globalSkillError, setGlobalSkillError] = useState('')
+  const [profileTab, setProfileTab] = useState<'identity' | 'chat' | 'storage' | 'proxy'>('identity')
+  const [autoCompactEnabled, setAutoCompactEnabled] = useState(autoCompact.enabled)
+  const [autoCompactThreshold, setAutoCompactThreshold] = useState(autoCompact.thresholdPct)
+  const [autoCompactSaving, setAutoCompactSaving] = useState(false)
+  const [autoCompactNotice, setAutoCompactNotice] = useState('')
   const [proxyEnabled, setProxyEnabled] = useState(false)
   const [proxyUrlDraft, setProxyUrlDraft] = useState('')
   const [proxyNoProxyDraft, setProxyNoProxyDraft] = useState('localhost,127.0.0.1,::1')
@@ -61,75 +68,20 @@ export function AppSettingsDialog({
   const [storageNotice, setStorageNotice] = useState('')
   const [storageError, setStorageError] = useState('')
 
-  async function refreshGlobalSkills() {
-    setGlobalSkillsLoading(true)
-    try {
-      const res = await window.desktopApi.workspace.listGlobalSkills()
-      setGlobalSkills(res)
-    } catch {
-      setGlobalSkills({ skillsDir: '', skills: [] })
-    } finally {
-      setGlobalSkillsLoading(false)
-    }
-  }
-
-  async function handleImportGlobalSkill() {
-    setGlobalSkillNotice('')
-    setGlobalSkillError('')
-    try {
-      const res = await window.desktopApi.workspace.importGlobalSkill()
-      setGlobalSkills({ skillsDir: res.skillsDir, skills: res.skills })
-      if (!res.canceled && res.imported) {
-        setGlobalSkillNotice(`已导入「${res.imported.name}」到全局技能库`)
-      }
-    } catch (err) {
-      setGlobalSkillError(err instanceof Error ? err.message : '导入技能失败')
-    }
-  }
-
-  function handleRequestRemoveGlobalSkill(skill: BotSkillInfo) {
-    const doRemove = async () => {
-      setGlobalSkillNotice('')
-      setGlobalSkillError('')
-      try {
-        const res = await window.desktopApi.workspace.removeGlobalSkill(skill.path)
-        setGlobalSkills(res)
-        setGlobalSkillNotice(`已从全局技能库移除「${skill.name}」`)
-      } catch (err) {
-        setGlobalSkillError(err instanceof Error ? err.message : '移除全局技能失败')
-      }
-    }
-    void confirmAction({
-      title: `删除全局技能「${skill.name}」`,
-      description: '将从全局技能库中移除该技能文件，已复制到各 Bot 专属目录的副本不受影响。',
-      confirmLabel: '确认删除',
-      onConfirm: doRemove,
-    })
-  }
-
-  const filteredGlobalSkills = useMemo(() => {
-    const q = globalSkillQuery.trim().toLowerCase()
-    if (!q) return globalSkills.skills
-    return globalSkills.skills.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
-    )
-  }, [globalSkills.skills, globalSkillQuery])
-
   useEffect(() => {
     if (!open) return
     setProfileTab('identity')
     setDataDirDraft(dataDir)
+    setAutoCompactEnabled(autoCompact.enabled)
+    setAutoCompactThreshold(autoCompact.thresholdPct)
+    setAutoCompactNotice('')
     setProxyEnabled(proxy.enabled)
     setProxyUrlDraft(proxy.url)
     setProxyNoProxyDraft(proxy.noProxy || 'localhost,127.0.0.1,::1')
     setProxyNotice('')
     setStorageNotice('')
     setStorageError('')
-    setGlobalSkillQuery('')
-    setGlobalSkillNotice('')
-    setGlobalSkillError('')
-    void refreshGlobalSkills()
-  }, [open, dataDir, proxy.enabled, proxy.url, proxy.noProxy])
+  }, [open, dataDir, proxy.enabled, proxy.url, proxy.noProxy, autoCompact.enabled, autoCompact.thresholdPct])
 
   const hasPendingStorageChange = Boolean(dataDirDraft.trim()) && dataDirDraft.trim() !== dataDir
 
@@ -189,7 +141,7 @@ export function AppSettingsDialog({
                 {appVersion && <span className="app-version-pill">v{appVersion}</span>}
               </Dialog.Title>
               <Dialog.Description>
-                管理个人资料、全局技能库、本地数据存储与网络代理。
+                管理个人资料、对话压缩策略、本地数据存储与网络代理。
               </Dialog.Description>
             </div>
             <Dialog.Close className="icon-btn" aria-label="关闭" disabled={storageSaving}>
@@ -207,15 +159,16 @@ export function AppSettingsDialog({
             </button>
             <button
               role="tab"
-              aria-selected={profileTab === 'skills'}
-              className={profileTab === 'skills' ? 'tab-active' : ''}
+              aria-selected={profileTab === 'chat'}
+              className={profileTab === 'chat' ? 'tab-active' : ''}
               onClick={() => {
-                setProfileTab('skills')
-                setGlobalSkillError('')
-                void refreshGlobalSkills()
+                setAutoCompactEnabled(autoCompact.enabled)
+                setAutoCompactThreshold(autoCompact.thresholdPct)
+                setAutoCompactNotice('')
+                setProfileTab('chat')
               }}
             >
-              全局技能库 ({globalSkills.skills.length})
+              对话
             </button>
             <button
               role="tab"
@@ -295,90 +248,99 @@ export function AppSettingsDialog({
                 }
               />
             </div>
-          ) : profileTab === 'skills' ? (
-            <div className="global-skills-panel">
-              <div className="identity-host-banner">
-                <Library size={14} />
+          ) : profileTab === 'chat' ? (
+            <div className="proxy-panel">
+              <p className="host-panel-desc">
+                全局对话偏好，同时适用于本地与远程主机。达到阈值后会在下一轮发送前自动压缩历史上下文，释放上下文窗口且不删除聊天记录（支持 Pi、Claude Code、Codex、Antigravity；Gemini CLI 自动跳过）。
+              </p>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoCompactEnabled}
+                className={`proxy-switch-card ${autoCompactEnabled ? 'is-on' : ''}`}
+                onClick={() => {
+                  setAutoCompactEnabled((v) => !v)
+                  setAutoCompactNotice('')
+                }}
+              >
                 <span>
-                  全局技能库跨项目与主机复用；各 Bot 可在「专属 Skills」弹窗中自选复制副本，互不影响。
+                  <strong>下一轮发送前自动压缩上下文</strong>
+                  <small>仅在当前会话上下文窗口已知且超过阈值时触发</small>
                 </span>
-              </div>
-              <div className="skills-path-bar">
-                <Tooltip content={globalSkills.skillsDir}>
-                  <code>{globalSkills.skillsDir || '正在读取路径…'}</code>
-                </Tooltip>
-                <button
-                  type="button"
-                  className="button-secondary skills-refresh-btn"
-                  onClick={() => void handleImportGlobalSkill()}
-                >
-                  <FolderPlus size={13} />
-                  导入 Skill
-                </button>
-                <button
-                  type="button"
-                  className="button-secondary skills-refresh-btn"
-                  onClick={() => void window.desktopApi.workspace.openGlobalSkillsDir()}
-                >
-                  <FolderOpen size={13} />
-                  打开目录
-                </button>
-                <button
-                  type="button"
-                  className="button-secondary skills-refresh-btn"
-                  disabled={globalSkillsLoading}
-                  onClick={() => void refreshGlobalSkills()}
-                >
-                  <RefreshCw size={13} className={globalSkillsLoading ? 'spin-icon' : ''} />
-                  刷新
-                </button>
-              </div>
-              <div className="skills-search-bar">
-                <Search size={13} />
+                <span className="switch-track" aria-hidden="true">
+                  <span className="switch-thumb" />
+                </span>
+              </button>
+              <div className={`proxy-field-group ${autoCompactEnabled ? '' : 'is-disabled'}`}>
+                <div className="compact-threshold-head">
+                  <label className="field-label" htmlFor="auto-compact-threshold">
+                    触发阈值
+                  </label>
+                  <span className="compact-threshold-value">{autoCompactThreshold}%</span>
+                </div>
                 <input
-                  type="text"
-                  placeholder="搜索全局技能名称或描述…"
-                  value={globalSkillQuery}
-                  onChange={(e) => setGlobalSkillQuery(e.target.value)}
+                  id="auto-compact-threshold"
+                  type="range"
+                  className="compact-threshold-slider"
+                  min={MIN_AUTO_COMPACT_THRESHOLD_PCT}
+                  max={MAX_AUTO_COMPACT_THRESHOLD_PCT}
+                  step={5}
+                  disabled={!autoCompactEnabled || autoCompactSaving}
+                  value={autoCompactThreshold}
+                  onChange={(e) => {
+                    setAutoCompactThreshold(Number(e.target.value))
+                    setAutoCompactNotice('')
+                  }}
                 />
+                <div className="compact-preset-row" role="group" aria-label="快捷阈值">
+                  {[70, 80, 85, 90].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`compact-preset-btn ${autoCompactThreshold === preset ? 'is-active' : ''}`}
+                      disabled={!autoCompactEnabled || autoCompactSaving}
+                      onClick={() => {
+                        setAutoCompactThreshold(preset)
+                        setAutoCompactNotice('')
+                      }}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
+                </div>
               </div>
-              {globalSkillNotice && <div className="skills-inline-notice">{globalSkillNotice}</div>}
-              {globalSkillError && <div className="skills-inline-error">{globalSkillError}</div>}
-              <div className="skills-list global-skills-list">
-                {filteredGlobalSkills.length > 0 ? (
-                  filteredGlobalSkills.map((skill) => (
-                    <div key={skill.path} className="skill-item-card">
-                      <div className="skill-item-head">
-                        <strong>{skill.name}</strong>
-                        <div className="skill-item-actions">
-                          <span className="skill-badge">全局可复用</span>
-                          <Tooltip content={`从全局技能库删除 ${skill.name}`}>
-                            <button
-                              type="button"
-                              className="icon-btn skill-delete-btn"
-                              onClick={() => handleRequestRemoveGlobalSkill(skill)}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </Tooltip>
-                        </div>
-                      </div>
-                      {skill.description && <p>{skill.description}</p>}
-                      <code>{skill.path}</code>
-                    </div>
-                  ))
-                ) : globalSkills.skills.length > 0 ? (
-                  <div className="skills-empty">
-                    <p>未找到匹配的全局 Skill。</p>
-                  </div>
-                ) : (
-                  <div className="skills-empty">
-                    <p>全局技能库暂为空。</p>
-                    <small>
-                      点击「导入 Skill」选择包含 <code>SKILL.md</code> 的技能目录，或点击「打开目录」直接放入技能文件夹。
-                    </small>
-                  </div>
-                )}
+              <div className="proxy-action-row">
+                {autoCompactNotice ? <span className="proxy-inline-notice">{autoCompactNotice}</span> : <span />}
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={autoCompactSaving}
+                  onClick={async () => {
+                    setAutoCompactSaving(true)
+                    setAutoCompactNotice('')
+                    try {
+                      await onSaveAutoCompact({
+                        enabled: autoCompactEnabled,
+                        thresholdPct: autoCompactThreshold,
+                      })
+                      setAutoCompactNotice(
+                        autoCompactEnabled
+                          ? `已保存：上下文达到 ${autoCompactThreshold}% 时将在下一轮发送前自动压缩`
+                          : '已关闭自动压缩（仍可点击底部 Ctx 手动压缩）',
+                      )
+                    } catch (err) {
+                      setAutoCompactNotice(
+                        err instanceof Error
+                          ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+                          : String(err),
+                      )
+                    } finally {
+                      setAutoCompactSaving(false)
+                    }
+                  }}
+                >
+                  {autoCompactSaving ? '保存中…' : '保存对话设置'}
+                </button>
               </div>
             </div>
           ) : profileTab === 'proxy' ? (

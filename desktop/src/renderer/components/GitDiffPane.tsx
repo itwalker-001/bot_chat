@@ -21,6 +21,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GitChangeEntry, GitFileDiffResult } from '../../shared/git-changes'
 import { DiffLineStats, getGitEntryKey } from './GitChangesSidebar'
+import { GitImageDiffView } from './GitImageDiffView'
 import { Tooltip } from './Tooltip'
 
 const AUTO_EXPAND_THRESHOLD = 5
@@ -156,20 +157,11 @@ const PierreDiffContent = memo(function PierreDiffContent({
 
   if (diff.kind === 'image') {
     return (
-      <div className="git-image-diff">
-        {diff.oldImageDataUrl && (
-          <div className="git-image-diff-card is-old">
-            <div className="git-image-diff-label">修改前</div>
-            <img src={diff.oldImageDataUrl} alt={`${diff.path} (before)`} />
-          </div>
-        )}
-        {diff.newImageDataUrl && (
-          <div className="git-image-diff-card is-new">
-            <div className="git-image-diff-label">修改后</div>
-            <img src={diff.newImageDataUrl} alt={`${diff.path} (after)`} />
-          </div>
-        )}
-      </div>
+      <GitImageDiffView
+        path={diff.path}
+        oldImageDataUrl={diff.oldImageDataUrl}
+        newImageDataUrl={diff.newImageDataUrl}
+      />
     )
   }
 

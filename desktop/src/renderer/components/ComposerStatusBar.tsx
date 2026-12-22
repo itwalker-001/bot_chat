@@ -162,6 +162,7 @@ export const ComposerStatusBar = memo(function ComposerStatusBar({
   const quotaSnapshot = useWorkspaceStore((s) => (quotaKey ? s.quotaByKey[quotaKey] : undefined))
   const rawContextUsage = useWorkspaceStore((s) => (tabId ? s.contextUsageByTab[tabId] : undefined))
   const statusRefreshTick = useWorkspaceStore((s) => s.statusRefreshTick)
+  const autoCompact = useWorkspaceStore((s) => s.autoCompact)
   const refreshGitBranch = useWorkspaceStore((s) => s.refreshGitBranch)
   const refreshQuota = useWorkspaceStore((s) => s.refreshQuota)
 
@@ -267,11 +268,19 @@ export const ComposerStatusBar = memo(function ComposerStatusBar({
         <div className="composer-status-quota">
           {contextSummary && (
             <Tooltip
-              content={
+              content={[
+                contextSummary.tooltip,
+                autoCompact.enabled
+                  ? `自动压缩：已开启（≥${autoCompact.thresholdPct}% 发送前触发）`
+                  : '自动压缩：已关闭',
                 onCompactContext
-                  ? `${contextSummary.tooltip}\n\n${compactingContext ? '正在压缩上下文…' : '点击可手动压缩上下文'}`
-                  : contextSummary.tooltip
-              }
+                  ? compactingContext
+                    ? '正在压缩上下文…'
+                    : '点击可手动压缩上下文'
+                  : null,
+              ]
+                .filter(Boolean)
+                .join('\n\n')}
             >
               {onCompactContext ? (
                 <button

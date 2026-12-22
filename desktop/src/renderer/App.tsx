@@ -61,6 +61,7 @@ export default function App() {
     defaultDataDir,
     appVersion,
     proxy,
+    autoCompact,
     hosts,
     activeHostId,
     projects,
@@ -90,6 +91,7 @@ export default function App() {
       defaultDataDir: s.defaultDataDir,
       appVersion: s.appVersion,
       proxy: s.proxy,
+      autoCompact: s.autoCompact,
       hosts: s.hosts,
       activeHostId: s.activeHostId,
       projects: s.projects,
@@ -1162,6 +1164,7 @@ export default function App() {
             dataDir={dataDir}
             defaultDataDir={defaultDataDir}
             proxy={proxy}
+            autoCompact={autoCompact}
             logoError={dialogs.logoError}
             onReadLogo={dialogs.readLogo}
             filePreview={dialogs.filePreview}
