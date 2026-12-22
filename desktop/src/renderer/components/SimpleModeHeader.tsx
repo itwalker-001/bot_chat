@@ -1,7 +1,6 @@
 import {
   FileDiff,
   Globe,
-  History,
   TerminalSquare,
 } from 'lucide-react'
 import type { DirectTab } from '@shared/types'
@@ -14,7 +13,6 @@ export interface SimpleModeHeaderProps {
   showGitChanges: boolean
   gitDiffOpen: boolean
   browserOpen: boolean
-  sessionHistoryOpen: boolean
   editingTabId: string | null
   editingTabTitle: string
   onStartRenameTab: (tab: DirectTab) => void
@@ -23,7 +21,6 @@ export interface SimpleModeHeaderProps {
   onCancelRenameTab: () => void
   onToggleGitChanges: () => void
   onToggleBrowser: () => void
-  onToggleSessionHistory: () => void
 }
 
 export function SimpleModeHeader({
@@ -33,7 +30,6 @@ export function SimpleModeHeader({
   showGitChanges,
   gitDiffOpen,
   browserOpen,
-  sessionHistoryOpen,
   editingTabId,
   editingTabTitle,
   onStartRenameTab,
@@ -42,7 +38,6 @@ export function SimpleModeHeader({
   onCancelRenameTab,
   onToggleGitChanges,
   onToggleBrowser,
-  onToggleSessionHistory,
 }: SimpleModeHeaderProps) {
   const isEditing = Boolean(activeTab && editingTabId === activeTab.id)
   const isTerminal = activeTab?.kind === 'terminal'
@@ -108,17 +103,6 @@ export function SimpleModeHeader({
             onClick={onToggleBrowser}
           >
             <Globe size={16} />
-          </button>
-        </Tooltip>
-
-        <Tooltip content="历史归档会话" side="bottom">
-          <button
-            type="button"
-            className={`simple-header-btn is-icon-only ${sessionHistoryOpen ? 'active' : ''}`}
-            aria-label="历史归档会话"
-            onClick={onToggleSessionHistory}
-          >
-            <History size={16} />
           </button>
         </Tooltip>
       </div>

@@ -725,11 +725,13 @@ export default function App() {
                   defaultDirectoryCwd={defaultDirectory.cwd}
                   streamingTabIds={streamingTabIds}
                   query={query}
+                  sessionHistoryOpen={tabs.sessionHistoryOpen}
                   editingTabId={tabs.editingTabId}
                   editingTabTitle={tabs.editingTabTitle}
                   onQueryChange={setQuery}
                   onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
                   onOpenProjectMemory={() => dialogs.setProjectMemoryOpen(true)}
+                  onToggleSessionHistory={() => tabs.setSessionHistoryOpen((v) => !v)}
                   onSelectTab={(tabId) => {
                     tabs.setSessionHistoryOpen(false)
                     if (directBotId) void tabs.selectTab(directBotId, tabId)
@@ -781,7 +783,6 @@ export default function App() {
                         showGitChanges={git.showGitChanges}
                         gitDiffOpen={git.visibleGitDiffPane.open}
                         browserOpen={browser.browserState.open}
-                        sessionHistoryOpen={tabs.sessionHistoryOpen}
                         editingTabId={tabs.editingTabId}
                         editingTabTitle={tabs.editingTabTitle}
                         onStartRenameTab={(tab) => {
@@ -802,7 +803,6 @@ export default function App() {
                           git.closeGitDiffPane()
                           browser.toggleBrowserPane()
                         }}
-                        onToggleSessionHistory={() => tabs.setSessionHistoryOpen((v) => !v)}
                       />
                     ) : (
                       <ChatHeaderBar

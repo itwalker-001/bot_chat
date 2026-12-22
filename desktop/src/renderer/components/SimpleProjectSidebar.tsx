@@ -2,13 +2,13 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   FileText,
   FolderOpen,
+  History,
   MessageCircle,
   Pencil,
   Plus,
   Search,
   Settings2,
   TerminalSquare,
-  Trash2,
   X,
 } from 'lucide-react'
 import type { DirectTab, DirectTabKind, HostConfig, Project } from '@shared/types'
@@ -25,11 +25,13 @@ export interface SimpleProjectSidebarProps {
   defaultDirectoryCwd: string
   streamingTabIds: Set<string>
   query: string
+  sessionHistoryOpen: boolean
   editingTabId: string | null
   editingTabTitle: string
   onQueryChange: (value: string) => void
   onOpenProjectSettings: () => void
   onOpenProjectMemory: () => void
+  onToggleSessionHistory: () => void
   onSelectTab: (tabId: string) => void
   onOpenNewTab: (kind: DirectTabKind, opts?: { cwd?: string; branch?: string }) => void
   onStartRenameTab: (tab: DirectTab) => void
@@ -49,11 +51,13 @@ export function SimpleProjectSidebar({
   defaultDirectoryCwd,
   streamingTabIds,
   query,
+  sessionHistoryOpen,
   editingTabId,
   editingTabTitle,
   onQueryChange,
   onOpenProjectSettings,
   onOpenProjectMemory,
+  onToggleSessionHistory,
   onSelectTab,
   onOpenNewTab,
   onStartRenameTab,
@@ -253,17 +257,17 @@ export function SimpleProjectSidebar({
                       </button>
                     </Tooltip>
                     {tabs.length > 1 && (
-                      <Tooltip content="关闭会话" side="top">
+                      <Tooltip content="关闭并归档" side="top">
                         <button
                           type="button"
-                          className="simple-session-action-btn is-danger"
-                          aria-label="关闭会话"
+                          className="simple-session-action-btn"
+                          aria-label="关闭并归档会话"
                           onClick={(e) => {
                             e.stopPropagation()
                             onCloseTab(tab.id)
                           }}
                         >
-                          <Trash2 size={12} />
+                          <X size={13} />
                         </button>
                       </Tooltip>
                     )}
@@ -279,6 +283,18 @@ export function SimpleProjectSidebar({
             {query.trim() ? '当前项目没有匹配的会话' : '点击右上角 + 新建 AI 聊天或 CLI 终端'}
           </p>
         )}
+      </div>
+
+      <div className="simple-sidebar-footer">
+        <button
+          type="button"
+          className={`simple-sidebar-history-btn ${sessionHistoryOpen ? 'active' : ''}`}
+          aria-pressed={sessionHistoryOpen}
+          onClick={onToggleSessionHistory}
+        >
+          <History size={13} />
+          <span>历史归档</span>
+        </button>
       </div>
     </aside>
   )
