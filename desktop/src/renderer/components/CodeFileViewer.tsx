@@ -35,14 +35,43 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+const FILE_CACHE_LIMIT = 8
+
+export interface CodeFileCacheEntry {
+  tick: number
+  result: CodeExplorerReadResult
+}
+
+/** Parent-owned LRU cache keyed by `${hostId}|${cwd}|${relPath}`; dropped when the pane unmounts. */
+export type CodeFileCache = Map<string, CodeFileCacheEntry>
+
+function isSameReadResult(a: CodeExplorerReadResult | null, b: CodeExplorerReadResult): boolean {
+  if (!a) return false
+  return (
+    a.ok === b.ok &&
+    a.relPath === b.relPath &&
+    a.kind === b.kind &&
+    a.sizeBytes === b.sizeBytes &&
+    a.content === b.content &&
+    a.imageDataUrl === b.imageDataUrl &&
+    a.error === b.error
+  )
+}
+
 export interface CodeFileViewerProps {
   cwd: string
   hostId?: string
   relPath: string | null
   themeMode: 'light' | 'dark'
   emptyHintMode?: 'changes' | 'files'
+  /** Set when the 变更 tab has nothing to show (clean workspace / not a git repo). */
+  noChangesReason?: 'clean' | 'not-git' | null
+  onBrowseAllFiles?: () => void
   matchingGitEntry?: GitChangeEntry
   onOpenGitDiff?: (entry: GitChangeEntry) => void
+  /** Bumped after agent turns / git refresh; triggers a silent reload of the open file. */
+  refreshTick?: number
+  cache?: CodeFileCache
 }
 
 export const CodeFileViewer = memo(function CodeFileViewer({
@@ -51,8 +80,12 @@ export const CodeFileViewer = memo(function CodeFileViewer({
   relPath,
   themeMode,
   emptyHintMode = 'changes',
+  noChangesReason = null,
+  onBrowseAllFiles,
   matchingGitEntry,
   onOpenGitDiff,
+  refreshTick = 0,
+  cache,
 }: CodeFileViewerProps) {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<CodeExplorerReadResult | null>(null)
@@ -61,6 +94,8 @@ export const CodeFileViewer = memo(function CodeFileViewer({
 
   const reqSeqRef = useRef(0)
   const copyTimerRef = useRef<number | null>(null)
+  const refreshTickRef = useRef(refreshTick)
+  refreshTickRef.current = refreshTick
 
   useEffect(() => {
     return () => {
@@ -72,35 +107,68 @@ export const CodeFileViewer = memo(function CodeFileViewer({
     }
   }, [])
 
-  const loadFile = useCallback(async () => {
-    if (!cwd || !relPath) {
-      setResult(null)
+  const loadFile = useCallback(
+    async (opts?: { silent?: boolean; force?: boolean }) => {
+      if (!cwd || !relPath) {
+        reqSeqRef.current += 1
+        setResult(null)
+        setLoading(false)
+        return
+      }
+      const cacheKey = `${hostId ?? ''}|${cwd}|${relPath}`
+      const tick = refreshTickRef.current
+      const cached = cache?.get(cacheKey)
+      if (!opts?.force && cached && cached.tick === tick) {
+        reqSeqRef.current += 1
+        setResult(cached.result)
+        setLoading(false)
+        return
+      }
+      const seq = ++reqSeqRef.current
+      if (!opts?.silent) setLoading(true)
+      let next: CodeExplorerReadResult
+      try {
+        next = await window.desktopApi.fs.readFile({ cwd, relPath, hostId })
+      } catch (err) {
+        next = {
+          ok: false,
+          relPath,
+          fileName: relPath.split('/').pop() || relPath,
+          kind: 'empty',
+          error: err instanceof Error ? err.message : '读取文件失败',
+        }
+      }
+      if (reqSeqRef.current !== seq) return
+      if (cache) {
+        cache.delete(cacheKey)
+        if (next.ok) {
+          cache.set(cacheKey, { tick, result: next })
+          while (cache.size > FILE_CACHE_LIMIT) {
+            const oldest = cache.keys().next().value
+            if (oldest === undefined) break
+            cache.delete(oldest)
+          }
+        }
+      }
+      // Keep the same object when nothing changed so the highlighted view is not re-rendered.
+      setResult((prev) => (isSameReadResult(prev, next) ? prev : next))
       setLoading(false)
-      return
-    }
-    const seq = ++reqSeqRef.current
-    setLoading(true)
-    try {
-      const res = await window.desktopApi.fs.readFile({ cwd, relPath, hostId })
-      if (reqSeqRef.current !== seq) return
-      setResult(res)
-    } catch (err) {
-      if (reqSeqRef.current !== seq) return
-      setResult({
-        ok: false,
-        relPath,
-        fileName: relPath.split('/').pop() || relPath,
-        kind: 'empty',
-        error: err instanceof Error ? err.message : '读取文件失败',
-      })
-    } finally {
-      if (reqSeqRef.current === seq) setLoading(false)
-    }
-  }, [cwd, hostId, relPath])
+    },
+    [cwd, hostId, relPath, cache],
+  )
 
   useEffect(() => {
     void loadFile()
   }, [loadFile])
+
+  // Silent reload when the workspace refresh tick advances (e.g. after an agent turn).
+  const lastTickRef = useRef(refreshTick)
+  useEffect(() => {
+    if (refreshTick === lastTickRef.current) return
+    lastTickRef.current = refreshTick
+    void loadFile({ silent: true, force: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTick])
 
   const copyText = useCallback((text: string, mode: 'path' | 'content') => {
     void navigator.clipboard.writeText(text).then(() => {
@@ -135,6 +203,26 @@ export const CodeFileViewer = memo(function CodeFileViewer({
   )
 
   if (!relPath) {
+    if (emptyHintMode === 'changes' && noChangesReason) {
+      return (
+        <div className="code-viewer-empty">
+          <FileDiff size={26} />
+          <strong>
+            {noChangesReason === 'clean' ? '工作区很干净，没有未提交的改动' : '当前目录不是 Git 仓库'}
+          </strong>
+          <span>
+            {noChangesReason === 'clean'
+              ? 'Bot 修改文件后会自动出现在这里，也可以先浏览项目文件。'
+              : '无法展示变更，但仍可以只读浏览项目文件。'}
+          </span>
+          {onBrowseAllFiles && (
+            <button type="button" className="git-empty-action" onClick={onBrowseAllFiles}>
+              浏览全部文件
+            </button>
+          )}
+        </div>
+      )
+    }
     return (
       <div className="code-viewer-empty">
         {emptyHintMode === 'changes' ? <FileDiff size={26} /> : <FileCode2 size={26} />}
@@ -225,7 +313,7 @@ export const CodeFileViewer = memo(function CodeFileViewer({
               type="button"
               className="icon-btn git-tool-btn"
               disabled={loading}
-              onClick={() => void loadFile()}
+              onClick={() => void loadFile({ force: true })}
             >
               <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
             </button>
@@ -243,7 +331,7 @@ export const CodeFileViewer = memo(function CodeFileViewer({
           <div className="git-diff-error">
             <AlertCircle size={15} />
             <span>{result?.error || '读取文件失败'}</span>
-            <button type="button" className="git-empty-action" onClick={() => void loadFile()}>
+            <button type="button" className="git-empty-action" onClick={() => void loadFile({ force: true })}>
               重试
             </button>
           </div>

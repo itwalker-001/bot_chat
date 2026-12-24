@@ -102,15 +102,52 @@ export function parseRemoteListOutput(stdout: string, relPath: string): CodeExpl
   return sortExplorerEntries(entries)
 }
 
+function isPathWithin(rootDir: string, target: string): boolean {
+  const relative = path.relative(rootDir, target)
+  if (!relative) return true
+  if (relative === '..' || relative.startsWith(`..${path.sep}`)) return false
+  return !path.isAbsolute(relative)
+}
+
 function resolveContainedLocalPath(rootDir: string, relPath: string): string | null {
   const resolvedRoot = path.resolve(expandTilde(rootDir))
   const target = relPath ? path.resolve(resolvedRoot, relPath) : resolvedRoot
-  const relative = path.relative(resolvedRoot, target)
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    return null
-  }
-  return target
+  return isPathWithin(resolvedRoot, target) ? target : null
 }
+
+/**
+ * Resolves `relPath` inside `rootDir` following symlinks, and rejects targets
+ * whose real path escapes the (real) project root. Returns `null` on escape;
+ * throws filesystem errors (e.g. ENOENT) so callers can surface them.
+ */
+async function resolveRealContainedLocalPath(
+  rootDir: string,
+  relPath: string,
+): Promise<{ realRoot: string; target: string } | null> {
+  const lexical = resolveContainedLocalPath(rootDir, relPath)
+  if (!lexical) return null
+  const realRoot = await fs.promises.realpath(path.resolve(expandTilde(rootDir)))
+  const realTarget = await fs.promises.realpath(lexical)
+  return isPathWithin(realRoot, realTarget) ? { realRoot, target: realTarget } : null
+}
+
+/**
+ * Shell snippet that exits with code 4 when the real path of `targetExpr`
+ * escapes the real path of `rootExpr` (symlink escape). Degrades to no-op when
+ * neither `realpath` nor `readlink -f` is available on the remote host.
+ */
+export function buildRemoteContainmentGuard(rootExpr: string, targetExpr: string): string {
+  return [
+    '_bc_rp() { realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null; }',
+    `_bc_root=$(_bc_rp ${rootExpr})`,
+    'if [ -n "$_bc_root" ] && [ "$_bc_root" != "/" ]; then',
+    `  _bc_t=$(_bc_rp ${targetExpr})`,
+    '  case "$_bc_t" in "$_bc_root"|"$_bc_root"/*) ;; *) exit 4 ;; esac',
+    'fi',
+  ].join('\n')
+}
+
+const REMOTE_ESCAPE_EXIT_CODE = 4
 
 export async function listProjectDirectory(
   host: HostConfig,
@@ -134,6 +171,8 @@ export async function listProjectDirectory(
       ? `${formatRemoteDir(cwd)}/${shellQuote(relPath)}`
       : formatRemoteDir(cwd)
     const cmd = [
+      `[ -d ${targetExpr} ] || exit 2`,
+      ...(relPath ? [buildRemoteContainmentGuard(formatRemoteDir(cwd), targetExpr)] : []),
       `cd ${targetExpr} 2>/dev/null || exit 2`,
       'for f in .* *; do',
       '  [ "$f" = "." ] || [ "$f" = ".." ] || [ "$f" = ".git" ] && continue',
@@ -152,7 +191,10 @@ export async function listProjectDirectory(
           rootPath: cwd,
           relPath,
           entries: [],
-          error: res.stderr.trim() || '无法读取远程目录',
+          error:
+            res.code === REMOTE_ESCAPE_EXIT_CODE
+              ? '路径超出工作目录范围'
+              : res.stderr.trim() || '无法读取远程目录',
         }
       }
       return {
@@ -172,12 +214,12 @@ export async function listProjectDirectory(
     }
   }
 
-  const targetDir = resolveContainedLocalPath(cwd, relPath)
-  if (!targetDir) {
-    return { ok: false, rootPath: cwd, relPath, entries: [], error: '路径超出工作目录范围' }
-  }
-
   try {
+    const resolved = await resolveRealContainedLocalPath(cwd, relPath)
+    if (!resolved) {
+      return { ok: false, rootPath: cwd, relPath, entries: [], error: '路径超出工作目录范围' }
+    }
+    const { realRoot, target: targetDir } = resolved
     const dirents = await fs.promises.readdir(targetDir, { withFileTypes: true })
     const entries: CodeExplorerEntry[] = []
     for (const dirent of dirents) {
@@ -188,8 +230,15 @@ export async function listProjectDirectory(
         kind = 'dir'
       } else if (dirent.isSymbolicLink()) {
         try {
-          const stat = await fs.promises.stat(path.join(targetDir, name))
-          kind = stat.isDirectory() ? 'dir' : 'symlink'
+          const linkPath = path.join(targetDir, name)
+          const realLink = await fs.promises.realpath(linkPath)
+          // Symlinks escaping the project root are listed but never expandable.
+          if (!isPathWithin(realRoot, realLink)) {
+            kind = 'symlink'
+          } else {
+            const stat = await fs.promises.stat(realLink)
+            kind = stat.isDirectory() ? 'dir' : 'symlink'
+          }
         } catch {
           kind = 'symlink'
         }
@@ -250,11 +299,24 @@ export async function readProjectFile(
     try {
       const statRes = await sshPool.execCommand(
         host.id,
-        `[ -f ${targetExpr} ] && wc -c < ${targetExpr}`,
+        [
+          `[ -f ${targetExpr} ] || exit 2`,
+          buildRemoteContainmentGuard(formatRemoteDir(cwd), targetExpr),
+          `wc -c < ${targetExpr}`,
+        ].join('\n'),
         10_000,
       )
       if (statRes.code !== 0) {
-        return { ok: false, relPath, fileName, kind: 'empty', error: '文件不存在或无法读取' }
+        return {
+          ok: false,
+          relPath,
+          fileName,
+          kind: 'empty',
+          error:
+            statRes.code === REMOTE_ESCAPE_EXIT_CODE
+              ? '路径超出工作目录范围'
+              : '文件不存在或无法读取',
+        }
       }
       sizeBytes = Number.parseInt(statRes.stdout.trim(), 10)
       if (!Number.isFinite(sizeBytes)) sizeBytes = 0
@@ -289,11 +351,15 @@ export async function readProjectFile(
       }
     }
   } else {
-    const targetPath = resolveContainedLocalPath(cwd, relPath)
-    if (!targetPath) {
+    if (!resolveContainedLocalPath(cwd, relPath)) {
       return { ok: false, relPath, fileName, kind: 'empty', error: '路径超出工作目录范围' }
     }
     try {
+      const resolved = await resolveRealContainedLocalPath(cwd, relPath)
+      if (!resolved) {
+        return { ok: false, relPath, fileName, kind: 'empty', error: '路径超出工作目录范围' }
+      }
+      const targetPath = resolved.target
       const stat = await fs.promises.stat(targetPath)
       if (!stat.isFile()) {
         return { ok: false, relPath, fileName, kind: 'empty', error: '目标不是普通文件' }

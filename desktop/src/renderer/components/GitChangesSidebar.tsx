@@ -288,7 +288,7 @@ export function GitChangesSidebar({
         role="button"
         tabIndex={0}
         className={`git-file-row ${isActive ? 'is-active' : ''}`}
-        style={{ paddingLeft: `${12 + depth * 14}px` }}
+        style={{ paddingLeft: `${10 + depth * 14}px` }}
         onClick={() => onOpenFileDiff(entry)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {

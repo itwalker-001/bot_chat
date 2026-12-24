@@ -120,3 +120,89 @@ test('listProjectDirectory and readProjectFile handle text, empty, binary, image
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('local explorer blocks symlink escapes outside project root', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-explorer-link-'))
+  const rootDir = path.join(baseDir, 'project')
+  const outsideDir = path.join(baseDir, 'outside')
+  try {
+    fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true })
+    fs.mkdirSync(outsideDir)
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'top-secret\n', 'utf8')
+    fs.writeFileSync(path.join(rootDir, 'src', 'inner.ts'), 'export {}\n', 'utf8')
+    fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(rootDir, 'link-out.txt'))
+    fs.symlinkSync(outsideDir, path.join(rootDir, 'dir-out'))
+    fs.symlinkSync(path.join(rootDir, 'src', 'inner.ts'), path.join(rootDir, 'link-in.ts'))
+    fs.symlinkSync(path.join(rootDir, 'src'), path.join(rootDir, 'dir-in'))
+
+    const rootRes = await listProjectDirectory(LOCAL_HOST, { cwd: rootDir })
+    assert.equal(rootRes.ok, true)
+    const kinds = Object.fromEntries(rootRes.entries.map((e) => [e.name, e.kind]))
+    assert.equal(kinds['dir-out'], 'symlink')
+    assert.equal(kinds['dir-in'], 'dir')
+    assert.equal(kinds['link-out.txt'], 'symlink')
+
+    const outFile = await readProjectFile(LOCAL_HOST, { cwd: rootDir, relPath: 'link-out.txt' })
+    assert.equal(outFile.ok, false)
+    assert.match(outFile.error, /超出/)
+
+    const outDir = await listProjectDirectory(LOCAL_HOST, { cwd: rootDir, relPath: 'dir-out' })
+    assert.equal(outDir.ok, false)
+    const outNested = await readProjectFile(LOCAL_HOST, { cwd: rootDir, relPath: 'dir-out/secret.txt' })
+    assert.equal(outNested.ok, false)
+
+    const inFile = await readProjectFile(LOCAL_HOST, { cwd: rootDir, relPath: 'link-in.ts' })
+    assert.equal(inFile.ok, true)
+    assert.equal(inFile.content, 'export {}\n')
+    const inDir = await listProjectDirectory(LOCAL_HOST, { cwd: rootDir, relPath: 'dir-in' })
+    assert.equal(inDir.ok, true)
+    assert.deepEqual(inDir.entries.map((e) => e.name), ['inner.ts'])
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  }
+})
+
+test('remote explorer commands block symlink escapes (executed via local sh)', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-explorer-remote-'))
+  const rootDir = path.join(baseDir, 'project')
+  const outsideDir = path.join(baseDir, 'outside')
+  const fakePool = {
+    isConnected: () => true,
+    execCommand: async (_id, cmd) => {
+      const res = spawnSync('sh', ['-c', cmd], { encoding: 'utf8' })
+      return { code: res.status ?? 1, stdout: res.stdout, stderr: res.stderr }
+    },
+  }
+  const REMOTE_HOST = { id: 'r1', name: 'Remote', kind: 'remote', status: 'connected' }
+  try {
+    fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true })
+    fs.mkdirSync(outsideDir)
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'top-secret\n', 'utf8')
+    fs.writeFileSync(path.join(rootDir, 'src', 'inner.ts'), 'export {}\n', 'utf8')
+    fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(rootDir, 'link-out.txt'))
+    fs.symlinkSync(outsideDir, path.join(rootDir, 'dir-out'))
+
+    const inFile = await readProjectFile(REMOTE_HOST, { cwd: rootDir, relPath: 'src/inner.ts' }, fakePool)
+    assert.equal(inFile.ok, true)
+    assert.equal(inFile.content, 'export {}\n')
+
+    const outFile = await readProjectFile(REMOTE_HOST, { cwd: rootDir, relPath: 'link-out.txt' }, fakePool)
+    assert.equal(outFile.ok, false)
+    assert.match(outFile.error, /超出/)
+
+    const missing = await readProjectFile(REMOTE_HOST, { cwd: rootDir, relPath: 'nope.txt' }, fakePool)
+    assert.equal(missing.ok, false)
+    assert.match(missing.error, /不存在/)
+
+    const inDir = await listProjectDirectory(REMOTE_HOST, { cwd: rootDir, relPath: 'src' }, fakePool)
+    assert.equal(inDir.ok, true)
+    assert.deepEqual(inDir.entries.map((e) => e.name), ['inner.ts'])
+
+    const outDir = await listProjectDirectory(REMOTE_HOST, { cwd: rootDir, relPath: 'dir-out' }, fakePool)
+    assert.equal(outDir.ok, false)
+    assert.match(outDir.error, /超出/)
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true })
+  }
+})

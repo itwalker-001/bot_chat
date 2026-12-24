@@ -1,4 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { WorkerPoolContextProvider } from '@pierre/diffs/react'
+import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 import {
   FileDiff,
   FolderCode,
@@ -7,11 +9,26 @@ import {
   X,
 } from 'lucide-react'
 import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
-import { CodeFileViewer } from './CodeFileViewer'
+import { CodeFileViewer, type CodeFileCache } from './CodeFileViewer'
 import { GitChangesSidebar } from './GitChangesSidebar'
-import { GitDiffPane, type GitDiffPaneState } from './GitDiffPane'
+import { GitDiffPane, type GitDiffCache, type GitDiffPaneState } from './GitDiffPane'
 import { Tooltip } from './Tooltip'
 import { ProjectFileTree } from './ProjectFileTree'
+
+// One worker pool for the whole pane (diff + full-file views share it); it is
+// terminated when the pane unmounts.
+const WORKSPACE_WORKER_POOL_OPTIONS = {
+  workerFactory: () => new DiffWorker(),
+  poolSize: 2,
+  totalASTLRUCacheSize: 20,
+}
+
+const WORKSPACE_HIGHLIGHTER_OPTIONS = {
+  theme: {
+    dark: 'github-dark-default' as const,
+    light: 'github-light-default' as const,
+  },
+}
 
 export type CodeWorkspaceTab = 'files' | 'changes'
 
@@ -95,6 +112,26 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
 
   const gitChangeCount = gitSummary?.entries?.length ?? 0
 
+  // Caches live as long as the pane is mounted (pane is keyed by scope and unmounted on close).
+  const diffCacheRef = useRef<GitDiffCache | null>(null)
+  const [fileCache] = useState<CodeFileCache>(() => new Map())
+
+  // Mount the file tree lazily on first visit, then keep it mounted (hidden) to preserve expansion.
+  const [filesTreeMounted, setFilesTreeMounted] = useState(activeTab === 'files')
+  if (activeTab === 'files' && !filesTreeMounted) setFilesTreeMounted(true)
+
+  const noChangesReason: 'clean' | 'not-git' | null =
+    !gitSummary || gitLoading || gitSummary.error
+      ? null
+      : !gitSummary.isGitRepo
+        ? 'not-git'
+        : gitChangeCount === 0
+          ? 'clean'
+          : null
+
+  const treeActiveFilePath =
+    effectiveContentMode === 'file' || gitDiffState.mode === 'single' ? selectedFilePath : null
+
   const matchingGitEntry = useMemo(() => {
     if (!selectedFilePath || !gitSummary?.entries) return undefined
     return (
@@ -139,6 +176,11 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
     },
     [onOpenAllDiffs, onTabChange],
   )
+
+  const handleBrowseAllFiles = useCallback(() => {
+    onTabChange('files')
+    setSidebarCollapsed(false)
+  }, [onTabChange])
 
   return (
     <section
@@ -217,37 +259,44 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
         </div>
       </div>
 
+      <WorkerPoolContextProvider
+        poolOptions={WORKSPACE_WORKER_POOL_OPTIONS}
+        highlighterOptions={WORKSPACE_HIGHLIGHTER_OPTIONS}
+      >
       <div className="code-workspace-body">
-        {!sidebarCollapsed && (
-          <div className="code-workspace-sidebar">
-            {activeTab === 'files' ? (
+        <div className="code-workspace-sidebar" hidden={sidebarCollapsed}>
+          {filesTreeMounted && (
+            <div className="code-workspace-sidebar-view" hidden={activeTab !== 'files'}>
               <ProjectFileTree
                 cwd={cwd}
                 hostId={hostId}
-                activeFilePath={effectiveContentMode === 'file' ? selectedFilePath : null}
+                activeFilePath={treeActiveFilePath}
                 gitEntries={gitSummary?.entries}
                 onSelectFile={handleSelectFile}
+                visible={!sidebarCollapsed && activeTab === 'files'}
+                refreshTick={gitDiffRefreshTick}
               />
-            ) : (
-              <GitChangesSidebar
-                open
-                embedded
-                cwd={cwd}
-                summary={gitSummary}
-                loading={gitLoading}
-                busy={gitBusy}
-                activeEntryKey={effectiveContentMode === 'diff' ? gitDiffState.activeKey : null}
-                onClose={onClose}
-                onRefresh={onRefreshGit}
-                onOpenFileDiff={handleOpenDiffFromSidebar}
-                onOpenAllDiffs={handleOpenAll}
-                onStagePaths={onStagePaths}
-                onUnstagePaths={onUnstagePaths}
-                onDiscardItems={onDiscardItems}
-              />
-            )}
-          </div>
-        )}
+            </div>
+          )}
+          {activeTab === 'changes' && (
+            <GitChangesSidebar
+              open
+              embedded
+              cwd={cwd}
+              summary={gitSummary}
+              loading={gitLoading}
+              busy={gitBusy}
+              activeEntryKey={effectiveContentMode === 'diff' ? gitDiffState.activeKey : null}
+              onClose={onClose}
+              onRefresh={onRefreshGit}
+              onOpenFileDiff={handleOpenDiffFromSidebar}
+              onOpenAllDiffs={handleOpenAll}
+              onStagePaths={onStagePaths}
+              onUnstagePaths={onUnstagePaths}
+              onDiscardItems={onDiscardItems}
+            />
+          )}
+        </div>
 
         <div className="code-workspace-content">
           {effectiveContentMode === 'diff' && gitDiffState.open ? (
@@ -268,6 +317,7 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
               onStagePaths={onStagePaths}
               onUnstagePaths={onUnstagePaths}
               onViewFullFile={handleSwitchToFullFile}
+              cacheRef={diffCacheRef}
             />
           ) : (
             <CodeFileViewer
@@ -276,12 +326,17 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
               relPath={selectedFilePath}
               themeMode={themeMode}
               emptyHintMode={activeTab}
+              noChangesReason={noChangesReason}
+              onBrowseAllFiles={handleBrowseAllFiles}
               matchingGitEntry={matchingGitEntry}
               onOpenGitDiff={handleSwitchToFileDiff}
+              refreshTick={gitDiffRefreshTick}
+              cache={fileCache}
             />
           )}
         </div>
       </div>
+      </WorkerPoolContextProvider>
     </section>
   )
 })

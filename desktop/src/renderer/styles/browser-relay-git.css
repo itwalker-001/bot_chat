@@ -638,9 +638,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .git-changes-count-pill {
@@ -648,7 +648,7 @@
   border-radius: 999px;
   background: var(--bg-active);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -673,7 +673,7 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-details);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .git-branch-chip {
@@ -774,14 +774,14 @@
 }
 
 .git-empty-heading {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .git-empty-desc {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-muted);
   overflow-wrap: anywhere;
@@ -794,7 +794,7 @@
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -861,9 +861,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px 5px 12px;
+  padding: 3.5px 8px 3.5px 10px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-primary);
   transition: background 0.1s ease;
 }
@@ -884,13 +884,15 @@
 .git-file-name-wrap {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   flex: 1;
   overflow: hidden;
 }
 
 .git-file-name {
+  flex: 0 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -898,7 +900,9 @@
 }
 
 .git-file-dir {
-  font-size: 11px;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 10.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -908,7 +912,7 @@
 .git-file-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -916,7 +920,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -932,7 +936,7 @@
 .git-status-badge {
   width: 15px;
   text-align: center;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -1007,11 +1011,11 @@
   align-items: center;
   gap: 5px;
   width: 100%;
-  padding: 4px 10px;
+  padding: 3.5px 8px 3.5px 10px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   cursor: pointer;
   text-align: left;
 }
@@ -1079,8 +1083,8 @@
 }
 
 .git-diff-toolbar-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1164,12 +1168,12 @@
 }
 
 .git-diff-empty strong {
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: var(--text-primary);
 }
 
 .git-diff-empty span {
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .git-diff-section {
@@ -1245,7 +1249,7 @@
   align-items: center;
   gap: 8px;
   padding: 14px 16px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
@@ -1258,13 +1262,13 @@
   flex-direction: column;
   gap: 4px;
   padding: 20px 18px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
 .git-diff-notice strong {
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .git-image-diff {
@@ -1671,7 +1675,7 @@
   border-radius: 5px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
@@ -1698,7 +1702,7 @@
   border-radius: 999px;
   background: var(--bg-hover);
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -1723,6 +1727,20 @@
   border-right: 1px solid var(--border);
   background: var(--bg-subtle);
   overflow: hidden;
+}
+
+.code-workspace-sidebar-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Hidden views stay mounted to keep state (tree expansion etc.) */
+.code-workspace-sidebar[hidden],
+.code-workspace-sidebar-view[hidden] {
+  display: none;
 }
 
 .code-workspace-content {
@@ -1783,7 +1801,7 @@
 }
 
 .code-tree-root-name {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
@@ -1808,9 +1826,9 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 24px;
   padding-right: 10px;
-  font-size: 12.5px;
+  font-size: 11.5px;
   color: var(--text-primary);
   cursor: pointer;
   transition: background 0.1s ease;
@@ -1914,25 +1932,25 @@
 }
 
 .code-viewer-empty strong {
-  font-size: 13.5px;
+  font-size: 12.5px;
   color: var(--text-primary);
 }
 
 .code-viewer-empty span {
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .code-viewer-path-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 22px;
   padding: 0 8px;
   border-radius: 5px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   cursor: pointer;
 }

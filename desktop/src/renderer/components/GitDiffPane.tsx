@@ -19,7 +19,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { GitChangeEntry, GitFileDiffResult } from '../../shared/git-changes'
 import { DiffLineStats, getGitEntryKey } from './GitChangesSidebar'
 import { GitImageDiffView } from './GitImageDiffView'
@@ -67,12 +67,24 @@ export interface GitDiffPaneProps {
   onStagePaths: (paths: string[]) => Promise<void>
   onUnstagePaths: (paths: string[]) => Promise<void>
   onViewFullFile?: (relPath: string) => void
+  /** Optional parent-owned cache so loaded diffs survive unmount (e.g. 差异/全文 toggling). */
+  cacheRef?: MutableRefObject<GitDiffCache | null>
 }
 
-interface LoadedDiffState {
+export interface LoadedDiffState {
   loading: boolean
   result?: GitFileDiffResult
   error?: string
+}
+
+export interface GitDiffCache {
+  /** `${hostId}|${cwd}|${refreshTick}` — cache is only valid for the same data generation. */
+  sig: string
+  map: Record<string, LoadedDiffState>
+}
+
+function getDiffCacheSig(cwd: string, hostId: string | undefined, refreshTick: number): string {
+  return `${hostId ?? ''}|${cwd}|${refreshTick}`
 }
 
 function formatBytes(bytes?: number): string {
@@ -214,10 +226,18 @@ export const GitDiffPane = memo(function GitDiffPane({
   onStagePaths,
   onUnstagePaths,
   onViewFullFile,
+  cacheRef,
 }: GitDiffPaneProps) {
   const [diffStyle, setDiffStyle] = useState<'unified' | 'split'>('unified')
   const [wordWrap, setWordWrap] = useState(false)
-  const [loadedMap, setLoadedMap] = useState<Record<string, LoadedDiffState>>({})
+  const cacheSig = getDiffCacheSig(cwd, hostId, refreshTick)
+  const [initialCacheHit] = useState(() => {
+    const cached = cacheRef?.current
+    return Boolean(cached && cached.sig === cacheSig)
+  })
+  const [loadedMap, setLoadedMap] = useState<Record<string, LoadedDiffState>>(() =>
+    initialCacheHit && cacheRef?.current ? cacheRef.current.map : {},
+  )
   const [collapsedState, setCollapsedState] = useState<{ scopeSig: string; keys: Set<string> }>(() => ({
     scopeSig: '',
     keys: new Set(),
@@ -301,8 +321,19 @@ export const GitDiffPane = memo(function GitDiffPane({
     })
   }, [state.open, state.entries, cwd, hostId])
 
+  // Persist settled results to the parent cache (in-flight entries are skipped so they reload on remount).
+  useEffect(() => {
+    if (!cacheRef) return
+    const settled: Record<string, LoadedDiffState> = {}
+    for (const [k, v] of Object.entries(loadedMap)) {
+      if (!v.loading) settled[k] = v
+    }
+    cacheRef.current = { sig: cacheSig, map: settled }
+  }, [cacheRef, cacheSig, loadedMap])
+
   // Load only currently expanded entries; force reload on explicit refresh or scope change.
-  const prevRefreshSigRef = useRef('')
+  // On a cache hit, start from the current signature so remounting does not refetch.
+  const prevRefreshSigRef = useRef(initialCacheHit ? `${scopeSig}|${refreshTick}` : '')
   useEffect(() => {
     if (!state.open || !cwd || state.entries.length === 0) return
     const refreshSig = `${scopeSig}|${refreshTick}`

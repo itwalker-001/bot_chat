@@ -27,6 +27,10 @@ export interface ProjectFileTreeProps {
   activeFilePath: string | null
   gitEntries?: GitChangeEntry[]
   onSelectFile: (relPath: string) => void
+  /** Whether the tree is currently shown (it stays mounted while hidden to keep expansion state). */
+  visible?: boolean
+  /** Bumped after agent turns / git refresh; silently reloads loaded directories. */
+  refreshTick?: number
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'])
@@ -58,12 +62,23 @@ function getRootName(cwd: string): string {
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned || '工作区'
 }
 
+function getAncestorDirs(relPath: string): string[] {
+  const parts = relPath.split('/').filter(Boolean)
+  const dirs: string[] = []
+  for (let i = 1; i < parts.length; i += 1) {
+    dirs.push(parts.slice(0, i).join('/'))
+  }
+  return dirs
+}
+
 export const ProjectFileTree = memo(function ProjectFileTree({
   cwd,
   hostId,
   activeFilePath,
   gitEntries,
   onSelectFile,
+  visible = true,
+  refreshTick = 0,
 }: ProjectFileTreeProps) {
   const [entriesByDir, setEntriesByDir] = useState<Record<string, CodeExplorerEntry[]>>({})
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
@@ -74,6 +89,11 @@ export const ProjectFileTree = memo(function ProjectFileTree({
   const [filterQuery, setFilterQuery] = useState('')
 
   const reqSeqRef = useRef(0)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const entriesByDirRef = useRef(entriesByDir)
+  entriesByDirRef.current = entriesByDir
+  const expandedDirsRef = useRef(expandedDirs)
+  expandedDirsRef.current = expandedDirs
 
   useEffect(() => {
     return () => {
@@ -82,30 +102,54 @@ export const ProjectFileTree = memo(function ProjectFileTree({
   }, [])
 
   const loadDir = useCallback(
-    async (relPath: string) => {
+    async (relPath: string, opts?: { silent?: boolean }) => {
       if (!cwd) return
       const seq = reqSeqRef.current
-      setLoadingDirs((prev) => {
-        const next = new Set(prev)
-        next.add(relPath)
-        return next
-      })
-      if (relPath === '') setRootError(null)
+      const silent = Boolean(opts?.silent)
+      if (!silent) {
+        setLoadingDirs((prev) => {
+          const next = new Set(prev)
+          next.add(relPath)
+          return next
+        })
+        if (relPath === '') setRootError(null)
+      }
+      const dropDir = () => {
+        // Directory vanished or became unreadable: collapse it instead of spinning forever.
+        setEntriesByDir((prev) => {
+          if (!(relPath in prev)) return prev
+          const next = { ...prev }
+          delete next[relPath]
+          return next
+        })
+        setExpandedDirs((prev) => {
+          if (!prev.has(relPath)) return prev
+          const next = new Set(prev)
+          next.delete(relPath)
+          return next
+        })
+      }
       try {
         const res = await window.desktopApi.fs.listDir({ cwd, relPath, hostId })
         if (reqSeqRef.current !== seq) return
         if (!res.ok) {
-          if (relPath === '') setRootError(res.error || '读取项目目录失败')
+          if (relPath === '') {
+            if (!silent) setRootError(res.error || '读取项目目录失败')
+          } else {
+            dropDir()
+          }
           return
         }
         setEntriesByDir((prev) => ({ ...prev, [relPath]: res.entries }))
       } catch (err) {
         if (reqSeqRef.current !== seq) return
         if (relPath === '') {
-          setRootError(err instanceof Error ? err.message : '读取项目目录失败')
+          if (!silent) setRootError(err instanceof Error ? err.message : '读取项目目录失败')
+        } else {
+          dropDir()
         }
       } finally {
-        if (reqSeqRef.current === seq) {
+        if (!silent && reqSeqRef.current === seq) {
           setLoadingDirs((prev) => {
             if (!prev.has(relPath)) return prev
             const next = new Set(prev)
@@ -131,22 +175,62 @@ export const ProjectFileTree = memo(function ProjectFileTree({
     handleRefresh()
   }, [handleRefresh])
 
-  const toggleDir = useCallback(
-    (dirPath: string) => {
+  // Silent refresh after agent turns / git refresh: reload visible directories without collapsing.
+  const lastTickRef = useRef(refreshTick)
+  useEffect(() => {
+    if (refreshTick === lastTickRef.current) return
+    lastTickRef.current = refreshTick
+    const expanded = expandedDirsRef.current
+    const targets = Object.keys(entriesByDirRef.current).filter((dir) => dir === '' || expanded.has(dir))
+    // Drop cached collapsed directories so they are re-listed on next expand.
+    setEntriesByDir((prev) => {
+      const next: Record<string, CodeExplorerEntry[]> = {}
+      let changed = false
+      for (const [dir, list] of Object.entries(prev)) {
+        if (dir === '' || expanded.has(dir)) next[dir] = list
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+    for (const dir of targets) void loadDir(dir, { silent: true })
+  }, [refreshTick, loadDir])
+
+  // Reveal the active file: expand its ancestor directories and scroll it into view once visible.
+  const pendingRevealRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!activeFilePath) return
+    const ancestors = getAncestorDirs(activeFilePath)
+    if (activeFilePath.split('/').some((part) => part.startsWith('.'))) {
+      setShowHidden(true)
+    }
+    if (ancestors.length > 0) {
       setExpandedDirs((prev) => {
+        if (ancestors.every((dir) => prev.has(dir))) return prev
         const next = new Set(prev)
-        if (next.has(dirPath)) {
-          next.delete(dirPath)
-        } else {
-          next.add(dirPath)
-          if (!entriesByDir[dirPath]) {
-            void loadDir(dirPath)
-          }
-        }
+        for (const dir of ancestors) next.add(dir)
         return next
       })
+      for (const dir of ancestors) {
+        if (!entriesByDirRef.current[dir]) void loadDir(dir)
+      }
+    }
+    pendingRevealRef.current = activeFilePath
+  }, [activeFilePath, loadDir])
+
+  const toggleDir = useCallback(
+    (dirPath: string) => {
+      const willExpand = !expandedDirsRef.current.has(dirPath)
+      setExpandedDirs((prev) => {
+        const next = new Set(prev)
+        if (next.has(dirPath)) next.delete(dirPath)
+        else next.add(dirPath)
+        return next
+      })
+      if (willExpand && !entriesByDirRef.current[dirPath]) {
+        void loadDir(dirPath)
+      }
     },
-    [entriesByDir, loadDir],
+    [loadDir],
   )
 
   const gitStatusByPath = useMemo(() => {
@@ -199,6 +283,20 @@ export const ProjectFileTree = memo(function ProjectFileTree({
   }, [entriesByDir, expandedDirs, showHidden, normalizedQuery])
 
   const rootLoading = loadingDirs.has('') && !entriesByDir['']
+
+  useEffect(() => {
+    if (!visible) return
+    const target = pendingRevealRef.current
+    if (!target || !scrollRef.current) return
+    const rows = scrollRef.current.querySelectorAll<HTMLElement>('[data-path]')
+    for (const row of rows) {
+      if (row.dataset.path === target) {
+        row.scrollIntoView({ block: 'nearest' })
+        pendingRevealRef.current = null
+        return
+      }
+    }
+  }, [visible, flatRows])
 
   return (
     <div className="code-tree-pane">
@@ -279,7 +377,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
         </div>
       )}
 
-      <div className="code-tree-scroll" role="tree" aria-label="项目文件树">
+      <div className="code-tree-scroll" role="tree" aria-label="项目文件树" ref={scrollRef}>
         {rootLoading ? (
           <div className="git-changes-empty">
             <Loader2 size={18} className="spin-icon" />
@@ -309,6 +407,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
             return (
               <div
                 key={entry.path}
+                data-path={entry.path}
                 role="treeitem"
                 aria-expanded={isDir ? isExpanded : undefined}
                 aria-selected={isActive}

@@ -41,6 +41,9 @@ export function useGitChanges({
 
   const gitScopeRef = useRef(gitScopeKey)
   gitScopeRef.current = gitScopeKey
+  // When the workspace opened on "files" only because git status was unknown/empty,
+  // switch to "changes" once the first status result reports pending changes.
+  const autoTabPendingRef = useRef(false)
   const [gitStatusScope, setGitStatusScope] = useState('')
   const visibleGitStatus = gitStatusScope === gitScopeKey ? gitStatusSummary : null
   const visibleGitDiffPane =
@@ -52,11 +55,13 @@ export function useGitChanges({
   const refreshGitChanges = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!activeGitCwd || !projectExecHost) {
+        autoTabPendingRef.current = false
         setGitStatusSummary(null)
         setGitStatusScope(gitScopeKey)
         return
       }
       if (!gitHostReady) {
+        autoTabPendingRef.current = false
         setGitStatusSummary({ isGitRepo: false, entries: [], error: '远程主机未连接' })
         setGitStatusScope(gitScopeKey)
         return
@@ -67,6 +72,10 @@ export function useGitChanges({
         if (gitScopeRef.current !== gitScopeKey) return
         setGitStatusScope(gitScopeKey)
         setGitStatusSummary(res)
+        if (autoTabPendingRef.current) {
+          autoTabPendingRef.current = false
+          if (res.isGitRepo && res.entries.length > 0) setCodeWorkspaceTab('changes')
+        }
         setGitDiffPane((prev) => {
           if (!prev.open || prev.scopeKey !== gitScopeKey) return prev
           if (prev.mode === 'single' && prev.activeKey) {
@@ -83,6 +92,7 @@ export function useGitChanges({
         setGitDiffRefreshTick((n) => n + 1)
       } catch (err) {
         if (gitScopeRef.current !== gitScopeKey) return
+        autoTabPendingRef.current = false
         setGitStatusScope(gitScopeKey)
         setGitStatusSummary({
           isGitRepo: false,
@@ -115,6 +125,7 @@ export function useGitChanges({
     (entry: GitChangeEntry, opts?: { keepTab?: boolean }) => {
       onCloseBrowserPane()
       setShowCodeWorkspace(true)
+      autoTabPendingRef.current = false
       if (!opts?.keepTab) {
         setCodeWorkspaceTab('changes')
       }
@@ -134,6 +145,7 @@ export function useGitChanges({
     (entries: GitChangeEntry[], title: string) => {
       onCloseBrowserPane()
       setShowCodeWorkspace(true)
+      autoTabPendingRef.current = false
       setCodeWorkspaceTab('changes')
       setGitDiffPane({
         open: true,
@@ -219,8 +231,15 @@ export function useGitChanges({
   const gitChangeCount = visibleGitStatus?.entries.length ?? 0
 
   const closeCodeWorkspace = useCallback(() => {
+    autoTabPendingRef.current = false
     setShowCodeWorkspace(false)
     setGitDiffPane((prev) => ({ ...prev, open: false }))
+  }, [])
+
+  // User-driven tab switch: cancels any pending automatic tab correction.
+  const selectCodeWorkspaceTab = useCallback((tab: CodeWorkspaceTab) => {
+    autoTabPendingRef.current = false
+    setCodeWorkspaceTab(tab)
   }, [])
 
   const toggleCodeWorkspace = useCallback(
@@ -233,6 +252,8 @@ export function useGitChanges({
       const resolvedTab: CodeWorkspaceTab = tab ?? (gitChangeCount > 0 ? 'changes' : 'files')
       setShowCodeWorkspace(true)
       setCodeWorkspaceTab(resolvedTab)
+      // Status may be stale or not loaded yet; let the fresh result correct the tab.
+      autoTabPendingRef.current = tab === undefined && resolvedTab === 'files'
       if (resolvedTab === 'changes') {
         void refreshGitChanges()
       } else {
@@ -245,7 +266,7 @@ export function useGitChanges({
   return {
     showCodeWorkspace,
     codeWorkspaceTab,
-    setCodeWorkspaceTab,
+    setCodeWorkspaceTab: selectCodeWorkspaceTab,
     toggleCodeWorkspace,
     closeCodeWorkspace,
     showGitChanges: showCodeWorkspace,

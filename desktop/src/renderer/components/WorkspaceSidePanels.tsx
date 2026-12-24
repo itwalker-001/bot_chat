@@ -91,6 +91,8 @@ export function WorkspaceSidePanels({
     <>
       {git.showCodeWorkspace && activeGitCwd && (
         <CodeWorkspacePane
+          // Remount on session/cwd/host switch so selected file, caches and tree state never leak across scopes.
+          key={gitScopeKey}
           activeTab={git.codeWorkspaceTab}
           onTabChange={git.setCodeWorkspaceTab}
           cwd={activeGitCwd}
