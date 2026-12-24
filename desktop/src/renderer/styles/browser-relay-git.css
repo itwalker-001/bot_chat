@@ -1135,6 +1135,11 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
+.git-diff-segmented button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .git-diff-scroll {
   flex: 1;
   min-height: 0;
@@ -1600,3 +1605,357 @@
   background: var(--accent-soft);
 }
 
+
+/* ── Unified Code & Diff Workspace Pane ─────────────────── */
+.code-workspace-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  height: 100%;
+  min-width: 460px;
+  max-width: calc(100vw - 360px);
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+  user-select: none;
+}
+
+.code-workspace-pane.is-resizing {
+  pointer-events: none;
+}
+
+.code-workspace-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.code-workspace-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.code-workspace-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.code-workspace-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.code-workspace-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.code-workspace-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.code-workspace-tab.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.code-workspace-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-workspace-tab.is-active .code-workspace-tab-badge {
+  background: var(--accent);
+  color: #fff;
+}
+
+.code-workspace-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.code-workspace-sidebar {
+  width: 244px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.code-workspace-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-surface);
+  user-select: text;
+}
+
+/* Embedded overrides for GitChangesSidebar & GitDiffPane */
+.git-changes-sidebar.is-embedded {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  border-left: none;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.git-changes-sidebar.is-embedded .git-changes-header {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 8px 0 10px;
+}
+
+.git-diff-pane.is-embedded {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  flex: 1;
+  height: 100%;
+  border-left: none;
+}
+
+/* Project File Tree */
+.code-tree-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.code-tree-subheader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 36px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.code-tree-root-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-tree-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.code-tree-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.code-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding-right: 10px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.code-tree-row:hover {
+  background: var(--bg-hover);
+}
+
+.code-tree-row.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.code-tree-row.is-hidden-file {
+  opacity: 0.72;
+}
+
+.code-tree-chevron {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.code-tree-folder-icon {
+  flex-shrink: 0;
+  color: var(--accent-text);
+  opacity: 0.85;
+}
+
+.code-tree-file-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.code-tree-file-icon.is-image {
+  color: #10b981;
+}
+
+.code-tree-file-icon.is-config {
+  color: #f59e0b;
+}
+
+.code-tree-file-icon.is-doc {
+  color: #6366f1;
+}
+
+.code-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-tree-status {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* Read-only Code File Viewer */
+.code-viewer-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.code-viewer-toolbar {
+  height: 36px;
+  min-height: 36px;
+}
+
+.code-viewer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.code-viewer-scroll-content {
+  padding: 0;
+}
+
+.code-viewer-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.code-viewer-empty strong {
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.code-viewer-empty span {
+  font-size: 12px;
+}
+
+.code-viewer-path-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.code-viewer-path-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.code-viewer-image-wrap {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg-subtle);
+}
+
+.code-viewer-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
+}

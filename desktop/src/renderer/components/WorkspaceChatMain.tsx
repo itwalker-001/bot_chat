@@ -298,15 +298,9 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               onChangeEditingTitle={tabs.setEditingTabTitle}
               onCommitRenameTab={() => void tabs.commitRenameTab()}
               onCancelRenameTab={() => tabs.setEditingTabId(null)}
-              onToggleGitChanges={() => {
-                git.setShowGitChanges((prev) => {
-                  const next = !prev
-                  if (next) void git.refreshGitChanges()
-                  return next
-                })
-              }}
+              onToggleGitChanges={() => git.toggleCodeWorkspace()}
               onToggleBrowser={() => {
-                git.closeGitDiffPane()
+                git.closeCodeWorkspace()
                 browser.toggleBrowserPane()
               }}
             />
@@ -343,17 +337,11 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               tabMenuRef={tabs.tabMenuRef}
               groupLogoInputRef={groupLogoInputRef}
               onToggleGitChanges={() => {
-                git.setShowGitChanges((prev) => {
-                  const next = !prev
-                  if (next) {
-                    setShowMembers(false)
-                    void git.refreshGitChanges()
-                  }
-                  return next
-                })
+                setShowMembers(false)
+                git.toggleCodeWorkspace()
               }}
               onToggleBrowser={() => {
-                git.closeGitDiffPane()
+                git.closeCodeWorkspace()
                 browser.toggleBrowserPane()
               }}
               onToggleMembers={() =>
@@ -361,7 +349,7 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
                   const next = !x
                   if (next) {
                     browser.closeBrowserPane()
-                    git.setShowGitChanges(false)
+                    git.closeCodeWorkspace()
                   }
                   return next
                 })

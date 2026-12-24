@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import { isCliRelayEngine, type CliAdapterRelayDraft, type CliRelayEngine } from '../../shared/cli-relay'
 import { IPC_CHANNELS, type PiRelayDraft } from '../../shared/ipc'
-import { lookupModelFromModelsDev } from '../storage/models-dev'
+import { lookupModelFromModelsDev, refreshModelsDevCache } from '../storage/models-dev'
 import { PiRelayService } from '../storage/pi-relay'
 import type { IpcRegisterContext } from './context'
 
@@ -15,7 +15,12 @@ export function registerRelayIpcHandlers(ctx: IpcRegisterContext): void {
   ipcMain.handle(IPC_CHANNELS.PI_RELAY_APPLY, (_ev, hostId: string, draft: PiRelayDraft, confirmed: boolean) =>
     piRelay.apply(requireHost(hostId), draft, confirmed),
   )
-  ipcMain.handle(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, (_ev, modelId: string) => lookupModelFromModelsDev(modelId))
+  ipcMain.handle(
+    IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL,
+    (_ev, modelId: string, opts?: { forceRefresh?: boolean }) =>
+      lookupModelFromModelsDev(modelId, { cacheDir: bootstrap.getDataDir(), forceRefresh: opts?.forceRefresh }),
+  )
+  ipcMain.handle(IPC_CHANNELS.PI_RELAY_REFRESH_MODELS_DEV, () => refreshModelsDevCache(bootstrap.getDataDir()))
 
   const assertCliRelayEngine = (engine: string): CliRelayEngine => {
     if (!isCliRelayEngine(engine)) throw new Error(`不支持的 CLI 适配器：${engine}`)

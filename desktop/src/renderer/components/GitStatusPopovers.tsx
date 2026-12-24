@@ -429,8 +429,10 @@ export function GitWorkspacePopover({
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [repoInfo, setRepoInfo] = useState<GitRepoInfo | null>(null)
+  const [baseBranches, setBaseBranches] = useState<{ locals: string[]; remotes: string[] }>({ locals: [], remotes: [] })
+  const [baseRef, setBaseRef] = useState('')
   const [stale, setStale] = useState(false)
-  const [newDirectory, setNewDirectory] = useState('')
+  const [newBranch, setNewBranch] = useState('')
   const [creating, setCreating] = useState(false)
   const [removingPath, setRemovingPath] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -450,16 +452,45 @@ export function GitWorkspacePopover({
     setLoading(true)
     setError('')
     try {
-      const info = await retryRemoteRead(
-        execHostId,
-        'git:inspect',
-        () => window.desktopApi.git.inspect(targetCwd, execHostId),
-        { signal: controller.signal },
-      )
+      const [info, branchRes] = await Promise.all([
+        retryRemoteRead(
+          execHostId,
+          'git:inspect',
+          () => window.desktopApi.git.inspect(targetCwd, execHostId),
+          { signal: controller.signal },
+        ),
+        retryRemoteRead(
+          execHostId,
+          'git:listBranches',
+          () => window.desktopApi.git.listBranches(targetCwd, execHostId),
+          { signal: controller.signal },
+        ).catch(() => null),
+      ])
       if (reqId !== loadReqRef.current || controller.signal.aborted) return
       repoInfoRef.current = info
       setRepoInfo(info)
       setStale(false)
+      if (info.isGitRepo) {
+        const localSet = new Set<string>()
+        const currentName = branchRes?.current || (info.currentBranch && info.currentBranch !== 'HEAD' ? info.currentBranch : '')
+        if (currentName) localSet.add(currentName)
+        for (const b of branchRes?.branches ?? []) {
+          if (!b.isRemote) localSet.add(b.name)
+        }
+        for (const name of branchRes?.occupiedLocalBranches ?? []) {
+          localSet.add(name)
+        }
+        const remotes = (branchRes?.branches ?? []).filter((b) => b.isRemote).map((b) => b.name)
+        const locals = Array.from(localSet)
+        setBaseBranches({ locals, remotes })
+        setBaseRef((prev) => {
+          if (prev && (localSet.has(prev) || remotes.includes(prev))) return prev
+          return currentName || locals[0] || ''
+        })
+      } else {
+        setBaseBranches({ locals: [], remotes: [] })
+        setBaseRef('')
+      }
       if (info.error) setError(info.error)
     } catch (err) {
       if (isAbortError(err) || reqId !== loadReqRef.current || controller.signal.aborted) return
@@ -531,22 +562,23 @@ export function GitWorkspacePopover({
   }
 
   async function handleCreate() {
-    const name = newDirectory.trim()
-    if (!name || busy || stale) return
+    const branchName = newBranch.trim()
+    if (!branchName || busy || stale) return
     setCreating(true)
     setError('')
     try {
       const res = await window.desktopApi.git.createWorktree({
         repoCwd: repoInfo?.repoRoot || cwd,
-        directoryName: name,
+        branchName,
+        baseRef: baseRef || undefined,
         hostId: execHostId,
       })
       if (!res.ok || !res.worktreePath) {
         setError(res.error ?? '创建 Worktree 失败')
         return
       }
-      setNewDirectory('')
-      await onSelectWorktree(res.worktreePath, '')
+      setNewBranch('')
+      await onSelectWorktree(res.worktreePath, res.branch || branchName)
       await refreshGitBranch(res.worktreePath, execHostId)
       bumpStatusRefresh()
       setOpen(false)
@@ -701,20 +733,49 @@ export function GitWorkspacePopover({
           </div>}
 
           {hostReady && repoInfo?.isGitRepo && <div className="git-wt-create-box">
+            <label className="git-wt-base-row">
+              <span className="git-wt-base-label">基于分支</span>
+              <select
+                className="git-wt-base-select"
+                aria-label="基准分支"
+                value={baseRef}
+                disabled={busy || stale}
+                onChange={(e) => {
+                  setBaseRef(e.target.value)
+                  if (!stale) setError('')
+                }}
+              >
+                {baseBranches.locals.length === 0 && baseBranches.remotes.length === 0 && (
+                  <option value="">当前提交 (HEAD)</option>
+                )}
+                {baseBranches.locals.map((name) => (
+                  <option key={name} value={name}>
+                    {name}{name === repoInfo.currentBranch ? '（当前）' : ''}
+                  </option>
+                ))}
+                {baseBranches.remotes.length > 0 && (
+                  <optgroup label="远端分支">
+                    {baseBranches.remotes.map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </label>
             <input
               type="text"
               className="git-wt-create-input"
-              placeholder="新建 Worktree：输入后缀，回车创建"
-              title="从当前提交创建，目录名为「主目录-当前分支名-后缀」"
-              aria-label="工作目录后缀"
-              value={newDirectory}
+              placeholder="新建分支名，如 feat/login，回车创建"
+              title="基于所选分支创建新分支与隔离 Worktree"
+              aria-label="新分支名称"
+              value={newBranch}
               disabled={busy || stale}
               onChange={(e) => {
-                setNewDirectory(e.target.value)
+                setNewBranch(e.target.value)
                 if (!stale) setError('')
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && newDirectory.trim() && !busy && !stale) {
+                if (e.key === 'Enter' && newBranch.trim() && !busy && !stale) {
                   e.preventDefault()
                   void handleCreate()
                 }
@@ -724,11 +785,11 @@ export function GitWorkspacePopover({
               <button
                 type="button"
                 className="git-wt-btn-primary"
-                disabled={!newDirectory.trim() || busy || stale}
+                disabled={!newBranch.trim() || busy || stale}
                 onClick={() => void handleCreate()}
               >
                 {creating ? <Loader2 size={11} className="spin" /> : <Plus size={11} />}
-                创建并切换
+                创建分支并切换
               </button>
             </div>
           </div>}

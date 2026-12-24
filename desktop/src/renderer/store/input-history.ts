@@ -14,6 +14,8 @@ export interface StepInputHistoryParams {
   selectionEnd: number
   history: string[]
   cursor?: InputHistoryCursor
+  /** Ignore OS key-repeat events so holding ArrowUp/ArrowDown never rapidly cycles history. */
+  repeat?: boolean
 }
 
 export interface StepInputHistoryResult {
@@ -56,8 +58,8 @@ export function isCursorOnLastLine(value: string, pos: number): boolean {
 }
 
 export function stepInputHistory(params: StepInputHistoryParams): StepInputHistoryResult {
-  const { direction, value, selectionStart, selectionEnd, history, cursor } = params
-  if (selectionStart !== selectionEnd || history.length === 0) {
+  const { direction, value, selectionStart, selectionEnd, history, cursor, repeat } = params
+  if (repeat || selectionStart !== selectionEnd || history.length === 0) {
     return { handled: false, nextValue: value, cursorPos: selectionStart, nextCursor: cursor }
   }
 

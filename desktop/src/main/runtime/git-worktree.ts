@@ -277,19 +277,36 @@ export class GitWorktreeService {
 
   async createWorktree(
     host: HostConfig,
-    input: { repoCwd: string; directoryName: string; baseRef?: string },
-  ): Promise<{ ok: boolean; worktreePath?: string; error?: string }> {
+    input: { repoCwd: string; branchName: string; baseRef?: string },
+  ): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }> {
     const info = await this.inspect(host, input.repoCwd)
     if (!info.isGitRepo || !info.repoRoot) {
       return { ok: false, error: '当前目录不是有效的 Git 仓库' }
     }
 
+    const branchName = input.branchName?.trim() ?? ''
+    if (!branchName) {
+      return { ok: false, error: '请输入新分支名称' }
+    }
+    if (branchName.startsWith('-')) {
+      return { ok: false, error: '无效的分支名称' }
+    }
+
     const repoRoot = info.repoRoot
+    const validBranch = await this.runGit(host, repoRoot, ['check-ref-format', '--branch', branchName])
+    if (validBranch.code !== 0) {
+      return { ok: false, error: '无效的分支名称' }
+    }
+    const existingBranch = await this.runGit(host, repoRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`])
+    if (existingBranch.code === 0) {
+      return { ok: false, error: `分支「${branchName}」已存在` }
+    }
+
     const paths = host.kind === 'remote' ? path.posix : path
     const primaryRoot = info.worktrees.find((wt) => wt.isMain)?.path ?? repoRoot
-    const name = buildWorktreeName(paths.basename(primaryRoot), info.currentBranch, input.directoryName ?? '')
+    const name = buildWorktreeName(paths.basename(primaryRoot), branchName)
     if (!name) {
-      return { ok: false, error: '请输入有效的工作目录后缀' }
+      return { ok: false, error: '无效的分支名称' }
     }
     const worktreesBase = paths.join(paths.dirname(primaryRoot), '.bot-chat-worktrees')
     const worktreePath = paths.join(worktreesBase, name)
@@ -297,7 +314,7 @@ export class GitWorktreeService {
       'rev-parse', '--verify', '--end-of-options', `${input.baseRef?.trim() || 'HEAD'}^{commit}`,
     ])
     if (start.code !== 0) {
-      return { ok: false, error: start.stderr.trim() || '未找到起始提交' }
+      return { ok: false, error: start.stderr.trim() || '未找到基准分支或提交' }
     }
 
     if (host.kind === 'local') {
@@ -306,8 +323,7 @@ export class GitWorktreeService {
       await this.sshPool.execCommand(host.id, `mkdir -p ${shellQuote(worktreesBase)}`, 8000)
     }
 
-    // A directory name is not a branch name. Never let Git infer a branch from the path.
-    const res = await this.runGit(host, repoRoot, ['worktree', 'add', '--detach', '--', worktreePath, start.stdout.trim()])
+    const res = await this.runGit(host, repoRoot, ['worktree', 'add', '-b', branchName, '--', worktreePath, start.stdout.trim()])
     if (res.code !== 0) {
       return { ok: false, error: res.stderr.trim() || res.stdout.trim() || '创建 Git Worktree 失败' }
     }
@@ -318,7 +334,7 @@ export class GitWorktreeService {
         ? `~${worktreePath.slice(os.homedir().length)}`
         : worktreePath
 
-    return { ok: true, worktreePath: displayPath }
+    return { ok: true, worktreePath: displayPath, branch: branchName }
   }
 
   async removeWorktree(

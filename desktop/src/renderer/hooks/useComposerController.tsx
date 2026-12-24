@@ -434,6 +434,7 @@ export function useComposerController({
   ): boolean {
     if (
       e.nativeEvent.isComposing ||
+      e.repeat ||
       e.shiftKey ||
       e.ctrlKey ||
       e.metaKey ||
@@ -450,6 +451,7 @@ export function useComposerController({
       selectionEnd: target.selectionEnd ?? value.length,
       history,
       cursor: inputHistoryCursorsRef.current[key],
+      repeat: e.repeat,
     })
     if (!result.handled) return false
     e.preventDefault()

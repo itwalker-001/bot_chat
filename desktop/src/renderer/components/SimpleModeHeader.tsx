@@ -82,11 +82,11 @@ export function SimpleModeHeader({
 
       <div className="simple-header-actions">
         {activeGitCwd && (
-          <Tooltip content="Git 变更" side="bottom">
+          <Tooltip content="变更与文件" side="bottom">
             <button
               type="button"
               className={`simple-header-btn ${gitChangeCount > 0 ? 'has-badge' : 'is-icon-only'} ${showGitChanges || gitDiffOpen ? 'active' : ''}`}
-              aria-label="Git 变更"
+              aria-label="变更与文件"
               onClick={onToggleGitChanges}
             >
               <FileDiff size={16} />

@@ -48,6 +48,7 @@ import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import { Avatar } from './Avatars'
 import { displayModel, EngineIcon, ModelFields } from './ModelFields'
 import { MessageBubble, MessageExtras, MessageToolTrace } from './MessageCards'
+import { MessagesViewport } from './MessagesViewport'
 import { ComposerStatusBar } from './ComposerStatusBar'
 import { ChatComposer } from './ChatComposer'
 import { GroupContextBar, GroupMentionMenu, matchHostMentionQuery, matchSkillMentionQuery } from './ComposerParts'
@@ -340,9 +341,11 @@ export function GroupChatPane({
 
   return (
     <>
-      <div
-        className="messages"
-        ref={groupScrollRef}
+      <MessagesViewport
+        resetKey={conversation.id}
+        scrollContainerRef={(el) => {
+          groupScrollRef.current = el
+        }}
         onScroll={(e) => {
           const el = e.currentTarget
           if (el.scrollTop > 80) return
@@ -600,7 +603,7 @@ export function GroupChatPane({
           )}
           <div ref={bottomRef} />
         </div>
-      </div>
+      </MessagesViewport>
 
       <ChatComposer
         warning={sendWarning}

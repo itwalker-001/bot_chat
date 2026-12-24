@@ -29,6 +29,7 @@ import { Tooltip } from './Tooltip'
 
 export interface GitChangesSidebarProps {
   open: boolean
+  embedded?: boolean
   cwd: string
   summary: GitStatusSummary | null
   loading: boolean
@@ -179,6 +180,7 @@ export function DiffLineStats({
 
 export function GitChangesSidebar({
   open,
+  embedded = false,
   cwd,
   summary,
   loading,
@@ -347,7 +349,7 @@ export function GitChangesSidebar({
   }
 
   return (
-    <aside className="details git-changes-sidebar">
+    <aside className={embedded ? 'git-changes-sidebar is-embedded' : 'details git-changes-sidebar'}>
       <div className="details-header git-changes-header">
         <div className="git-changes-title-group">
           <FileDiff size={15} />
@@ -385,9 +387,11 @@ export function GitChangesSidebar({
           >
             <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
           </button></Tooltip>
-          <Tooltip content="关闭变更面板"><button type="button" className="icon-btn git-tool-btn"  onClick={onClose}>
-            <X size={15} />
-          </button></Tooltip>
+          {!embedded && (
+            <Tooltip content="关闭变更面板"><button type="button" className="icon-btn git-tool-btn" onClick={onClose}>
+              <X size={15} />
+            </button></Tooltip>
+          )}
         </div>
       </div>
 

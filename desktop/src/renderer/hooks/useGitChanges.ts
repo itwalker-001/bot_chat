@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
 import type { HostConfig } from '@shared/types'
+import type { CodeWorkspaceTab } from '../components/CodeWorkspacePane'
 import { getGitEntryKey } from '../components/GitChangesSidebar'
 import type { GitDiffPaneState } from '../components/GitDiffPane'
 
@@ -21,7 +22,8 @@ export function useGitChanges({
   activeStreamCount,
   onCloseBrowserPane,
 }: UseGitChangesOptions) {
-  const [showGitChanges, setShowGitChanges] = useState(false)
+  const [showCodeWorkspace, setShowCodeWorkspace] = useState(false)
+  const [codeWorkspaceTab, setCodeWorkspaceTab] = useState<CodeWorkspaceTab>('changes')
   const [gitStatusSummary, setGitStatusSummary] = useState<GitStatusSummary | null>(null)
   const [gitStatusLoading, setGitStatusLoading] = useState(false)
   const [gitActionBusy, setGitActionBusy] = useState(false)
@@ -34,7 +36,7 @@ export function useGitChanges({
     entries: [],
     activeKey: null,
   })
-  const [gitDiffWidth, setGitDiffWidth] = useState(560)
+  const [gitDiffWidth, setGitDiffWidth] = useState(760)
   const [isResizingGitDiff, setIsResizingGitDiff] = useState(false)
 
   const gitScopeRef = useRef(gitScopeKey)
@@ -110,8 +112,12 @@ export function useGitChanges({
   }, [activeStreamCount, refreshGitChanges])
 
   const handleOpenFileDiff = useCallback(
-    (entry: GitChangeEntry) => {
+    (entry: GitChangeEntry, opts?: { keepTab?: boolean }) => {
       onCloseBrowserPane()
+      setShowCodeWorkspace(true)
+      if (!opts?.keepTab) {
+        setCodeWorkspaceTab('changes')
+      }
       setGitDiffPane({
         open: true,
         scopeKey: gitScopeKey,
@@ -127,6 +133,8 @@ export function useGitChanges({
   const handleOpenAllDiffs = useCallback(
     (entries: GitChangeEntry[], title: string) => {
       onCloseBrowserPane()
+      setShowCodeWorkspace(true)
+      setCodeWorkspaceTab('changes')
       setGitDiffPane({
         open: true,
         scopeKey: gitScopeKey,
@@ -189,8 +197,8 @@ export function useGitChanges({
       setIsResizingGitDiff(true)
 
       const onMove = (ev: MouseEvent) => {
-        const maxWidth = Math.max(440, window.innerWidth - 480)
-        const nextWidth = Math.min(maxWidth, Math.max(360, startWidth + (startX - ev.clientX)))
+        const maxWidth = Math.max(520, window.innerWidth - 360)
+        const nextWidth = Math.min(maxWidth, Math.max(460, startWidth + (startX - ev.clientX)))
         setGitDiffWidth(nextWidth)
       }
       const onUp = () => {
@@ -210,9 +218,38 @@ export function useGitChanges({
 
   const gitChangeCount = visibleGitStatus?.entries.length ?? 0
 
+  const closeCodeWorkspace = useCallback(() => {
+    setShowCodeWorkspace(false)
+    setGitDiffPane((prev) => ({ ...prev, open: false }))
+  }, [])
+
+  const toggleCodeWorkspace = useCallback(
+    (tab?: CodeWorkspaceTab) => {
+      if (showCodeWorkspace) {
+        closeCodeWorkspace()
+        return
+      }
+      onCloseBrowserPane()
+      const resolvedTab: CodeWorkspaceTab = tab ?? (gitChangeCount > 0 ? 'changes' : 'files')
+      setShowCodeWorkspace(true)
+      setCodeWorkspaceTab(resolvedTab)
+      if (resolvedTab === 'changes') {
+        void refreshGitChanges()
+      } else {
+        void refreshGitChanges({ silent: true })
+      }
+    },
+    [showCodeWorkspace, gitChangeCount, closeCodeWorkspace, onCloseBrowserPane, refreshGitChanges],
+  )
+
   return {
-    showGitChanges,
-    setShowGitChanges,
+    showCodeWorkspace,
+    codeWorkspaceTab,
+    setCodeWorkspaceTab,
+    toggleCodeWorkspace,
+    closeCodeWorkspace,
+    showGitChanges: showCodeWorkspace,
+    setShowGitChanges: setShowCodeWorkspace,
     gitStatusLoading: gitStatusLoading && gitStatusScope === gitScopeKey,
     gitActionBusy,
     gitDiffRefreshTick,

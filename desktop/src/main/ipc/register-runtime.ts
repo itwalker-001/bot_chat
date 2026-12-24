@@ -2,8 +2,10 @@ import path from 'path'
 import { clipboard, ipcMain } from 'electron'
 import { resolveBotWorkingDir } from '../../shared/bot-cwd'
 import { IPC_CHANNELS, type BtwInput } from '../../shared/ipc'
+import type { CodeExplorerListRequest, CodeExplorerReadRequest } from '../../shared/code-explorer'
 import type { GitDiscardItem, GitFileDiffRequest } from '../../shared/git-changes'
 import type { EngineId } from '../../shared/types'
+import { listProjectDirectory, readProjectFile } from '../runtime/code-explorer'
 import type { IpcRegisterContext } from './context'
 
 export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
@@ -57,7 +59,7 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
 
   ipcMain.handle(
     IPC_CHANNELS.GIT_CREATE_WORKTREE,
-    async (_ev, input: { repoCwd: string; directoryName: string; baseRef?: string; hostId?: string }) => {
+    async (_ev, input: { repoCwd: string; branchName: string; baseRef?: string; hostId?: string }) => {
       const execHost = await resolveExecHost(input.hostId)
       if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
         await sshPool.connect(execHost.id)
@@ -133,6 +135,35 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
       return gitWorktree.discardFiles(execHost, input.cwd, input.items)
     },
   )
+
+  // Read-only Project File Explorer (local & remote SSH)
+  ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, async (_ev, input: CodeExplorerListRequest) => {
+    const execHost = await resolveExecHost(input.hostId)
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return {
+        ok: false,
+        rootPath: input.cwd ?? '',
+        relPath: input.relPath ?? '',
+        entries: [],
+        error: '远程主机未连接',
+      }
+    }
+    return listProjectDirectory(execHost, input, sshPool)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.FS_READ_FILE, async (_ev, input: CodeExplorerReadRequest) => {
+    const execHost = await resolveExecHost(input.hostId)
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return {
+        ok: false,
+        relPath: input.relPath ?? '',
+        fileName: input.relPath ? path.posix.basename(input.relPath) : '',
+        kind: 'empty' as const,
+        error: '远程主机未连接',
+      }
+    }
+    return readProjectFile(execHost, input, sshPool)
+  })
 
   // Adapter health, models discovery, quota & abort (strictly scoped to active project's bound host)
   ipcMain.handle(IPC_CHANNELS.CHAT_CHECK_HEALTH, async (_ev, engine: EngineId, hostId?: string) => {

@@ -49,6 +49,7 @@ import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import { Avatar } from './Avatars'
 import { customThinkingLabel, displayModel, EngineIcon, ModelFields } from './ModelFields'
 import { MessageBubble, MessageExtras, MessageToolTrace } from './MessageCards'
+import { MessagesViewport } from './MessagesViewport'
 import { TerminalSlot } from './TerminalTab'
 import { ComposerStatusBar } from './ComposerStatusBar'
 import { ChatComposer } from './ChatComposer'
@@ -373,9 +374,9 @@ export function DirectChatPane({
         <TerminalSlot tabId={tab.id} onSlotChange={updateTerminalSlot} />
       ) : (
         <>
-          <div
-            className="messages"
-            ref={(el) => {
+          <MessagesViewport
+            resetKey={`${conversation.id}:${tab.id}`}
+            scrollContainerRef={(el) => {
               directScrollRefs.current[tab.id] = el
             }}
             onScroll={(e) => {
@@ -610,7 +611,7 @@ export function DirectChatPane({
                 </div>
               )}
             </div>
-          </div>
+          </MessagesViewport>
           <ChatComposer
             warning={sendWarning}
             onDismissWarning={() => setSendWarning('')}

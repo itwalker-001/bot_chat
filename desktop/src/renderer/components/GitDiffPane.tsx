@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  FileCode2,
   FileDiff,
   FoldVertical,
   Loader2,
@@ -52,6 +53,7 @@ export interface GitDiffPaneState {
 
 export interface GitDiffPaneProps {
   state: GitDiffPaneState
+  embedded?: boolean
   cwd: string
   hostId?: string
   themeMode: 'light' | 'dark'
@@ -64,6 +66,7 @@ export interface GitDiffPaneProps {
   onRefresh: () => void
   onStagePaths: (paths: string[]) => Promise<void>
   onUnstagePaths: (paths: string[]) => Promise<void>
+  onViewFullFile?: (relPath: string) => void
 }
 
 interface LoadedDiffState {
@@ -197,6 +200,7 @@ const PierreDiffContent = memo(function PierreDiffContent({
 
 export const GitDiffPane = memo(function GitDiffPane({
   state,
+  embedded = false,
   cwd,
   hostId,
   themeMode,
@@ -209,6 +213,7 @@ export const GitDiffPane = memo(function GitDiffPane({
   onRefresh,
   onStagePaths,
   onUnstagePaths,
+  onViewFullFile,
 }: GitDiffPaneProps) {
   const [diffStyle, setDiffStyle] = useState<'unified' | 'split'>('unified')
   const [wordWrap, setWordWrap] = useState(false)
@@ -366,17 +371,19 @@ export const GitDiffPane = memo(function GitDiffPane({
 
   return (
     <section
-      className={`git-diff-pane ${isResizing ? 'is-resizing' : ''}`}
-      style={{ width: `${width}px` }}
+      className={`git-diff-pane ${embedded ? 'is-embedded' : ''} ${isResizing ? 'is-resizing' : ''}`}
+      style={embedded ? undefined : { width: `${width}px` }}
       aria-label="代码变更 Diff 视图"
     >
-      <div
-        className="browser-resize-handle"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="拖动调整 Diff 视图宽度"
-        onMouseDown={onStartResize}
-      />
+      {!embedded && (
+        <div
+          className="browser-resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整 Diff 视图宽度"
+          onMouseDown={onStartResize}
+        />
+      )}
 
       <div className="git-diff-toolbar">
         <div className="git-diff-toolbar-left">
@@ -398,6 +405,34 @@ export const GitDiffPane = memo(function GitDiffPane({
         </div>
 
         <div className="git-diff-toolbar-actions">
+          {singleEntry && onViewFullFile && (
+            <div className="git-diff-segmented" role="group" aria-label="视图切换">
+              <Tooltip content="查看文件差异">
+                <button type="button" className="is-active" aria-pressed="true">
+                  <FileDiff size={13} />
+                  <span>差异</span>
+                </button>
+              </Tooltip>
+              <Tooltip
+                content={
+                  singleEntry.status === 'deleted'
+                    ? '文件已删除，无法查看全文'
+                    : '查看完整文件内容'
+                }
+              >
+                <button
+                  type="button"
+                  disabled={singleEntry.status === 'deleted'}
+                  aria-pressed="false"
+                  onClick={() => onViewFullFile(singleEntry.path)}
+                >
+                  <FileCode2 size={13} />
+                  <span>全文</span>
+                </button>
+              </Tooltip>
+            </div>
+          )}
+
           <div className="git-diff-segmented" role="group" aria-label="Diff 布局模式">
             <Tooltip content="单栏堆叠 (Unified)"><button
               type="button"
@@ -463,13 +498,15 @@ export const GitDiffPane = memo(function GitDiffPane({
           >
             <RefreshCw size={14} />
           </button></Tooltip>
-          <Tooltip content="关闭 Diff 面板"><button
-            type="button"
-            className="icon-btn git-tool-btn"
-            onClick={onClose}
-          >
-            <X size={15} />
-          </button></Tooltip>
+          {!embedded && (
+            <Tooltip content="关闭 Diff 面板"><button
+              type="button"
+              className="icon-btn git-tool-btn"
+              onClick={onClose}
+            >
+              <X size={15} />
+            </button></Tooltip>
+          )}
         </div>
       </div>
 

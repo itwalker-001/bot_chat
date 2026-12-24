@@ -7,6 +7,7 @@ import {
   KeyRound,
   Loader2,
   Plus,
+  RefreshCw,
   Server,
   Trash2,
   Wand2,
@@ -22,6 +23,8 @@ export interface PiRelayCardProps {
   relayIndex: number
   visibleSecrets: Record<string, boolean>
   lookingUpModel: Record<string, boolean>
+  refreshingModelsDev: boolean
+  onRefreshModelsDev: () => void
   onToggleSecret: (keyId: string) => void
   onUpdateRelay: (relayId: string, patch: Partial<PiRelayEntryDraft>) => void
   onRemoveRelay: (relay: PiRelayEntryDraft) => void
@@ -37,6 +40,8 @@ export function PiRelayCard({
   relayIndex,
   visibleSecrets,
   lookingUpModel,
+  refreshingModelsDev,
+  onRefreshModelsDev,
   onToggleSecret,
   onUpdateRelay,
   onRemoveRelay,
@@ -210,14 +215,27 @@ export function PiRelayCard({
                   <div className="pi-relay-models-wrap">
                     <div className="pi-relay-models-bar">
                       <span className="pi-relay-models-title">模型列表</span>
-                      <a
-                        className="pi-relay-models-source"
-                        href="https://models.dev"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        来源：models.dev <ExternalLink size={11} />
-                      </a>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        <Tooltip content="强制从 models.dev 刷新本地缓存（平时优先使用本地缓存，不实时请求）">
+                          <button
+                            type="button"
+                            className="button-secondary pi-relay-lookup-btn"
+                            disabled={refreshingModelsDev}
+                            onClick={onRefreshModelsDev}
+                          >
+                            <RefreshCw size={12} className={refreshingModelsDev ? 'spin' : undefined} />
+                            {refreshingModelsDev ? '刷新中…' : '刷新模型库'}
+                          </button>
+                        </Tooltip>
+                        <a
+                          className="pi-relay-models-source"
+                          href="https://models.dev"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          来源：models.dev <ExternalLink size={11} />
+                        </a>
+                      </div>
                     </div>
                     {key.models.map((m, index) => {
                       const lookupToken = `${relay.id}:${key.id}:${index}`
@@ -246,7 +264,7 @@ export function PiRelayCard({
                               />
                             </label>
                             <div className="pi-relay-model-side-actions">
-                              <Tooltip content="从 models.dev 自动填入显示名、上下文窗口、最大输出与能力">
+                              <Tooltip content="从本地 models.dev 缓存填入显示名、上下文窗口、最大输出与能力（首次自动拉取）">
                                 <button
                                   type="button"
                                   className="button-secondary pi-relay-lookup-btn"

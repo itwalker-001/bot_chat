@@ -195,3 +195,34 @@ test('does not intercept when selection is non-empty, history is empty, or Arrow
   })
   assert.equal(downIdle.handled, false)
 })
+
+test('ignores key-repeat events so holding ArrowUp/ArrowDown does not rapidly cycle history', () => {
+  const history = ['old', 'mid', 'latest']
+  const cursor = { index: 0, draft: '草稿' }
+
+  const repeatedUp = stepInputHistory({
+    direction: 'up',
+    value: 'latest',
+    selectionStart: 6,
+    selectionEnd: 6,
+    history,
+    cursor,
+    repeat: true,
+  })
+  assert.equal(repeatedUp.handled, false)
+  assert.equal(repeatedUp.nextValue, 'latest')
+  assert.deepEqual(repeatedUp.nextCursor, cursor)
+
+  const repeatedDown = stepInputHistory({
+    direction: 'down',
+    value: 'latest',
+    selectionStart: 6,
+    selectionEnd: 6,
+    history,
+    cursor,
+    repeat: true,
+  })
+  assert.equal(repeatedDown.handled, false)
+  assert.equal(repeatedDown.nextValue, 'latest')
+  assert.deepEqual(repeatedDown.nextCursor, cursor)
+})

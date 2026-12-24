@@ -37,43 +37,54 @@ function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf-8' }).trim()
 }
 
-test('creating a named worktree starts at the requested commit without creating or checking out a branch', async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-detached-worktree-'))
+test('creating a worktree creates a new branch from the requested baseRef and rejects invalid or duplicate names', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-branch-worktree-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const repo = path.join(root, 'repo')
   fs.mkdirSync(repo)
   git(repo, ['init', '-b', 'main'])
   git(repo, ['-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '--allow-empty', '-m', 'first'])
   git(repo, ['-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '--allow-empty', '-m', 'second'])
-  const refs = () => git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads'])
-  const before = refs()
   const svc = new GitWorktreeService()
   const host = { id: 'local', name: 'Local', kind: 'local', status: 'connected' }
 
-  const current = await svc.createWorktree(host, { repoCwd: repo, directoryName: 'main' })
+  // 1. Default baseRef uses HEAD and checks out the newly created branch
+  const current = await svc.createWorktree(host, { repoCwd: repo, branchName: 'feat/login-flow' })
   assert.equal(current.ok, true, current.error)
-  assert.equal(path.basename(current.worktreePath), 'repo-main-main')
+  assert.equal(current.branch, 'feat/login-flow')
+  assert.equal(path.basename(current.worktreePath), 'repo-feat-login-flow')
   assert.equal(git(current.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'HEAD']))
-  assert.equal(git(current.worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD')
-
-  const older = await svc.createWorktree(host, { repoCwd: current.worktreePath, directoryName: '代理测试', baseRef: 'main~1' })
-  assert.equal(older.ok, true, older.error)
-  assert.equal(path.dirname(older.worktreePath), path.dirname(current.worktreePath))
-  assert.equal(path.basename(older.worktreePath), 'repo-detached-代理测试')
-  assert.equal(git(older.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'main~1']))
-  assert.equal(git(older.worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD')
-  assert.equal(refs(), before)
-
-  const explicit = await svc.checkoutBranch(host, { cwd: older.worktreePath, branch: 'feat/proxy-fix', create: true })
-  assert.equal(explicit.ok, true, explicit.error)
-  assert.equal(git(older.worktreePath, ['branch', '--show-current']), 'feat/proxy-fix')
+  assert.equal(git(current.worktreePath, ['branch', '--show-current']), 'feat/login-flow')
   assert.equal(git(repo, ['branch', '--show-current']), 'main')
 
-  const linked = await svc.createWorktree(host, { repoCwd: older.worktreePath, directoryName: 'review', baseRef: 'main' })
+  // 2. Explicit baseRef starts the new branch at that exact commit even when invoked from a linked worktree
+  const older = await svc.createWorktree(host, { repoCwd: current.worktreePath, branchName: 'fix/proxy-test', baseRef: 'main~1' })
+  assert.equal(older.ok, true, older.error)
+  assert.equal(older.branch, 'fix/proxy-test')
+  assert.equal(path.dirname(older.worktreePath), path.dirname(current.worktreePath))
+  assert.equal(path.basename(older.worktreePath), 'repo-fix-proxy-test')
+  assert.equal(git(older.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'main~1']))
+  assert.equal(git(older.worktreePath, ['branch', '--show-current']), 'fix/proxy-test')
+
+  // 3. Can branch from main even when invoked from a linked worktree
+  const linked = await svc.createWorktree(host, { repoCwd: older.worktreePath, branchName: 'review-main', baseRef: 'main' })
   assert.equal(linked.ok, true, linked.error)
+  assert.equal(linked.branch, 'review-main')
   assert.equal(path.dirname(linked.worktreePath), path.dirname(current.worktreePath))
-  assert.equal(path.basename(linked.worktreePath), 'repo-feat-proxy-fix-review')
+  assert.equal(path.basename(linked.worktreePath), 'repo-review-main')
   assert.equal(git(linked.worktreePath, ['rev-parse', 'HEAD']), git(repo, ['rev-parse', 'main']))
+  assert.equal(git(linked.worktreePath, ['branch', '--show-current']), 'review-main')
+
+  // 4. Rejects duplicate and invalid branch names
+  const dup = await svc.createWorktree(host, { repoCwd: repo, branchName: 'feat/login-flow' })
+  assert.equal(dup.ok, false)
+  assert.match(dup.error ?? '', /已存在/)
+
+  const invalid = await svc.createWorktree(host, { repoCwd: repo, branchName: '--force' })
+  assert.equal(invalid.ok, false)
+
+  const invalidRef = await svc.createWorktree(host, { repoCwd: repo, branchName: 'bad..branch' })
+  assert.equal(invalidRef.ok, false)
 })
 
 test('GitWorktreeService lists, creates, and switches local branches safely', async () => {

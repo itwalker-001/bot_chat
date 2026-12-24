@@ -63,6 +63,7 @@ export function PiRelaySettings({
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null)
   const [visibleSecrets, setVisibleSecrets] = useState<Record<string, boolean>>({})
   const [lookingUpModel, setLookingUpModel] = useState<Record<string, boolean>>({})
+  const [refreshingModelsDev, setRefreshingModelsDev] = useState(false)
   const host = hosts.find((h) => h.id === hostId) ?? hosts[0]
   const isRemoteDisconnected = !!host && host.kind === 'remote' && host.status !== 'connected'
 
@@ -224,6 +225,23 @@ export function PiRelaySettings({
         ? Array.from(new Set([...(d.removedProviderIds ?? []), key.providerId]))
         : d.removedProviderIds,
     }))
+  }
+
+  async function handleRefreshModelsDev() {
+    if (refreshingModelsDev) return
+    setRefreshingModelsDev(true)
+    setNotice(null)
+    try {
+      const res = await window.desktopApi.piRelay.refreshModelsDev()
+      setNotice({
+        tone: 'success',
+        text: `已从 models.dev 强制刷新本地模型库缓存（共 ${res.count} 个模型）。`,
+      })
+    } catch (err) {
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setRefreshingModelsDev(false)
+    }
   }
 
   async function handleLookupModel(relayId: string, keyId: string, index: number, modelId: string) {
@@ -474,6 +492,8 @@ export function PiRelaySettings({
                             relayIndex={relayIndex}
                             visibleSecrets={visibleSecrets}
                             lookingUpModel={lookingUpModel}
+                            refreshingModelsDev={refreshingModelsDev}
+                            onRefreshModelsDev={() => void handleRefreshModelsDev()}
                             onToggleSecret={(keyId) =>
                               setVisibleSecrets((prev) => ({ ...prev, [keyId]: !prev[keyId] }))
                             }

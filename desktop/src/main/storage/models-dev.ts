@@ -1,7 +1,9 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import type { PiModelLookupResult } from '../../shared/ipc'
 
 const MODELS_DEV_URL = 'https://models.dev/api.json'
-const CACHE_TTL_MS = 30 * 60 * 1000
+const CACHE_FILE_NAME = 'models-dev-cache.json'
 const FETCH_TIMEOUT_MS = 10_000
 
 const PREFERRED_PROVIDERS = new Set([
@@ -56,7 +58,69 @@ interface IndexedModel {
   preferred: boolean
 }
 
-let cachedIndex: { fetchedAt: number; entries: IndexedModel[] } | null = null
+let cachedIndex: { cachePath?: string; fetchedAt: number; entries: IndexedModel[] } | null = null
+
+export function resetModelsDevMemoryCache(): void {
+  cachedIndex = null
+}
+
+async function readDiskCache(cachePath: string): Promise<{ fetchedAt: number; entries: IndexedModel[] } | null> {
+  try {
+    const raw = await fs.readFile(cachePath, 'utf-8')
+    const parsed = JSON.parse(raw) as { fetchedAt?: unknown; entries?: unknown }
+    if (
+      parsed &&
+      typeof parsed.fetchedAt === 'number' &&
+      Array.isArray(parsed.entries) &&
+      parsed.entries.length > 0
+    ) {
+      return { fetchedAt: parsed.fetchedAt, entries: parsed.entries as IndexedModel[] }
+    }
+  } catch {
+    // Missing or corrupt cache file; caller will fetch from remote.
+  }
+  return null
+}
+
+async function writeDiskCache(cachePath: string, data: { fetchedAt: number; entries: IndexedModel[] }): Promise<void> {
+  try {
+    await fs.mkdir(path.dirname(cachePath), { recursive: true })
+    const tmpPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`
+    await fs.writeFile(tmpPath, JSON.stringify(data), 'utf-8')
+    await fs.rename(tmpPath, cachePath)
+  } catch {
+    // Disk write failure should not block returning the fetched index.
+  }
+}
+
+async function fetchModelsDevIndex(cachePath?: string): Promise<{ fetchedAt: number; entries: IndexedModel[] }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+  try {
+    const res = await fetch(MODELS_DEV_URL, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    })
+    if (!res.ok) throw new Error(`models.dev 返回 HTTP ${res.status}`)
+    const json: unknown = await res.json()
+    const fresh = { fetchedAt: Date.now(), entries: indexModelsDevPayload(json) }
+    cachedIndex = { cachePath, ...fresh }
+    if (cachePath) {
+      await writeDiskCache(cachePath, fresh)
+    }
+    return fresh
+  } catch (err) {
+    throw new Error(`获取 models.dev 模型信息失败：${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function refreshModelsDevCache(cacheDir?: string): Promise<{ count: number; fetchedAt: number }> {
+  const cachePath = cacheDir ? path.join(cacheDir, CACHE_FILE_NAME) : undefined
+  const fresh = await fetchModelsDevIndex(cachePath)
+  return { count: fresh.entries.length, fetchedAt: fresh.fetchedAt }
+}
 
 function normalizeToken(value: string): string {
   return value
@@ -157,28 +221,23 @@ export function matchModelsDevEntry(entries: IndexedModel[], modelId: string): P
   }
 }
 
-export async function lookupModelFromModelsDev(modelId: string): Promise<PiModelLookupResult | null> {
+export async function lookupModelFromModelsDev(
+  modelId: string,
+  opts?: { cacheDir?: string; forceRefresh?: boolean },
+): Promise<PiModelLookupResult | null> {
   if (!modelId?.trim()) return null
-  const now = Date.now()
-  if (!cachedIndex || now - cachedIndex.fetchedAt > CACHE_TTL_MS) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-    try {
-      const res = await fetch(MODELS_DEV_URL, {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
-      })
-      if (!res.ok) throw new Error(`models.dev 返回 HTTP ${res.status}`)
-      const json: unknown = await res.json()
-      cachedIndex = { fetchedAt: now, entries: indexModelsDevPayload(json) }
-    } catch (err) {
-      if (cachedIndex) {
-        return matchModelsDevEntry(cachedIndex.entries, modelId)
-      }
-      throw new Error(`获取 models.dev 模型信息失败：${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      clearTimeout(timer)
+  const cachePath = opts?.cacheDir ? path.join(opts.cacheDir, CACHE_FILE_NAME) : undefined
+  if (opts?.forceRefresh) {
+    const fresh = await fetchModelsDevIndex(cachePath)
+    return matchModelsDevEntry(fresh.entries, modelId)
+  }
+  if (!cachedIndex || (cachePath && cachedIndex.cachePath !== cachePath)) {
+    const fromDisk = cachePath ? await readDiskCache(cachePath) : null
+    if (fromDisk) {
+      cachedIndex = { cachePath, ...fromDisk }
+    } else {
+      await fetchModelsDevIndex(cachePath)
     }
   }
-  return matchModelsDevEntry(cachedIndex.entries, modelId)
+  return cachedIndex ? matchModelsDevEntry(cachedIndex.entries, modelId) : null
 }

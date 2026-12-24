@@ -63,7 +63,8 @@ const desktopApi: DesktopApi = {
   piRelay: {
     get: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_GET, hostId),
     apply: (hostId, draft, confirmed) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_APPLY, hostId, draft, confirmed),
-    lookupModel: (modelId) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, modelId),
+    lookupModel: (modelId, opts) => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL, modelId, opts),
+    refreshModelsDev: () => ipcRenderer.invoke(IPC_CHANNELS.PI_RELAY_REFRESH_MODELS_DEV),
   },
   cliRelay: {
     get: (hostId, engine) => ipcRenderer.invoke(IPC_CHANNELS.CLI_RELAY_GET, hostId, engine),
@@ -144,6 +145,10 @@ const desktopApi: DesktopApi = {
     stageFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_STAGE_FILES, input),
     unstageFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_UNSTAGE_FILES, input),
     discardFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_DISCARD_FILES, input),
+  },
+  fs: {
+    listDir: (input) => ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, input),
+    readFile: (input) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, input),
   },
   chat: {
     checkHealth: (engine, hostId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine, hostId),

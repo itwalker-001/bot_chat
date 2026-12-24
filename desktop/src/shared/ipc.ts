@@ -11,6 +11,12 @@ import type {
   GitCheckoutResult,
 } from './composer-status'
 import type {
+  CodeExplorerListRequest,
+  CodeExplorerListResult,
+  CodeExplorerReadRequest,
+  CodeExplorerReadResult,
+} from './code-explorer'
+import type {
   GitActionResult,
   GitDiscardItem,
   GitFileDiffRequest,
@@ -394,6 +400,7 @@ export const IPC_CHANNELS = {
   PI_RELAY_GET: 'piRelay:get',
   PI_RELAY_APPLY: 'piRelay:apply',
   PI_RELAY_LOOKUP_MODEL: 'piRelay:lookupModel',
+  PI_RELAY_REFRESH_MODELS_DEV: 'piRelay:refreshModelsDev',
   CLI_RELAY_GET: 'cliRelay:get',
   CLI_RELAY_SAVE: 'cliRelay:save',
   CLI_RELAY_FETCH_GEMINI_MODELS: 'cliRelay:fetchGeminiModels',
@@ -459,6 +466,9 @@ export const IPC_CHANNELS = {
   GIT_STAGE_FILES: 'git:stageFiles',
   GIT_UNSTAGE_FILES: 'git:unstageFiles',
   GIT_DISCARD_FILES: 'git:discardFiles',
+
+  FS_LIST_DIR: 'fs:listDir',
+  FS_READ_FILE: 'fs:readFile',
 
   CHAT_CHECK_HEALTH: 'chat:checkHealth',
   CHAT_LIST_MODELS: 'chat:listModels',
@@ -527,7 +537,8 @@ export interface DesktopApi {
   piRelay: {
     get(hostId: string): Promise<PiRelayConfig | null>
     apply(hostId: string, draft: PiRelayDraft, confirmed: boolean): Promise<{ backupPath: string | null }>
-    lookupModel(modelId: string): Promise<PiModelLookupResult | null>
+    lookupModel(modelId: string, opts?: { forceRefresh?: boolean }): Promise<PiModelLookupResult | null>
+    refreshModelsDev(): Promise<{ count: number; fetchedAt: number }>
   }
   cliRelay: {
     get(hostId: string, engine: CliRelayEngine): Promise<CliAdapterRelayConfig>
@@ -627,10 +638,10 @@ export interface DesktopApi {
     }): Promise<GitCheckoutResult>
     createWorktree(input: {
       repoCwd: string
-      directoryName: string
+      branchName: string
       baseRef?: string
       hostId?: string
-    }): Promise<{ ok: boolean; worktreePath?: string; error?: string }>
+    }): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }>
     removeWorktree(input: {
       repoCwd: string
       worktreePath: string
@@ -642,6 +653,10 @@ export interface DesktopApi {
     stageFiles(input: { cwd: string; paths: string[]; hostId?: string }): Promise<GitActionResult>
     unstageFiles(input: { cwd: string; paths: string[]; hostId?: string }): Promise<GitActionResult>
     discardFiles(input: { cwd: string; items: GitDiscardItem[]; hostId?: string }): Promise<GitActionResult>
+  }
+  fs: {
+    listDir(input: CodeExplorerListRequest): Promise<CodeExplorerListResult>
+    readFile(input: CodeExplorerReadRequest): Promise<CodeExplorerReadResult>
   }
   chat: {
     checkHealth(engine: EngineId, hostId?: string): Promise<AdapterHealth>

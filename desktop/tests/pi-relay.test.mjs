@@ -1,8 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { buildRelay, inspectRelay, validateRelay } from '../src/main/storage/pi-relay.ts'
-import { indexModelsDevPayload, matchModelsDevEntry } from '../src/main/storage/models-dev.ts'
+import {
+  indexModelsDevPayload,
+  lookupModelFromModelsDev,
+  matchModelsDevEntry,
+  refreshModelsDevCache,
+  resetModelsDevMemoryCache,
+} from '../src/main/storage/models-dev.ts'
 import { applyPiMicuPreset, createBlankPiRelay, PI_MICU_PRESET } from '../src/shared/pi-relay-preset.ts'
 
 const model = (id) => ({ id, contextWindow: '', maxTokens: '', reasoning: false, imageInput: false })
@@ -150,4 +159,56 @@ test('models.dev lookup matches prefixed model IDs and extracts specs and capabi
   assert.equal(match2.imageInput, false)
   assert.equal(match2.contextWindow, '128000')
   assert.equal(match2.maxTokens, '8192')
+})
+
+test('models.dev persists cache to disk and only refetches on force refresh', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-chat-models-dev-'))
+  const origFetch = globalThis.fetch
+  let fetchCount = 0
+  let version = 1
+  globalThis.fetch = async () => {
+    fetchCount += 1
+    return new Response(
+      JSON.stringify({
+        openai: {
+          name: 'OpenAI',
+          models: {
+            'gpt-cache-test': {
+              id: 'gpt-cache-test',
+              name: `GPT Cache v${version}`,
+              limit: { context: 128000, output: 16384 },
+            },
+          },
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  }
+  try {
+    resetModelsDevMemoryCache()
+    const first = await lookupModelFromModelsDev('gpt-cache-test', { cacheDir: dir })
+    assert.equal(first?.name, 'GPT Cache v1')
+    assert.equal(fetchCount, 1)
+
+    // Simulate app restart: clear in-memory cache; disk cache should satisfy lookup with 0 network calls.
+    resetModelsDevMemoryCache()
+    version = 2
+    const fromDisk = await lookupModelFromModelsDev('gpt-cache-test', { cacheDir: dir })
+    assert.equal(fromDisk?.name, 'GPT Cache v1')
+    assert.equal(fetchCount, 1)
+
+    // Explicit force refresh fetches new payload and updates disk cache.
+    const refreshed = await refreshModelsDevCache(dir)
+    assert.equal(refreshed.count, 1)
+    assert.equal(fetchCount, 2)
+
+    resetModelsDevMemoryCache()
+    const afterRefresh = await lookupModelFromModelsDev('gpt-cache-test', { cacheDir: dir })
+    assert.equal(afterRefresh?.name, 'GPT Cache v2')
+    assert.equal(fetchCount, 2)
+  } finally {
+    globalThis.fetch = origFetch
+    resetModelsDevMemoryCache()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

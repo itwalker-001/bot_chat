@@ -209,11 +209,11 @@ export function ChatHeaderBar({
           <span>{conversation.kind === 'group' ? conversation.subtitle : renderDirectHeaderMeta()}</span>
         </div>
         <div className="header-actions">
-          <Tooltip content={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}>
+          <Tooltip content={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}>
             <button
               type="button"
               className={`icon-btn git-header-btn ${showGitChanges || gitDiffOpen ? 'selected-tool' : ''}`}
-              aria-label={gitChangeCount > 0 ? `变更文件 (${gitChangeCount})` : '查看变更文件'}
+              aria-label={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}
               aria-pressed={showGitChanges}
               onClick={onToggleGitChanges}
             >

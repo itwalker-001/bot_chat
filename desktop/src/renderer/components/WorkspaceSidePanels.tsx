@@ -14,9 +14,8 @@ import type { useDirectTabs } from '../hooks/useDirectTabs'
 import type { useEntityDialogs } from '../hooks/useEntityDialogs'
 import type { useGitChanges } from '../hooks/useGitChanges'
 import { BrowserPreviewPane } from './BrowserPreviewPane'
+import { CodeWorkspacePane } from './CodeWorkspacePane'
 import { DetailsSidebar } from './DetailsSidebar'
-import { GitChangesSidebar } from './GitChangesSidebar'
-import { GitDiffPane } from './GitDiffPane'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
 
 export interface WorkspaceSidePanelsProps {
@@ -90,22 +89,32 @@ export function WorkspaceSidePanels({
 }: WorkspaceSidePanelsProps) {
   return (
     <>
-      <GitDiffPane
-        key={gitScopeKey}
-        state={git.visibleGitDiffPane}
-        cwd={activeGitCwd}
-        hostId={gitHostId}
-        themeMode={theme}
-        width={git.gitDiffWidth}
-        isResizing={git.isResizingGitDiff}
-        busy={git.gitActionBusy}
-        refreshTick={git.gitDiffRefreshTick}
-        onStartResize={git.startResizeGitDiff}
-        onClose={git.closeGitDiffPane}
-        onRefresh={() => void git.refreshGitChanges()}
-        onStagePaths={git.handleStageGitPaths}
-        onUnstagePaths={git.handleUnstageGitPaths}
-      />
+      {git.showCodeWorkspace && activeGitCwd && (
+        <CodeWorkspacePane
+          activeTab={git.codeWorkspaceTab}
+          onTabChange={git.setCodeWorkspaceTab}
+          cwd={activeGitCwd}
+          hostId={gitHostId}
+          themeMode={theme}
+          width={git.gitDiffWidth}
+          isResizing={git.isResizingGitDiff}
+          onStartResize={git.startResizeGitDiff}
+          onClose={git.closeCodeWorkspace}
+          gitScopeKey={gitScopeKey}
+          gitSummary={git.visibleGitStatus}
+          gitLoading={git.gitStatusLoading}
+          gitBusy={git.gitActionBusy}
+          gitDiffState={git.visibleGitDiffPane}
+          gitDiffRefreshTick={git.gitDiffRefreshTick}
+          onRefreshGit={() => void git.refreshGitChanges()}
+          onOpenFileDiff={git.handleOpenFileDiff}
+          onOpenAllDiffs={git.handleOpenAllDiffs}
+          onCloseGitDiff={git.closeGitDiffPane}
+          onStagePaths={git.handleStageGitPaths}
+          onUnstagePaths={git.handleUnstageGitPaths}
+          onDiscardItems={git.handleDiscardGitItems}
+        />
+      )}
 
       {browser.browserState.open && browser.browserState.tabs.length > 0 && (
         <BrowserPreviewPane
@@ -124,22 +133,6 @@ export function WorkspaceSidePanels({
           onPickElement={composer.handlePickBrowserElement}
         />
       )}
-
-      <GitChangesSidebar
-        open={git.showGitChanges}
-        cwd={activeGitCwd}
-        summary={git.visibleGitStatus}
-        loading={git.gitStatusLoading}
-        busy={git.gitActionBusy}
-        activeEntryKey={git.visibleGitDiffPane.open ? git.visibleGitDiffPane.activeKey : null}
-        onClose={() => git.setShowGitChanges(false)}
-        onRefresh={() => void git.refreshGitChanges()}
-        onOpenFileDiff={git.handleOpenFileDiff}
-        onOpenAllDiffs={git.handleOpenAllDiffs}
-        onStagePaths={git.handleStageGitPaths}
-        onUnstagePaths={git.handleUnstageGitPaths}
-        onDiscardItems={git.handleDiscardGitItems}
-      />
 
       {tabs.directoryPicker && (
         <RemoteDirectoryDialog

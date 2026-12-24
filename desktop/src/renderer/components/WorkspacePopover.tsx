@@ -31,8 +31,10 @@ export function WorkspacePopover({
 }) {
   const [open, setOpen] = useState(false)
   const [repoInfo, setRepoInfo] = useState<GitRepoInfo | null>(null)
+  const [baseBranches, setBaseBranches] = useState<{ locals: string[]; remotes: string[] }>({ locals: [], remotes: [] })
+  const [baseRef, setBaseRef] = useState('')
   const [inspecting, setInspecting] = useState(false)
-  const [newDirectory, setNewDirectory] = useState('')
+  const [newBranch, setNewBranch] = useState('')
   const [creating, setCreating] = useState(false)
   const [wtError, setWtError] = useState('')
   const [removingPath, setRemovingPath] = useState<string | null>(null)
@@ -41,18 +43,46 @@ export function WorkspacePopover({
   const inspectRepo = async (cwd: string) => {
     if (!cwd.trim()) {
       setRepoInfo(null)
+      setBaseBranches({ locals: [], remotes: [] })
+      setBaseRef('')
       return
     }
     setInspecting(true)
     setWtError('')
     try {
-      const info = await window.desktopApi.git.inspect(cwd)
+      const [info, branchRes] = await Promise.all([
+        window.desktopApi.git.inspect(cwd),
+        window.desktopApi.git.listBranches(cwd).catch(() => null),
+      ])
       setRepoInfo(info)
+      if (info.isGitRepo) {
+        const localSet = new Set<string>()
+        const currentName = branchRes?.current || (info.currentBranch && info.currentBranch !== 'HEAD' ? info.currentBranch : '')
+        if (currentName) localSet.add(currentName)
+        for (const b of branchRes?.branches ?? []) {
+          if (!b.isRemote) localSet.add(b.name)
+        }
+        for (const name of branchRes?.occupiedLocalBranches ?? []) {
+          localSet.add(name)
+        }
+        const remotes = (branchRes?.branches ?? []).filter((b) => b.isRemote).map((b) => b.name)
+        const locals = Array.from(localSet)
+        setBaseBranches({ locals, remotes })
+        setBaseRef((prev) => {
+          if (prev && (localSet.has(prev) || remotes.includes(prev))) return prev
+          return currentName || locals[0] || ''
+        })
+      } else {
+        setBaseBranches({ locals: [], remotes: [] })
+        setBaseRef('')
+      }
       if (info.isGitRepo && info.currentBranch && info.currentBranch !== 'HEAD' && !tab.branch) {
         await onUpdateTab({ ...tab, cwd, branch: info.currentBranch })
       }
     } catch {
       setRepoInfo(null)
+      setBaseBranches({ locals: [], remotes: [] })
+      setBaseRef('')
     } finally {
       setInspecting(false)
     }
@@ -67,24 +97,27 @@ export function WorkspacePopover({
   }, [open, boundCwd])
 
   const handleCreateWorktree = async (openInNewTab: boolean) => {
-    if (!boundCwd || !newDirectory.trim()) return
+    const branchName = newBranch.trim()
+    if (!boundCwd || !branchName) return
     setCreating(true)
     setWtError('')
     try {
       const res = await window.desktopApi.git.createWorktree({
         repoCwd: boundCwd,
-        directoryName: newDirectory.trim(),
+        branchName,
+        baseRef: baseRef || undefined,
       })
       if (!res.ok || !res.worktreePath) {
         setWtError(res.error || '创建 Worktree 失败')
         return
       }
-      setNewDirectory('')
+      setNewBranch('')
+      const createdBranch = res.branch || branchName
       if (openInNewTab) {
-        await onOpenWorktreeInNewTab(res.worktreePath, '')
+        await onOpenWorktreeInNewTab(res.worktreePath, createdBranch)
         setOpen(false)
       } else {
-        await onUpdateTab({ ...tab, cwd: res.worktreePath, branch: undefined })
+        await onUpdateTab({ ...tab, cwd: res.worktreePath, branch: createdBranch })
         await inspectRepo(res.worktreePath)
       }
     } finally {
@@ -208,21 +241,47 @@ export function WorkspacePopover({
                 <small className="worktree-hint">正在检测 Git 仓库…</small>
               ) : repoInfo?.isGitRepo ? (
                 <>
+                  <label className="worktree-base-row">
+                    <span>基于分支</span>
+                    <select
+                      className="field-input mono-input worktree-base-select"
+                      aria-label="基准分支"
+                      value={baseRef}
+                      disabled={creating}
+                      onChange={(e) => setBaseRef(e.target.value)}
+                    >
+                      {baseBranches.locals.length === 0 && baseBranches.remotes.length === 0 && (
+                        <option value="">当前提交 (HEAD)</option>
+                      )}
+                      {baseBranches.locals.map((name) => (
+                        <option key={name} value={name}>
+                          {name}{name === repoInfo.currentBranch ? '（当前）' : ''}
+                        </option>
+                      ))}
+                      {baseBranches.remotes.length > 0 && (
+                        <optgroup label="远端分支">
+                          {baseBranches.remotes.map((name) => (
+                            <option key={name} value={name}>{name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </label>
                   <div className="worktree-create-row">
                     <input
                       className="field-input mono-input"
-                      placeholder="工作目录后缀"
-                      aria-label="工作目录后缀"
-                      value={newDirectory}
-                      onChange={(e) => setNewDirectory(e.target.value)}
+                      placeholder="新建分支名，如 feat/login"
+                      aria-label="新分支名称"
+                      value={newBranch}
+                      onChange={(e) => setNewBranch(e.target.value)}
                     />
                   </div>
-                  <small className="worktree-hint">从当前提交创建，目录格式为「主目录-当前分支名-自定义后缀」。</small>
+                  <small className="worktree-hint">基于所选分支同步创建新分支与隔离 Worktree。</small>
                   <div className="worktree-create-actions">
                     <button
                       type="button"
                       className="button-primary worktree-btn"
-                      disabled={creating || !newDirectory.trim()}
+                      disabled={creating || !newBranch.trim()}
                       onClick={() => void handleCreateWorktree(true)}
                     >
                       <Plus size={12} />
@@ -231,7 +290,7 @@ export function WorkspacePopover({
                     <button
                       type="button"
                       className="button-secondary worktree-btn"
-                      disabled={creating || !newDirectory.trim()}
+                      disabled={creating || !newBranch.trim()}
                       onClick={() => void handleCreateWorktree(false)}
                     >
                       切换到当前标签
