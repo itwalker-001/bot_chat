@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { AppUpdateState } from '../shared/app-updater'
 import type { ScopedAgentEvent } from '../shared/events'
 import {
   IPC_CHANNELS,
@@ -40,6 +41,20 @@ const desktopApi: DesktopApi = {
   autoCompact: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.AUTO_COMPACT_GET),
     set: (config) => ipcRenderer.invoke(IPC_CHANNELS.AUTO_COMPACT_SET, config),
+  },
+  update: {
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
+    check: (opts) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK, opts),
+    download: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD),
+    cancelDownload: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CANCEL_DOWNLOAD),
+    install: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
+    skipVersion: (version) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SKIP_VERSION, version),
+    openDownloadedFolder: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_OPEN_DOWNLOADED_FOLDER),
+    onStateChange: (cb) => {
+      const listener = (_: unknown, state: AppUpdateState) => cb(state)
+      ipcRenderer.on(IPC_CHANNELS.UPDATE_STATE_CHANGED, listener)
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATE_CHANGED, listener)
+    },
   },
   hosts: {
     list: () => ipcRenderer.invoke(IPC_CHANNELS.HOSTS_LIST),

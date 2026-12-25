@@ -21,7 +21,8 @@ import { ToolPolicyDialog } from './ToolPolicyDialog'
 import { ImageLightbox } from './MessageCards'
 import { TerminalTab } from './TerminalTab'
 import { PiRelaySettings } from './PiRelaySettings'
-import { AppSettingsDialog } from './AppSettingsDialog'
+import { AppSettingsDialog, type AppSettingsTab } from './AppSettingsDialog'
+import type { UseAppUpdaterReturn } from '../hooks/useAppUpdater'
 import { BotSkillsDialog } from './BotSkillsDialog'
 import { RemoteHostDialogs } from './RemoteHostDialogs'
 import { WorkspaceEntityDialogs, type WorkspaceEntityDialogsProps } from './WorkspaceEntityDialogs'
@@ -89,6 +90,8 @@ export interface AppModalsProps {
   setRelayOpen: Dispatch<SetStateAction<boolean>>
   profileOpen: boolean
   setProfileOpen: Dispatch<SetStateAction<boolean>>
+  profileInitialTab?: AppSettingsTab
+  updater: UseAppUpdaterReturn
   diagnosticsOpen: boolean
   setDiagnosticsOpen: Dispatch<SetStateAction<boolean>>
   diagnosticsSessionKey?: string
@@ -164,6 +167,8 @@ export function AppModals({
   setRelayOpen,
   profileOpen,
   setProfileOpen,
+  profileInitialTab,
+  updater,
   diagnosticsOpen,
   setDiagnosticsOpen,
   diagnosticsSessionKey,
@@ -390,7 +395,9 @@ export function AppModals({
       <AppSettingsDialog
         open={profileOpen}
         onOpenChange={setProfileOpen}
+        initialTab={profileInitialTab}
         appVersion={appVersion}
+        updater={updater}
         activeHost={activeHost}
         dataDir={dataDir}
         defaultDataDir={defaultDataDir}

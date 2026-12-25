@@ -14,6 +14,8 @@ export interface AppRailProps {
   skillLibraryOpen: boolean
   theme: 'light' | 'dark'
   appVersion: string
+  hasUpdate?: boolean
+  availableVersion?: string
   onSelectProject?: (projectId: string) => void
   onSetSkillLibraryOpen: (open: boolean) => void
   onOpenCreateProject: () => void
@@ -31,6 +33,8 @@ export function AppRail({
   skillLibraryOpen,
   theme,
   appVersion,
+  hasUpdate = false,
+  availableVersion,
   onSelectProject,
   onSetSkillLibraryOpen,
   onOpenCreateProject,
@@ -127,13 +131,23 @@ export function AppRail({
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
         </Tooltip>
-        <Tooltip content={appVersion ? `应用设置 · v${appVersion}` : '应用设置'} side="right">
+        <Tooltip
+          content={
+            hasUpdate && availableVersion
+              ? `应用设置 · 发现新版本 v${availableVersion}`
+              : appVersion
+                ? `应用设置 · v${appVersion}`
+                : '应用设置'
+          }
+          side="right"
+        >
           <button
             className="rail-button"
-            aria-label="应用设置"
+            aria-label={hasUpdate && availableVersion ? `应用设置（发现新版本 v${availableVersion}）` : '应用设置'}
             onClick={onOpenProfile}
           >
             <Settings2 size={18} />
+            {hasUpdate && <span className="rail-update-dot" aria-hidden="true" />}
           </button>
         </Tooltip>
       </div>

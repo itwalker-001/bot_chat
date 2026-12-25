@@ -20,6 +20,7 @@ export interface BootstrapConfig {
   version: number
   proxy?: StoredProxyConfig
   autoCompact?: AutoCompactConfig
+  skippedUpdateVersion?: string
 }
 
 const MIGRATE_FILES = ['hosts.json', 'cli-relays.json'] as const
@@ -36,6 +37,7 @@ export class BootstrapStorage {
   private currentDataDir: string
   private currentProxy: ProxyConfig = { ...DEFAULT_PROXY_CONFIG }
   private currentAutoCompact: AutoCompactConfig = { ...DEFAULT_AUTO_COMPACT_CONFIG }
+  private skippedUpdateVersion?: string
 
   private readonly cipher?: SecretCipher
   private needsProxyRewrite = false
@@ -79,6 +81,9 @@ export class BootstrapStorage {
         if (parsed.autoCompact && typeof parsed.autoCompact === 'object') {
           this.currentAutoCompact = normalizeAutoCompactConfig(parsed.autoCompact)
         }
+        if (typeof parsed.skippedUpdateVersion === 'string' && parsed.skippedUpdateVersion.trim()) {
+          this.skippedUpdateVersion = parsed.skippedUpdateVersion.trim()
+        }
         if (parsed.dataDir && typeof parsed.dataDir === 'string') {
           const resolved = path.resolve(parsed.dataDir)
           fs.mkdirSync(resolved, { recursive: true })
@@ -104,7 +109,13 @@ export class BootstrapStorage {
       this.cipher && proxyUrlHasCredentials(proxy.url)
         ? { ...proxy, url: '', encryptedUrl: this.cipher.encrypt(proxy.url) }
         : proxy
-    const payload: BootstrapConfig = { dataDir, version: 1, proxy: stored, autoCompact }
+    const payload: BootstrapConfig = {
+      dataDir,
+      version: 1,
+      proxy: stored,
+      autoCompact,
+      ...(this.skippedUpdateVersion ? { skippedUpdateVersion: this.skippedUpdateVersion } : {}),
+    }
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8')
     fs.renameSync(tmp, this.bootstrapPath)
   }
@@ -117,6 +128,17 @@ export class BootstrapStorage {
     this.currentAutoCompact = normalizeAutoCompactConfig(next)
     this.writeBootstrap(this.currentDataDir, this.currentProxy, this.currentAutoCompact)
     return this.getAutoCompact()
+  }
+
+  getSkippedUpdateVersion(): string | undefined {
+    return this.skippedUpdateVersion
+  }
+
+  setSkippedUpdateVersion(version: string | undefined): string | undefined {
+    const trimmed = version?.trim()
+    this.skippedUpdateVersion = trimmed || undefined
+    this.writeBootstrap(this.currentDataDir, this.currentProxy, this.currentAutoCompact)
+    return this.skippedUpdateVersion
   }
 
   getProxy(): ProxyConfig {

@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { HostConfig } from '../../shared/types'
 import type { AdapterRegistry } from '../adapters/registry'
 import type { ChatOrchestrator } from '../router/chat-orchestrator'
+import type { AppUpdaterService } from '../runtime/app-updater'
 import type { GitWorktreeService } from '../runtime/git-worktree'
 import type { HtmlPreviewService } from '../runtime/html-preview'
 import type { PtyManager } from '../runtime/pty-manager'
@@ -24,6 +25,7 @@ export interface MainServices {
   gitWorktree: GitWorktreeService
   adapterRegistry: AdapterRegistry
   orchestrator: ChatOrchestrator
+  appUpdater: AppUpdaterService
   getMainWindow: () => BrowserWindow | null
 }
 

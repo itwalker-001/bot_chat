@@ -1,11 +1,12 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, clipboard, ipcMain, nativeImage, protocol, safeStorage, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { encodeMessageClipboardHtml } from '../shared/message-clipboard'
 import type { MessageAttachment } from '../shared/types'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
+import { AppUpdaterService } from './runtime/app-updater'
 import { GitWorktreeService } from './runtime/git-worktree'
 import { HostHandleManager } from './runtime/host-handle-manager'
 import { applyProxyConfig, describeProxyForLog } from './runtime/proxy'
@@ -216,6 +217,19 @@ app.whenReady().then(() => {
     onExit: (ev) => sendToRenderer(IPC_CHANNELS.TERMINAL_EXIT, ev),
   })
   const adapterRegistry = new AdapterRegistry(sshPool, cliRelayStore)
+  const appUpdater = new AppUpdaterService({
+    currentVersion: app.getVersion(),
+    updatesDir: path.join(app.getPath('userData'), 'updates'),
+    fetchImpl: (url, init) => net.fetch(url, init),
+    isOnline: () => net.isOnline(),
+    getSkippedVersion: () => bootstrap.getSkippedUpdateVersion(),
+    setSkippedVersion: (version) => bootstrap.setSkippedUpdateVersion(version),
+    onStateChange: (state) => sendToRenderer(IPC_CHANNELS.UPDATE_STATE_CHANGED, state),
+    openPath: (filePath) => shell.openPath(filePath),
+    showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+    quitApp: () => app.quit(),
+    relaunchApp: () => app.relaunch(),
+  })
   const orchestrator = new ChatOrchestrator({
     sshPool,
     hostStore,
@@ -285,6 +299,7 @@ app.whenReady().then(() => {
     adapterRegistry,
     orchestrator,
     htmlPreview,
+    appUpdater,
     getMainWindow: () => mainWindow,
   })
 
@@ -400,6 +415,7 @@ app.whenReady().then(() => {
   })
 
   mainWindow = createWindow()
+  appUpdater.scheduleStartupCheck(5_000)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -408,6 +424,7 @@ app.whenReady().then(() => {
   })
 
   app.on('before-quit', () => {
+    appUpdater.dispose()
     void hostHandleManager.cleanupAll()
     ptyManager.disposeAll()
     void adapterRegistry.disposeAll()

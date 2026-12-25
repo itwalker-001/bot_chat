@@ -16,6 +16,7 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
     hostStore,
     sshPool,
     adapterRegistry,
+    appUpdater,
     getMainWindow,
   } = ctx.services
   const { getStorageHost } = ctx
@@ -89,6 +90,21 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
   ipcMain.handle(IPC_CHANNELS.AUTO_COMPACT_GET, () => bootstrap.getAutoCompact())
   ipcMain.handle(IPC_CHANNELS.AUTO_COMPACT_SET, (_ev, next: Partial<AutoCompactConfig>) =>
     bootstrap.setAutoCompact(next),
+  )
+
+  // GitHub Release Auto-Updater
+  ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, () => appUpdater.getState())
+  ipcMain.handle(IPC_CHANNELS.UPDATE_CHECK, (_ev, opts?: { manual?: boolean }) =>
+    appUpdater.checkForUpdates({ manual: opts?.manual ?? true }),
+  )
+  ipcMain.handle(IPC_CHANNELS.UPDATE_DOWNLOAD, () => appUpdater.downloadUpdate())
+  ipcMain.handle(IPC_CHANNELS.UPDATE_CANCEL_DOWNLOAD, () => appUpdater.cancelDownload())
+  ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, () => appUpdater.installDownloaded())
+  ipcMain.handle(IPC_CHANNELS.UPDATE_SKIP_VERSION, (_ev, version?: string) =>
+    appUpdater.skipVersion(version),
+  )
+  ipcMain.handle(IPC_CHANNELS.UPDATE_OPEN_DOWNLOADED_FOLDER, () =>
+    appUpdater.openDownloadedFolder(),
   )
 
   // File & HTML/PDF Preview

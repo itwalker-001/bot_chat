@@ -9,13 +9,19 @@ import {
   type ProxyConfig,
 } from '../../shared/types'
 import { normalizeProxyUrl } from '../../shared/network-proxy'
+import type { UseAppUpdaterReturn } from '../hooks/useAppUpdater'
+import { AppUpdatePanel } from './AppUpdatePanel'
 import { Avatar, AvatarChoices } from './Avatars'
 import { Tooltip } from './Tooltip'
+
+export type AppSettingsTab = 'identity' | 'chat' | 'storage' | 'proxy' | 'update'
 
 export interface AppSettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  initialTab?: AppSettingsTab
   appVersion: string
+  updater: UseAppUpdaterReturn
   activeHost: HostConfig
   dataDir: string
   defaultDataDir: string
@@ -38,7 +44,9 @@ export interface AppSettingsDialogProps {
 export function AppSettingsDialog({
   open,
   onOpenChange,
+  initialTab = 'identity',
   appVersion,
+  updater,
   activeHost,
   dataDir,
   defaultDataDir,
@@ -52,7 +60,7 @@ export function AppSettingsDialog({
   onPickDataDir,
   onChangeDataDir,
 }: AppSettingsDialogProps) {
-  const [profileTab, setProfileTab] = useState<'identity' | 'chat' | 'storage' | 'proxy'>('identity')
+  const [profileTab, setProfileTab] = useState<AppSettingsTab>(initialTab)
   const [autoCompactEnabled, setAutoCompactEnabled] = useState(autoCompact.enabled)
   const [autoCompactThreshold, setAutoCompactThreshold] = useState(autoCompact.thresholdPct)
   const [autoCompactSaving, setAutoCompactSaving] = useState(false)
@@ -70,7 +78,7 @@ export function AppSettingsDialog({
 
   useEffect(() => {
     if (!open) return
-    setProfileTab('identity')
+    setProfileTab(initialTab)
     setDataDirDraft(dataDir)
     setAutoCompactEnabled(autoCompact.enabled)
     setAutoCompactThreshold(autoCompact.thresholdPct)
@@ -81,7 +89,7 @@ export function AppSettingsDialog({
     setProxyNotice('')
     setStorageNotice('')
     setStorageError('')
-  }, [open, dataDir, proxy.enabled, proxy.url, proxy.noProxy, autoCompact.enabled, autoCompact.thresholdPct])
+  }, [open, initialTab, dataDir, proxy.enabled, proxy.url, proxy.noProxy, autoCompact.enabled, autoCompact.thresholdPct])
 
   const hasPendingStorageChange = Boolean(dataDirDraft.trim()) && dataDirDraft.trim() !== dataDir
 
@@ -194,6 +202,19 @@ export function AppSettingsDialog({
               }}
             >
               网络代理
+            </button>
+            <button
+              role="tab"
+              aria-selected={profileTab === 'update'}
+              className={profileTab === 'update' ? 'tab-active' : ''}
+              onClick={() => setProfileTab('update')}
+            >
+              版本更新
+              {updater.showRedDot && (
+                <Tooltip content={`发现新版本 v${updater.state?.release?.version ?? ''}`}>
+                  <span className="tab-update-dot" aria-hidden="true" />
+                </Tooltip>
+              )}
             </button>
           </div>
           {profileTab === 'identity' ? (
@@ -433,6 +454,8 @@ export function AppSettingsDialog({
                 </button>
               </div>
             </div>
+          ) : profileTab === 'update' ? (
+            <AppUpdatePanel appVersion={appVersion} updater={updater} />
           ) : (
             <div className="storage-panel">
               <div className="identity-host-banner">

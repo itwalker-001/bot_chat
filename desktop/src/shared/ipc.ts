@@ -2,6 +2,10 @@ import type {
   AdapterDiagnosticsSnapshot,
   AdapterSessionLogsResult,
 } from './adapter-diagnostics'
+import type {
+  AppUpdateInstallResult,
+  AppUpdateState,
+} from './app-updater'
 import type { AdapterHealth, ModelOption, ScopedAgentEvent } from './events'
 import type {
   CliAdapterRelayConfig,
@@ -400,6 +404,15 @@ export const IPC_CHANNELS = {
   AUTO_COMPACT_GET: 'autoCompact:get',
   AUTO_COMPACT_SET: 'autoCompact:set',
 
+  UPDATE_GET_STATE: 'update:getState',
+  UPDATE_CHECK: 'update:check',
+  UPDATE_DOWNLOAD: 'update:download',
+  UPDATE_CANCEL_DOWNLOAD: 'update:cancelDownload',
+  UPDATE_INSTALL: 'update:install',
+  UPDATE_SKIP_VERSION: 'update:skipVersion',
+  UPDATE_OPEN_DOWNLOADED_FOLDER: 'update:openDownloadedFolder',
+  UPDATE_STATE_CHANGED: 'update:stateChanged',
+
   HOSTS_LIST: 'hosts:list',
   HOSTS_SWITCH: 'hosts:switch',
   HOSTS_UPSERT: 'hosts:upsert',
@@ -541,6 +554,16 @@ export interface DesktopApi {
   autoCompact: {
     get(): Promise<AutoCompactConfig>
     set(config: AutoCompactConfig): Promise<AutoCompactConfig>
+  }
+  update: {
+    getState(): Promise<AppUpdateState>
+    check(opts?: { manual?: boolean }): Promise<AppUpdateState>
+    download(): Promise<AppUpdateState>
+    cancelDownload(): Promise<AppUpdateState>
+    install(): Promise<AppUpdateInstallResult>
+    skipVersion(version?: string): Promise<AppUpdateState>
+    openDownloadedFolder(): Promise<void>
+    onStateChange(cb: (state: AppUpdateState) => void): () => void
   }
   hosts: {
     list(): Promise<{ hosts: HostConfig[]; activeHostId: string }>

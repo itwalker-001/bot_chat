@@ -18,8 +18,10 @@ import {
 } from './store/ui-mode'
 import { PeopleContext } from './components/Avatars'
 import { AppModals } from './components/AppModals'
+import { type AppSettingsTab } from './components/AppSettingsDialog'
 import { AppTitlebar } from './components/AppTitlebar'
 import { AppRail } from './components/AppRail'
+import { AppUpdateBanner } from './components/AppUpdateBanner'
 import { SimpleProjectSidebar } from './components/SimpleProjectSidebar'
 import { SkillLibraryPanel } from './components/SkillLibraryPanel'
 import { WorkspaceChatMain } from './components/WorkspaceChatMain'
@@ -30,6 +32,7 @@ import { useComposerController } from './hooks/useComposerController'
 import { useDirectTabs } from './hooks/useDirectTabs'
 import { useChatScrollAndShortcuts } from './hooks/useChatScrollAndShortcuts'
 import { useEntityDialogs } from './hooks/useEntityDialogs'
+import { useAppUpdater } from './hooks/useAppUpdater'
 import { resolveGroupModel, useAppWorkspaceDerived } from './hooks/useAppWorkspaceDerived'
 import { useBtw } from './components/BtwPanel'
 import { confirmAction, toast } from './ui'
@@ -161,6 +164,8 @@ export default function App() {
   const [syncedMsgIds, setSyncedMsgIds] = useState<Record<string, boolean>>({})
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [diagnosticsSessionKey, setDiagnosticsSessionKey] = useState<string | undefined>(undefined)
+  const [profileInitialTab, setProfileInitialTab] = useState<AppSettingsTab>('identity')
+  const appUpdater = useAppUpdater()
   const [terminalSlots, setTerminalSlots] = useState<Record<string, HTMLDivElement>>({})
   const updateTerminalSlot = useCallback((tabId: string, element: HTMLDivElement | null) => {
     setTerminalSlots((slots) => {
@@ -549,6 +554,13 @@ export default function App() {
           uiMode={uiMode}
           onToggleUiMode={() => void handleSwitchUiMode(isSimpleMode ? 'bot' : 'simple')}
         />
+        <AppUpdateBanner
+          updater={appUpdater}
+          onOpenUpdateDetails={() => {
+            setProfileInitialTab('update')
+            dialogs.setProfileOpen(true)
+          }}
+        />
         <div className="app">
           <AppRail
             uiMode={uiMode}
@@ -558,13 +570,18 @@ export default function App() {
             skillLibraryOpen={!isSimpleMode && dialogs.skillLibraryOpen}
             theme={theme}
             appVersion={appVersion}
+            hasUpdate={appUpdater.showRedDot}
+            availableVersion={appUpdater.state?.release?.version}
             onSelectProject={isSimpleMode ? (pid) => void handleSimpleSelectProject(pid) : undefined}
             onSetSkillLibraryOpen={dialogs.setSkillLibraryOpen}
             onOpenCreateProject={() => dialogs.setCreateProjectOpen(true)}
             onOpenHosts={() => dialogs.setHostsOpen(true)}
             onOpenRelay={() => dialogs.setRelayOpen(true)}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            onOpenProfile={() => dialogs.setProfileOpen(true)}
+            onOpenProfile={() => {
+              setProfileInitialTab(appUpdater.showRedDot ? 'update' : 'identity')
+              dialogs.setProfileOpen(true)
+            }}
           />
 
           {!isSimpleMode && dialogs.skillLibraryOpen ? (
@@ -807,6 +824,8 @@ export default function App() {
             setRelayOpen={dialogs.setRelayOpen}
             profileOpen={dialogs.profileOpen}
             setProfileOpen={dialogs.setProfileOpen}
+            profileInitialTab={profileInitialTab}
+            updater={appUpdater}
             diagnosticsOpen={diagnosticsOpen}
             setDiagnosticsOpen={setDiagnosticsOpen}
             diagnosticsSessionKey={diagnosticsSessionKey}
