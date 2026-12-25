@@ -21,6 +21,7 @@ function loadTs(relPath) {
     bundle: true,
     platform: 'node',
     format: 'cjs',
+    alias: { '@shared': path.resolve(__dirname, '../src/shared') },
     external: ['electron', 'better-sqlite3', 'ssh2', 'node-pty'],
   })
   return require(outFile)
@@ -37,7 +38,15 @@ const { CliRelayStore, parseGeminiRestModelIds } = loadTs('../src/main/storage/c
 const { GeminiAdapter } = loadTs('../src/main/adapters/gemini-adapter.ts')
 const { AgyAdapter } = loadTs('../src/main/adapters/agy-adapter.ts')
 const { ClaudeCodeAdapter } = loadTs('../src/main/adapters/claude-adapter.ts')
+const { CodexAppServerAdapter } = loadTs('../src/main/adapters/codex-app-server-adapter.ts')
 const { decodeExternalSessionId, encodeExternalSessionId } = loadTs('../src/main/router/chat-orchestrator.ts')
+const {
+  appendCliRelayModels,
+  buildCliRelayModelsPayload,
+  parseCliRelayModelsText,
+  preserveCliRelayModelMeta,
+  syncCliRelayModelRows,
+} = loadTs('../src/renderer/components/cliRelayMeta.ts')
 
 process.on('exit', () => {
   fs.rmSync(bundleDir, { recursive: true, force: true })
@@ -561,4 +570,146 @@ test('parseGeminiRestModelIds parses Gemini /v1beta/models responses', () => {
     ),
     ['gemini-3.8-flash'],
   )
+})
+
+test('parseCliRelayModelsText and appendCliRelayModels split, trim, and deduplicate model IDs', () => {
+  assert.deepEqual(parseCliRelayModelsText(' gpt-5.2-codex, gpt-5.1-codex \n\ngpt-5.2-codex\r\n claude-sonnet-4-6 '), [
+    'gpt-5.2-codex',
+    'gpt-5.1-codex',
+    'claude-sonnet-4-6',
+  ])
+
+  const initial = ['gpt-5.2-codex']
+  assert.equal(appendCliRelayModels(initial, '  gpt-5.2-codex , '), initial)
+  assert.deepEqual(appendCliRelayModels(initial, 'gpt-5.1-codex\ngpt-5.2-codex, gpt-5.3-codex'), [
+    'gpt-5.2-codex',
+    'gpt-5.1-codex',
+    'gpt-5.3-codex',
+  ])
+})
+
+test('CliRelayStore persists modelMeta, validates contextWindow, and adapters apply custom labels and context windows', async () => {
+  await withTempDir(async (dir) => {
+    const store = new CliRelayStore(dir)
+    const saved = store.save('ssh-1', 'codex', {
+      officialEnabled: true,
+      activeProfileId: 'micu-codex',
+      coexistInModelPicker: true,
+      relays: [
+        {
+          id: 'micu-codex',
+          name: '米醋 Codex',
+          baseUrl: 'https://www.micuapi.ai/v1',
+          secret: 'sk-codex-1',
+          models: ['vip-codex', 'gpt-5.2-codex'],
+          modelMeta: {
+            'vip-codex': { name: 'VIP Codex 1M', contextWindow: 1000000 },
+            'stale-model': { name: 'Should Drop', contextWindow: 128000 },
+          },
+        },
+      ],
+    })
+    assert.deepEqual(saved.relays[0].modelMeta, {
+      'vip-codex': { name: 'VIP Codex 1M', contextWindow: 1000000 },
+    })
+    assert.equal(
+      store.resolveConfiguredContextWindow('ssh-1', 'codex', encodeRelayModelId('micu-codex', 'vip-codex')),
+      1000000,
+    )
+    assert.equal(
+      store.resolveConfiguredContextWindow('ssh-1', 'codex', encodeRelayModelId('micu-codex', 'gpt-5.2-codex')),
+      undefined,
+    )
+
+    assert.throws(
+      () =>
+        store.save('ssh-1', 'codex', {
+          officialEnabled: true,
+          activeProfileId: 'micu-codex',
+          coexistInModelPicker: true,
+          relays: [
+            {
+              id: 'micu-codex',
+              name: '米醋 Codex',
+              baseUrl: 'https://www.micuapi.ai/v1',
+              secret: '',
+              hasSecret: true,
+              models: ['vip-codex'],
+              modelMeta: { 'vip-codex': { contextWindow: -1 } },
+            },
+          ],
+        }),
+      /正整数/,
+    )
+
+    const fakeSsh = {
+      isConnected: () => false,
+      resolveRemotePath: async () => '/usr/bin',
+      execCommand: async () => ({ code: 1, stdout: '', stderr: '' }),
+    }
+    const codexAdapter = new CodexAppServerAdapter(fakeSsh, store)
+    try {
+      const models = await codexAdapter.listModels(remoteHost)
+      const vip = models.find((m) => m.id === encodeRelayModelId('micu-codex', 'vip-codex'))
+      assert.ok(vip)
+      assert.equal(vip.label, 'VIP Codex 1M')
+      assert.equal(vip.contextWindow, 1000000)
+    } finally {
+      await codexAdapter.disposeAll()
+    }
+
+    store.save('ssh-1', 'agy', {
+      officialEnabled: true,
+      activeProfileId: 'micu-agy',
+      coexistInModelPicker: false,
+      relays: [
+        {
+          id: 'micu-agy',
+          name: '米醋 Agy',
+          baseUrl: 'https://www.micuapi.ai',
+          secret: 'sk-agy-1',
+          models: ['gemini-4-neon-high', 'gemini-4-neon-medium'],
+          modelMeta: {
+            'gemini-4-neon-high': { name: 'Neon Pro', contextWindow: 2000000 },
+          },
+        },
+      ],
+    })
+    assert.equal(
+      store.resolveConfiguredContextWindow('ssh-1', 'agy', encodeRelayModelId('micu-agy', 'gemini-4-neon')),
+      2000000,
+    )
+    const agyAdapter = new AgyAdapter(fakeSsh, store)
+    try {
+      const models = await agyAdapter.listModels(remoteHost)
+      assert.equal(models[0].label, 'Neon Pro')
+      assert.equal(models[0].contextWindow, 2000000)
+    } finally {
+      await agyAdapter.disposeAll()
+    }
+  })
+})
+
+test('cliRelayMeta row helpers preserve row identities, metadata, and blank draft rows', () => {
+  const rows = [
+    { rowId: 'r1', id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', contextWindow: '400000' },
+    { rowId: 'r2', id: '  ', name: '', contextWindow: '' },
+    { rowId: 'r3', id: 'gpt-5.2-codex', name: 'Duplicate', contextWindow: '100000' },
+  ]
+  const payload = buildCliRelayModelsPayload(rows)
+  assert.deepEqual(payload, {
+    models: ['gpt-5.2-codex'],
+    modelMeta: { 'gpt-5.2-codex': { name: 'GPT-5.2 Codex', contextWindow: 400000 } },
+  })
+  // When payload is unchanged, sync keeps existing rows (including blank draft row r2)
+  assert.equal(syncCliRelayModelRows(rows, payload.models, payload.modelMeta), rows)
+
+  // Bulk edit preserves metadata for surviving models and drops removed ones
+  assert.deepEqual(preserveCliRelayModelMeta(['gpt-5.2-codex', 'o3'], payload.modelMeta), {
+    'gpt-5.2-codex': { name: 'GPT-5.2 Codex', contextWindow: 400000 },
+  })
+  const synced = syncCliRelayModelRows(rows, ['gpt-5.2-codex', 'o3'], payload.modelMeta, () => 'new-row')
+  assert.equal(synced[0].rowId, 'r1')
+  assert.equal(synced[1].rowId, 'new-row')
+  assert.equal(synced[1].id, 'o3')
 })

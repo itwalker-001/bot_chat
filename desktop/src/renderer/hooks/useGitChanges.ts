@@ -245,6 +245,27 @@ export function useGitChanges({
   const toggleCodeWorkspace = useCallback(
     (tab?: CodeWorkspaceTab) => {
       if (showCodeWorkspace) {
+        if (tab !== undefined && codeWorkspaceTab !== tab) {
+          autoTabPendingRef.current = false
+          setCodeWorkspaceTab(tab)
+          if (tab === 'changes') {
+            void refreshGitChanges()
+          } else {
+            void refreshGitChanges({ silent: true })
+          }
+          return
+        }
+        if (tab === undefined && codeWorkspaceTab === 'graph') {
+          const resolvedTab: CodeWorkspaceTab = gitChangeCount > 0 ? 'changes' : 'files'
+          autoTabPendingRef.current = resolvedTab === 'files'
+          setCodeWorkspaceTab(resolvedTab)
+          if (resolvedTab === 'changes') {
+            void refreshGitChanges()
+          } else {
+            void refreshGitChanges({ silent: true })
+          }
+          return
+        }
         closeCodeWorkspace()
         return
       }
@@ -260,8 +281,14 @@ export function useGitChanges({
         void refreshGitChanges({ silent: true })
       }
     },
-    [showCodeWorkspace, gitChangeCount, closeCodeWorkspace, onCloseBrowserPane, refreshGitChanges],
+    [showCodeWorkspace, codeWorkspaceTab, gitChangeCount, closeCodeWorkspace, onCloseBrowserPane, refreshGitChanges],
   )
+
+  const gitGraphOpen = showCodeWorkspace && codeWorkspaceTab === 'graph'
+
+  const toggleGitGraph = useCallback(() => {
+    toggleCodeWorkspace('graph')
+  }, [toggleCodeWorkspace])
 
   return {
     showCodeWorkspace,
@@ -269,6 +296,8 @@ export function useGitChanges({
     setCodeWorkspaceTab: selectCodeWorkspaceTab,
     toggleCodeWorkspace,
     closeCodeWorkspace,
+    gitGraphOpen,
+    toggleGitGraph,
     showGitChanges: showCodeWorkspace,
     setShowGitChanges: setShowCodeWorkspace,
     gitStatusLoading: gitStatusLoading && gitStatusScope === gitScopeKey,

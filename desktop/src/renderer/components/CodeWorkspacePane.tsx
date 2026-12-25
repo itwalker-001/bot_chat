@@ -4,14 +4,14 @@ import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 import {
   FileDiff,
   FolderCode,
-  PanelLeftClose,
-  PanelLeftOpen,
+  GitGraph,
   X,
 } from 'lucide-react'
 import type { GitChangeEntry, GitDiscardItem, GitStatusSummary } from '@shared/git-changes'
 import { CodeFileViewer, type CodeFileCache } from './CodeFileViewer'
 import { GitChangesSidebar } from './GitChangesSidebar'
 import { GitDiffPane, type GitDiffCache, type GitDiffPaneState } from './GitDiffPane'
+import { GitGraphPane } from './GitGraphPane'
 import { Tooltip } from './Tooltip'
 import { ProjectFileTree } from './ProjectFileTree'
 
@@ -30,7 +30,7 @@ const WORKSPACE_HIGHLIGHTER_OPTIONS = {
   },
 }
 
-export type CodeWorkspaceTab = 'files' | 'changes'
+export type CodeWorkspaceTab = 'files' | 'changes' | 'graph'
 
 export interface CodeWorkspacePaneProps {
   activeTab: CodeWorkspaceTab
@@ -82,7 +82,6 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
   onUnstagePaths,
   onDiscardItems,
 }: CodeWorkspacePaneProps) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(() =>
     gitDiffState.open && gitDiffState.mode === 'single' && gitDiffState.entries[0]
       ? gitDiffState.entries[0].path
@@ -121,13 +120,23 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
   if (activeTab === 'files' && !filesTreeMounted) setFilesTreeMounted(true)
 
   const noChangesReason: 'clean' | 'not-git' | null =
-    !gitSummary || gitLoading || gitSummary.error
+    !gitSummary || gitSummary.error
       ? null
       : !gitSummary.isGitRepo
         ? 'not-git'
         : gitChangeCount === 0
           ? 'clean'
           : null
+
+  // Option A: hide the empty left sidebar when the changes tab has nothing to list
+  // and no file/diff preview is open, avoiding duplicated empty states.
+  // Also hide the sidebar when viewing the full-width commit graph tab.
+  const hideSidebar =
+    activeTab === 'graph' ||
+    (activeTab === 'changes' &&
+      noChangesReason !== null &&
+      effectiveContentMode === 'file' &&
+      !selectedFilePath)
 
   const treeActiveFilePath =
     effectiveContentMode === 'file' || gitDiffState.mode === 'single' ? selectedFilePath : null
@@ -179,7 +188,6 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
 
   const handleBrowseAllFiles = useCallback(() => {
     onTabChange('files')
-    setSidebarCollapsed(false)
   }, [onTabChange])
 
   return (
@@ -198,17 +206,6 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
 
       <div className="code-workspace-topbar">
         <div className="code-workspace-topbar-left">
-          <Tooltip content={sidebarCollapsed ? '展开侧边导航' : '收起侧边导航'}>
-            <button
-              type="button"
-              className="icon-btn git-tool-btn"
-              aria-label={sidebarCollapsed ? '展开侧边导航' : '收起侧边导航'}
-              onClick={() => setSidebarCollapsed((v) => !v)}
-            >
-              {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-            </button>
-          </Tooltip>
-
           <div className="code-workspace-tabs" role="tablist" aria-label="代码工作区视图">
             <button
               type="button"
@@ -218,7 +215,6 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
               onClick={() => {
                 onTabChange('changes')
                 onRefreshGit()
-                if (sidebarCollapsed) setSidebarCollapsed(false)
               }}
             >
               <FileDiff size={14} />
@@ -236,11 +232,22 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
               className={`code-workspace-tab ${activeTab === 'files' ? 'is-active' : ''}`}
               onClick={() => {
                 onTabChange('files')
-                if (sidebarCollapsed) setSidebarCollapsed(false)
               }}
             >
               <FolderCode size={14} />
               <span>全部文件</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'graph'}
+              className={`code-workspace-tab ${activeTab === 'graph' ? 'is-active' : ''}`}
+              onClick={() => {
+                onTabChange('graph')
+              }}
+            >
+              <GitGraph size={14} />
+              <span>提交图</span>
             </button>
           </div>
         </div>
@@ -264,7 +271,7 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
         highlighterOptions={WORKSPACE_HIGHLIGHTER_OPTIONS}
       >
       <div className="code-workspace-body">
-        <div className="code-workspace-sidebar" hidden={sidebarCollapsed}>
+        <div className="code-workspace-sidebar" hidden={hideSidebar}>
           {filesTreeMounted && (
             <div className="code-workspace-sidebar-view" hidden={activeTab !== 'files'}>
               <ProjectFileTree
@@ -273,7 +280,7 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
                 activeFilePath={treeActiveFilePath}
                 gitEntries={gitSummary?.entries}
                 onSelectFile={handleSelectFile}
-                visible={!sidebarCollapsed && activeTab === 'files'}
+                visible={activeTab === 'files'}
                 refreshTick={gitDiffRefreshTick}
               />
             </div>
@@ -299,7 +306,16 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
         </div>
 
         <div className="code-workspace-content">
-          {effectiveContentMode === 'diff' && gitDiffState.open ? (
+          {activeTab === 'graph' ? (
+            <GitGraphPane
+              embedded
+              cwd={cwd}
+              hostId={hostId}
+              themeMode={themeMode}
+              statusSummary={gitSummary}
+              refreshTick={gitDiffRefreshTick}
+            />
+          ) : effectiveContentMode === 'diff' && gitDiffState.open ? (
             <GitDiffPane
               key={gitScopeKey}
               embedded
@@ -325,9 +341,11 @@ export const CodeWorkspacePane = memo(function CodeWorkspacePane({
               hostId={hostId}
               relPath={selectedFilePath}
               themeMode={themeMode}
-              emptyHintMode={activeTab}
+              emptyHintMode={activeTab === 'files' ? 'files' : 'changes'}
               noChangesReason={noChangesReason}
               onBrowseAllFiles={handleBrowseAllFiles}
+              onRefreshChanges={onRefreshGit}
+              refreshingChanges={gitLoading || gitBusy}
               matchingGitEntry={matchingGitEntry}
               onOpenGitDiff={handleSwitchToFileDiff}
               refreshTick={gitDiffRefreshTick}

@@ -103,16 +103,18 @@ export function MessagesViewport({
         {children}
       </div>
       {showScrollBottom && (
-        <button
-          type="button"
-          className="scroll-to-bottom-btn"
-          aria-label="回到底部"
-          title="回到最新底部"
-          onClick={handleJumpToBottom}
-        >
-          <ArrowDown size={14} />
-          <span>回到底部</span>
-        </button>
+        <div className="scroll-to-bottom-anchor">
+          <button
+            type="button"
+            className="scroll-to-bottom-btn"
+            aria-label="回到底部"
+            title="回到最新底部"
+            onClick={handleJumpToBottom}
+          >
+            <ArrowDown size={14} />
+            <span>回到底部</span>
+          </button>
+        </div>
       )}
     </div>
   )

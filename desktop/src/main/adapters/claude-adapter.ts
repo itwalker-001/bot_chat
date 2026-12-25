@@ -197,14 +197,18 @@ const OFFICIAL_CLAUDE_SETTINGS_JSON = JSON.stringify({
 
 function buildRelayClaudeModels(relay: ResolvedCliRelayProfile): ModelOption[] {
   if (relay.models.length > 0) {
-    return relay.models.map((mid) => ({
-      id: encodeRelayModelId(relay.id, mid),
-      provider: relay.name,
-      modelId: mid,
-      label: mid,
-      reasoning: true,
-      supportedEfforts: effortsForClaudeModel(mid),
-    }))
+    return relay.models.map((mid) => {
+      const meta = relay.modelMeta?.[mid]
+      return {
+        id: encodeRelayModelId(relay.id, mid),
+        provider: relay.name,
+        modelId: mid,
+        label: meta?.name || mid,
+        reasoning: true,
+        supportedEfforts: effortsForClaudeModel(mid),
+        ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),
+      }
+    })
   }
   return [
     {
@@ -512,6 +516,10 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
       }
     }
     return out
+  }
+
+  protected override resolveConfiguredModelContextWindow(hostId: string, model?: string): number | undefined {
+    return this.cliRelayStore?.resolveConfiguredContextWindow(hostId, 'claude-code', model)
   }
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {
@@ -1217,7 +1225,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
         const message = session.routeKey?.startsWith('relay-')
           ? 'Claude Code 中转线路认证失败。请在执行主机对应的中转设置中检查 API Key、认证头类型和中转地址，然后重试。'
           : 'Claude Code 官方线路认证失败。请在 Bot 执行主机上用同一系统账号运行 `claude auth status` 检查，必要时运行 `claude auth login`，然后重试。'
-        session.emit({ type: 'error', runId, message })
+        session.emit({ type: 'error', runId, code: 'auth_expired', message })
       } else if (failed) {
         const errorsArr = Array.isArray(msg.errors)
           ? msg.errors.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).filter(Boolean)

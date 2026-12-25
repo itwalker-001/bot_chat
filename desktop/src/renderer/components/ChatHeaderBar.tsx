@@ -8,6 +8,7 @@ import {
   Columns2,
   FileDiff,
   FolderOpen,
+  GitGraph,
   Globe,
   History,
   Laptop,
@@ -60,6 +61,7 @@ export interface ChatHeaderBarProps {
   gitChangeCount: number
   showGitChanges: boolean
   gitDiffOpen: boolean
+  gitGraphOpen: boolean
   browserOpen: boolean
   showMembers: boolean
   sessionHistoryOpen: boolean
@@ -69,6 +71,7 @@ export interface ChatHeaderBarProps {
   tabMenuRef: RefObject<HTMLDivElement | null>
   groupLogoInputRef: RefObject<HTMLInputElement | null>
   onToggleGitChanges: () => void
+  onToggleGitGraph: () => void
   onToggleBrowser: () => void
   onToggleMembers: () => void
   onOpenGroupSettings: () => void
@@ -113,6 +116,7 @@ export function ChatHeaderBar({
   gitChangeCount,
   showGitChanges,
   gitDiffOpen,
+  gitGraphOpen,
   browserOpen,
   showMembers,
   sessionHistoryOpen,
@@ -122,6 +126,7 @@ export function ChatHeaderBar({
   tabMenuRef,
   groupLogoInputRef,
   onToggleGitChanges,
+  onToggleGitGraph,
   onToggleBrowser,
   onToggleMembers,
   onOpenGroupSettings,
@@ -212,9 +217,9 @@ export function ChatHeaderBar({
           <Tooltip content={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}>
             <button
               type="button"
-              className={`icon-btn git-header-btn ${showGitChanges || gitDiffOpen ? 'selected-tool' : ''}`}
+              className={`icon-btn git-header-btn ${(showGitChanges || gitDiffOpen) && !gitGraphOpen ? 'selected-tool' : ''}`}
               aria-label={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}
-              aria-pressed={showGitChanges}
+              aria-pressed={showGitChanges && !gitGraphOpen}
               onClick={onToggleGitChanges}
             >
               <FileDiff size={17} />
@@ -223,6 +228,19 @@ export function ChatHeaderBar({
               )}
             </button>
           </Tooltip>
+          {activeGitCwd && (
+            <Tooltip content={gitGraphOpen ? '收起 Git 提交图' : '打开 Git 提交图'}>
+              <button
+                type="button"
+                className={gitGraphOpen ? 'icon-btn selected-tool' : 'icon-btn'}
+                aria-label={gitGraphOpen ? '收起 Git 提交图' : '打开 Git 提交图'}
+                aria-pressed={gitGraphOpen}
+                onClick={onToggleGitGraph}
+              >
+                <GitGraph size={17} />
+              </button>
+            </Tooltip>
+          )}
           <Tooltip content={browserOpen ? '收起内置浏览器预览' : '打开内置浏览器预览'}>
             <button
               type="button"

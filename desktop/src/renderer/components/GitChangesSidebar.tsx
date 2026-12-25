@@ -348,75 +348,138 @@ export function GitChangesSidebar({
     )
   }
 
+  const hasEntries = allEntries.length > 0
+  const hasLineStats = totalStats.added > 0 || totalStats.removed > 0
+  const embeddedBranchLabel = summary?.isGitRepo
+    ? summary.branch || 'HEAD'
+    : loading
+      ? '正在检查...'
+      : summary?.error
+        ? 'Git 异常'
+        : '非 Git 仓库'
+
   return (
     <aside className={embedded ? 'git-changes-sidebar is-embedded' : 'details git-changes-sidebar'}>
-      <div className="details-header git-changes-header">
-        <div className="git-changes-title-group">
-          <FileDiff size={15} />
-          <span>变更</span>
-          {allEntries.length > 0 && <span className="git-changes-count-pill">{allEntries.length}</span>}
-        </div>
-        <div className="git-changes-header-tools">
-          <Tooltip content="筛选文件"><button
-            type="button"
-            className={`icon-btn git-tool-btn ${filterOpen || normalizedQuery ? 'selected-tool' : ''}`}
-            aria-label="筛选文件"
-            onClick={() => {
-              setFilterOpen((v) => {
-                if (v) setFilterQuery('')
-                return !v
-              })
-            }}
-          >
-            <Search size={14} />
-          </button></Tooltip>
-          <Tooltip content={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}><button
-            type="button"
-            className="icon-btn git-tool-btn"
-            aria-label={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}
-            onClick={() => setViewMode((m) => (m === 'list' ? 'tree' : 'list'))}
-          >
-            {viewMode === 'tree' ? <List size={14} /> : <ListTree size={14} />}
-          </button></Tooltip>
-          <Tooltip content="刷新变更状态"><button
-            type="button"
-            className="icon-btn git-tool-btn"
-            aria-label="刷新变更状态"
-            disabled={loading || busy}
-            onClick={onRefresh}
-          >
-            <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
-          </button></Tooltip>
-          {!embedded && (
-            <Tooltip content="关闭变更面板"><button type="button" className="icon-btn git-tool-btn" onClick={onClose}>
-              <X size={15} />
-            </button></Tooltip>
-          )}
-        </div>
-      </div>
-
-      {summary?.isGitRepo && (
-        <div className="git-changes-subheader">
-          <Tooltip content={summary.repoRoot || cwd}><span className="git-branch-chip" >
-            <GitBranch size={12} />
-            <span>{summary.branch || 'HEAD'}</span>
-          </span></Tooltip>
-          <div className="git-subheader-right">
-            <DiffLineStats added={totalStats.added} removed={totalStats.removed} />
-            {allEntries.length > 0 && (
+      {embedded ? (
+        <div className="git-changes-embedded-bar">
+          <Tooltip content={summary?.repoRoot || cwd || '未设置工作目录'}>
+            <span className={`git-branch-chip ${summary?.isGitRepo ? '' : 'is-muted'}`}>
+              <GitBranch size={12} />
+              <span>{embeddedBranchLabel}</span>
+            </span>
+          </Tooltip>
+          <div className="git-changes-header-tools">
+            <Tooltip content="筛选文件">
               <button
                 type="button"
-                className="git-view-all-link"
-                onClick={() => onOpenAllDiffs(allEntries, `全部变更 (${allEntries.length})`)}
+                className={`icon-btn git-tool-btn ${filterOpen || normalizedQuery ? 'selected-tool' : ''}`}
+                aria-label="筛选文件"
+                disabled={!hasEntries && !filterOpen && !normalizedQuery}
+                onClick={() => {
+                  setFilterOpen((v) => {
+                    if (v) setFilterQuery('')
+                    return !v
+                  })
+                }}
               >
-                查看全部
+                <Search size={13} />
               </button>
-            )}
+            </Tooltip>
+            <Tooltip content={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}>
+              <button
+                type="button"
+                className="icon-btn git-tool-btn"
+                aria-label={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}
+                disabled={!hasEntries}
+                onClick={() => setViewMode((m) => (m === 'list' ? 'tree' : 'list'))}
+              >
+                {viewMode === 'tree' ? <List size={13} /> : <ListTree size={13} />}
+              </button>
+            </Tooltip>
+            <Tooltip content="刷新变更状态">
+              <button
+                type="button"
+                className="icon-btn git-tool-btn"
+                aria-label="刷新变更状态"
+                disabled={loading || busy}
+                onClick={onRefresh}
+              >
+                <RefreshCw size={13} className={loading ? 'spin-icon' : ''} />
+              </button>
+            </Tooltip>
           </div>
         </div>
+      ) : (
+        <>
+          <div className="details-header git-changes-header">
+            <div className="git-changes-title-group">
+              <FileDiff size={15} />
+              <span>变更</span>
+              {hasEntries && <span className="git-changes-count-pill">{allEntries.length}</span>}
+            </div>
+            <div className="git-changes-header-tools">
+              <Tooltip content="筛选文件"><button
+                type="button"
+                className={`icon-btn git-tool-btn ${filterOpen || normalizedQuery ? 'selected-tool' : ''}`}
+                aria-label="筛选文件"
+                disabled={!hasEntries && !filterOpen && !normalizedQuery}
+                onClick={() => {
+                  setFilterOpen((v) => {
+                    if (v) setFilterQuery('')
+                    return !v
+                  })
+                }}
+              >
+                <Search size={14} />
+              </button></Tooltip>
+              <Tooltip content={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}><button
+                type="button"
+                className="icon-btn git-tool-btn"
+                aria-label={viewMode === 'tree' ? '切换为平铺列表' : '切换为目录树'}
+                disabled={!hasEntries}
+                onClick={() => setViewMode((m) => (m === 'list' ? 'tree' : 'list'))}
+              >
+                {viewMode === 'tree' ? <List size={14} /> : <ListTree size={14} />}
+              </button></Tooltip>
+              <Tooltip content="刷新变更状态"><button
+                type="button"
+                className="icon-btn git-tool-btn"
+                aria-label="刷新变更状态"
+                disabled={loading || busy}
+                onClick={onRefresh}
+              >
+                <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
+              </button></Tooltip>
+              <Tooltip content="关闭变更面板"><button type="button" className="icon-btn git-tool-btn" onClick={onClose}>
+                <X size={15} />
+              </button></Tooltip>
+            </div>
+          </div>
+
+          {summary?.isGitRepo && (
+            <div className="git-changes-subheader">
+              <Tooltip content={summary.repoRoot || cwd}><span className="git-branch-chip" >
+                <GitBranch size={12} />
+                <span>{summary.branch || 'HEAD'}</span>
+              </span></Tooltip>
+              <div className="git-subheader-right">
+                <DiffLineStats added={totalStats.added} removed={totalStats.removed} />
+                {hasEntries && (
+                  <button
+                    type="button"
+                    className="git-view-all-link"
+                    onClick={() => onOpenAllDiffs(allEntries, `全部变更 (${allEntries.length})`)}
+                  >
+                    查看全部
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
-      {filterOpen && (
+      {filterOpen && (hasEntries || normalizedQuery.length > 0) && (
         <div className="git-filter-bar">
           <Search size={13} className="git-filter-icon" />
           <input
@@ -436,6 +499,23 @@ export function GitChangesSidebar({
               <X size={12} />
             </button>
           )}
+        </div>
+      )}
+
+      {embedded && hasEntries && (
+        <div className="git-changes-summary-bar">
+          {hasLineStats ? (
+            <DiffLineStats added={totalStats.added} removed={totalStats.removed} />
+          ) : (
+            <span className="git-summary-count">{allEntries.length} 个文件</span>
+          )}
+          <button
+            type="button"
+            className="git-view-all-link"
+            onClick={() => onOpenAllDiffs(allEntries, `全部变更 (${allEntries.length})`)}
+          >
+            查看全部
+          </button>
         </div>
       )}
 

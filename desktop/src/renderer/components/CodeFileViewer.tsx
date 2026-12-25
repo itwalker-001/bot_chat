@@ -6,6 +6,7 @@ import {
   Copy,
   FileCode2,
   FileDiff,
+  FolderCode,
   Loader2,
   RefreshCw,
   WrapText,
@@ -67,6 +68,8 @@ export interface CodeFileViewerProps {
   /** Set when the 变更 tab has nothing to show (clean workspace / not a git repo). */
   noChangesReason?: 'clean' | 'not-git' | null
   onBrowseAllFiles?: () => void
+  onRefreshChanges?: () => void
+  refreshingChanges?: boolean
   matchingGitEntry?: GitChangeEntry
   onOpenGitDiff?: (entry: GitChangeEntry) => void
   /** Bumped after agent turns / git refresh; triggers a silent reload of the open file. */
@@ -82,6 +85,8 @@ export const CodeFileViewer = memo(function CodeFileViewer({
   emptyHintMode = 'changes',
   noChangesReason = null,
   onBrowseAllFiles,
+  onRefreshChanges,
+  refreshingChanges = false,
   matchingGitEntry,
   onOpenGitDiff,
   refreshTick = 0,
@@ -206,7 +211,9 @@ export const CodeFileViewer = memo(function CodeFileViewer({
     if (emptyHintMode === 'changes' && noChangesReason) {
       return (
         <div className="code-viewer-empty">
-          <FileDiff size={26} />
+          <div className="code-viewer-empty-icon">
+            <FileDiff size={20} />
+          </div>
           <strong>
             {noChangesReason === 'clean' ? '工作区很干净，没有未提交的改动' : '当前目录不是 Git 仓库'}
           </strong>
@@ -215,17 +222,39 @@ export const CodeFileViewer = memo(function CodeFileViewer({
               ? 'Bot 修改文件后会自动出现在这里，也可以先浏览项目文件。'
               : '无法展示变更，但仍可以只读浏览项目文件。'}
           </span>
-          {onBrowseAllFiles && (
-            <button type="button" className="git-empty-action" onClick={onBrowseAllFiles}>
-              浏览全部文件
-            </button>
+          {(onBrowseAllFiles || onRefreshChanges) && (
+            <div className="code-viewer-empty-actions">
+              {onBrowseAllFiles && (
+                <button
+                  type="button"
+                  className="code-viewer-empty-primary-btn"
+                  onClick={onBrowseAllFiles}
+                >
+                  <FolderCode size={14} />
+                  <span>浏览全部文件</span>
+                </button>
+              )}
+              {onRefreshChanges && (
+                <button
+                  type="button"
+                  className="code-viewer-empty-secondary-btn"
+                  disabled={refreshingChanges}
+                  onClick={onRefreshChanges}
+                >
+                  <RefreshCw size={13} className={refreshingChanges ? 'spin-icon' : ''} />
+                  <span>刷新</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       )
     }
     return (
       <div className="code-viewer-empty">
-        {emptyHintMode === 'changes' ? <FileDiff size={26} /> : <FileCode2 size={26} />}
+        <div className="code-viewer-empty-icon">
+          {emptyHintMode === 'changes' ? <FileDiff size={20} /> : <FileCode2 size={20} />}
+        </div>
         <strong>
           {emptyHintMode === 'changes'
             ? '选择左侧变更文件查看差异或全文'

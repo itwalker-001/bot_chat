@@ -1,5 +1,13 @@
 import { execFile } from 'child_process'
 import crypto from 'crypto'
+import {
+  classifyAdapterError,
+  type AdapterErrorCode,
+  type AdapterSessionDiagnosticSummary,
+  type AdapterSessionLogsResult,
+  type ClassifiedAdapterError,
+  type DiagnosticLogEntry,
+} from '../../shared/adapter-diagnostics'
 import type { EngineQuotaSnapshot } from '../../shared/composer-status'
 import { resolveEffectiveModelRoute, type CliRelayEngine } from '../../shared/cli-relay'
 import {
@@ -28,6 +36,13 @@ import { buildRemoteEnvPrefix, buildRemoteProxyEnvPrefix } from '../runtime/remo
 import { remoteCd, requireLocalDirectory, requireRemoteDirectory } from '../runtime/working-directory'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { CliRelayStore, ResolvedCliRelayProfile } from '../storage/cli-relay-store'
+import {
+  AdapterSessionPoolCoordinator,
+  SessionDiagnosticBuffer,
+  sanitizeDiagnosticText,
+  summarizeProtocolLine,
+  type PoolManagedAdapter,
+} from './session-diagnostics'
 import { SshProcessTransport } from './ssh-transport'
 import { LocalProcessTransport, type ProcessTransport, type SpawnSpec } from './transport'
 
@@ -114,6 +129,7 @@ export type ManagedSessionPhase = 'initializing' | 'ready' | 'disposing' | 'clos
 export interface ManagedSession {
   sessionKey: string
   hostId: string
+  hostKind?: 'local' | 'remote'
   botId: string
   cwd: string
   model?: string
@@ -129,10 +145,16 @@ export interface ManagedSession {
   activeRunId: string | null
   busy: boolean
   turnEnded?: Promise<void>
+  createdAt?: number
   lastUsedAt: number
   emit: (event: AgentEvent) => void
   pendingRequests: Map<string, PendingRpcRequest>
   stderrTail: string[]
+  diagnostics?: SessionDiagnosticBuffer
+  lastErrorCode?: AdapterErrorCode
+  lastErrorLabel?: string
+  lastErrorMessage?: string
+  closeReason?: string
   externalSessionId?: string
   lastContextTokens?: number
   lastContextUsage?: SessionContextUsage
@@ -176,7 +198,7 @@ const ABORT_GRACE_MS = 3000
  * Abstract Template-Method Base Class for all Agent Adapters (Pi, Claude Code, Codex, ...).
  * Centralizes session pooling, JSONL request-response correlation, idle cleanup, and graceful teardown.
  */
-export abstract class BaseAgentAdapter {
+export abstract class BaseAgentAdapter implements PoolManagedAdapter {
   abstract readonly id: EngineId
   abstract getCapabilities(): AdapterCapabilities
   abstract checkHealth(host: HostConfig): Promise<AdapterHealth>
@@ -193,6 +215,8 @@ export abstract class BaseAgentAdapter {
   protected sessions = new Map<string, ManagedSession>()
   protected readonly sshPool?: SshPool
   protected relayBalanceClient: RelayBalanceClient
+  protected poolCoordinator?: AdapterSessionPoolCoordinator
+  private readonly localRecentClosed: Array<{ summary: AdapterSessionDiagnosticSummary; logs: DiagnosticLogEntry[] }> = []
   private readonly sweepTimer: NodeJS.Timeout
 
   constructor(sshPool?: SshPool, relayBalanceClient: RelayBalanceClient = sharedRelayBalanceClient) {
@@ -202,8 +226,127 @@ export abstract class BaseAgentAdapter {
     this.sweepTimer.unref()
   }
 
+  setPoolCoordinator(coordinator: AdapterSessionPoolCoordinator): void {
+    this.poolCoordinator = coordinator
+  }
+
   setRelayBalanceClient(client: RelayBalanceClient): void {
     this.relayBalanceClient = client
+  }
+
+  protected classifyError(message: string, explicitCode?: AdapterErrorCode): ClassifiedAdapterError {
+    return classifyAdapterError(message, explicitCode)
+  }
+
+  protected buildSessionDiagnosticSummary(
+    session: ManagedSession,
+    overrides?: Partial<AdapterSessionDiagnosticSummary>,
+  ): AdapterSessionDiagnosticSummary {
+    return {
+      sessionKey: session.sessionKey,
+      engine: this.id,
+      hostId: session.hostId,
+      hostKind: session.hostKind ?? 'local',
+      botId: session.botId,
+      cwd: session.cwd,
+      model: session.model,
+      routeKey: session.routeKey || undefined,
+      externalSessionId: session.externalSessionId,
+      phase: session.phase,
+      busy: session.busy,
+      alive: session.transport.isAlive(),
+      createdAt: session.createdAt ?? session.lastUsedAt,
+      lastUsedAt: session.lastUsedAt,
+      closeReason: session.closeReason,
+      lastErrorCode: session.lastErrorCode,
+      lastErrorLabel: session.lastErrorLabel,
+      lastErrorMessage: session.lastErrorMessage,
+      logCount: session.diagnostics?.size ?? 0,
+      ...overrides,
+    }
+  }
+
+  listActiveSessionDiagnostics(): AdapterSessionDiagnosticSummary[] {
+    return Array.from(this.sessions.values()).map((s) => this.buildSessionDiagnosticSummary(s))
+  }
+
+  getActiveSessionLogs(sessionKey: string): AdapterSessionLogsResult | null {
+    const session = this.sessions.get(sessionKey)
+    if (!session) return null
+    return {
+      session: this.buildSessionDiagnosticSummary(session),
+      logs: session.diagnostics?.getEntries() ?? [],
+    }
+  }
+
+  getLocalSessionLogs(sessionKey: string): AdapterSessionLogsResult {
+    const active = this.getActiveSessionLogs(sessionKey)
+    if (active) return active
+    const closed = this.localRecentClosed.find((item) => item.summary.sessionKey === sessionKey)
+    return closed ? { session: closed.summary, logs: closed.logs.slice() } : { session: null, logs: [] }
+  }
+
+  recordLifecycleLog(sessionKey: string, summary: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    const session = this.sessions.get(sessionKey)
+    session?.diagnostics?.push({ level, kind: 'lifecycle', summary })
+  }
+
+  private wrapSessionEmit(session: ManagedSession, target: (event: AgentEvent) => void): (event: AgentEvent) => void {
+    return (event) => {
+      if (event.type === 'error') {
+        const classified = this.classifyError(event.message, event.code)
+        const enriched: AgentEvent = {
+          ...event,
+          code: classified.code,
+          label: event.label ?? classified.label,
+          hint: event.hint ?? classified.hint,
+          retryable: event.retryable ?? classified.retryable,
+          suggestedAction: event.suggestedAction ?? classified.suggestedAction,
+        }
+        session.lastErrorCode = classified.code
+        session.lastErrorLabel = classified.label
+        session.lastErrorMessage = sanitizeDiagnosticText(event.message, 320)
+        session.diagnostics?.push({
+          level: 'error',
+          kind: 'error',
+          summary: `[${classified.code}] ${classified.label}: ${sanitizeDiagnosticText(event.message, 200)}`,
+          detail: event.message.length > 200 ? sanitizeDiagnosticText(event.message, 500) : undefined,
+        })
+        target(enriched)
+        return
+      }
+      if (event.type === 'status_notice') {
+        session.diagnostics?.push({
+          level: 'info',
+          kind: 'lifecycle',
+          summary: `提示: ${event.text}`,
+        })
+      }
+      target(event)
+    }
+  }
+
+  private instrumentTransport(raw: ProcessTransport, diagnostics: SessionDiagnosticBuffer): ProcessTransport {
+    return {
+      writeLine(line: string) {
+        const parsed = summarizeProtocolLine(line, 'out')
+        if (parsed) {
+          diagnostics.push({
+            level: parsed.level,
+            kind: 'rpc_out',
+            summary: parsed.summary,
+            detail: parsed.detail,
+          })
+        }
+        raw.writeLine(line)
+      },
+      endStdin: raw.endStdin ? () => raw.endStdin!() : undefined,
+      onLine: (handler) => raw.onLine(handler),
+      onStderr: (handler) => raw.onStderr(handler),
+      onExit: (handler) => raw.onExit(handler),
+      kill: (signal) => raw.kill(signal),
+      isAlive: () => raw.isAlive(),
+    }
   }
 
   protected resolveCliRelayProfile(
@@ -353,6 +496,10 @@ export abstract class BaseAgentAdapter {
     })
   }
 
+  protected resolveConfiguredModelContextWindow(_hostId: string, _model?: string): number | undefined {
+    return undefined
+  }
+
   protected resolveModelContextWindow(_hostId: string, model?: string): number | undefined {
     return inferModelContextWindow(this.id, model)
   }
@@ -371,7 +518,9 @@ export abstract class BaseAgentAdapter {
     if (!contextTokens || contextTokens <= 0) return
 
     const contextWindow =
-      num(raw.contextWindow) ?? this.resolveModelContextWindow(session.hostId, session.model)
+      this.resolveConfiguredModelContextWindow(session.hostId, session.model) ??
+      num(raw.contextWindow) ??
+      this.resolveModelContextWindow(session.hostId, session.model)
     const source = raw.source ?? 'exact'
     if (source === 'exact' && session.activeRunId) {
       session.exactContextReportedRunId = session.activeRunId
@@ -503,6 +652,27 @@ export abstract class BaseAgentAdapter {
     if (session.disposedNotified) return
     session.disposedNotified = true
     session.phase = 'closed'
+    session.closeReason = reason
+    const isErrorReason = /失败|退出|崩溃|错误|fail|error/i.test(reason)
+    session.diagnostics?.push({
+      level: isErrorReason ? 'warn' : 'info',
+      kind: 'lifecycle',
+      summary: `会话已关闭: ${reason}`,
+    })
+    const closedSummary = this.buildSessionDiagnosticSummary(session, {
+      phase: 'closed',
+      alive: false,
+      busy: false,
+      closedAt: Date.now(),
+      closeReason: reason,
+    })
+    const logs = session.diagnostics?.getEntries() ?? []
+    if (this.poolCoordinator) {
+      this.poolCoordinator.recordClosedSession(closedSummary, logs)
+    } else {
+      this.localRecentClosed.unshift({ summary: closedSummary, logs })
+      if (this.localRecentClosed.length > 10) this.localRecentClosed.length = 10
+    }
     try {
       this.onSessionDisposed(session, reason)
     } catch {
@@ -563,10 +733,15 @@ export abstract class BaseAgentAdapter {
       if (existing.busy) {
         return { session: existing, reused: true }
       }
-      existing.emit = emit
+      existing.emit = this.wrapSessionEmit(existing, emit)
       existing.lastUsedAt = Date.now()
       if (input.model !== undefined && input.model !== existing.model) {
         try {
+          existing.diagnostics?.push({
+            level: 'info',
+            kind: 'lifecycle',
+            summary: `热切换模型: ${existing.model || '(default)'} -> ${input.model}`,
+          })
           await this.dispatchSetModel(existing, input.model)
           existing.model = input.model
         } catch (err) {
@@ -582,9 +757,24 @@ export abstract class BaseAgentAdapter {
     }
 
     input.signal?.throwIfAborted()
+    if (this.poolCoordinator) {
+      await this.poolCoordinator.evictIdleIfNeeded(input.host.id, input.host.kind, input.sessionKey)
+    }
+    input.signal?.throwIfAborted()
     const spec = await this.buildSpawnSpec(input)
     input.signal?.throwIfAborted()
-    const transport = await this.createTransport(spec, input.host)
+    const diagnostics = new SessionDiagnosticBuffer()
+    diagnostics.push({
+      level: 'info',
+      kind: 'lifecycle',
+      summary: `启动进程: ${spec.command || this.id} (${input.host.kind === 'remote' ? `remote:${input.host.id}` : 'local'})`,
+      detail: sanitizeDiagnosticText(
+        `cwd=${spec.cwd || input.cwd} model=${input.model || '(default)'} args=${Array.isArray(spec.args) ? spec.args.join(' ') : ''}`,
+        420,
+      ),
+    })
+    const rawTransport = await this.createTransport(spec, input.host)
+    const transport = this.instrumentTransport(rawTransport, diagnostics)
     if (input.signal?.aborted) {
       transport.kill('SIGKILL')
       input.signal.throwIfAborted()
@@ -598,9 +788,11 @@ export abstract class BaseAgentAdapter {
     // Prevent unhandled rejection when no concurrent caller awaits readyPromise.
     readyPromise.catch(() => {})
 
+    const now = Date.now()
     const session: ManagedSession = {
       sessionKey: input.sessionKey,
       hostId: input.host.id,
+      hostKind: input.host.kind,
       botId: input.botId,
       cwd: input.cwd,
       model: input.model,
@@ -614,24 +806,50 @@ export abstract class BaseAgentAdapter {
       readyPromise,
       activeRunId: null,
       busy: false,
-      lastUsedAt: Date.now(),
+      createdAt: now,
+      lastUsedAt: now,
       emit,
       pendingRequests: new Map(),
       stderrTail: [],
+      diagnostics,
       externalSessionId: input.externalSessionId,
     }
+    session.emit = this.wrapSessionEmit(session, emit)
 
     transport.onLine((line) => {
       session.lastUsedAt = Date.now()
+      const parsed = summarizeProtocolLine(line, 'in')
+      if (parsed) {
+        diagnostics.push({
+          level: parsed.level,
+          kind: 'rpc_in',
+          summary: parsed.summary,
+          detail: parsed.detail,
+        })
+      }
       this.handleProtocolLine(session, line)
     })
 
     transport.onStderr((chunk) => {
       session.stderrTail.push(chunk)
       if (session.stderrTail.length > 30) session.stderrTail.shift()
+      const clean = chunk.trim()
+      if (clean) {
+        diagnostics.push({
+          level: /error|fatal|exception|panic|fail/i.test(clean) ? 'error' : 'warn',
+          kind: 'stderr',
+          summary: `stderr: ${sanitizeDiagnosticText(clean, 220)}`,
+          detail: clean.length > 220 ? sanitizeDiagnosticText(clean, 480) : undefined,
+        })
+      }
     })
 
     transport.onExit((code) => {
+      diagnostics.push({
+        level: code && code !== 0 ? 'error' : 'info',
+        kind: 'lifecycle',
+        summary: `底层进程退出 (code=${code ?? 'null'})`,
+      })
       for (const [, pending] of session.pendingRequests) {
         clearTimeout(pending.timer)
         pending.reject(new Error(`Agent 进程已退出 (code=${code})`))
@@ -640,16 +858,17 @@ export abstract class BaseAgentAdapter {
       const runId = session.activeRunId
       session.busy = false
       session.activeRunId = null
-      this.notifySessionDisposed(session, `Agent 进程已退出 (code=${code})`)
       if (runId) {
         const tail = session.stderrTail.join('').trim()
         session.emit({
           type: 'error',
           runId,
+          code: 'process_crashed',
           message: tail ? `进程异常退出 (code=${code}): ${tail.slice(-240)}` : `进程意外退出 (code=${code})`,
         })
         session.emit({ type: 'turn_end', runId, aborted: true })
       }
+      this.notifySessionDisposed(session, `Agent 进程已退出 (code=${code})`)
       if (this.sessions.get(input.sessionKey) === session) {
         this.sessions.delete(input.sessionKey)
       }
@@ -667,8 +886,23 @@ export abstract class BaseAgentAdapter {
         throw new SessionNotReadyError(`${this.id} 会话初始化后尚未就绪`)
       }
       session.phase = 'ready'
+      diagnostics.push({
+        level: 'info',
+        kind: 'lifecycle',
+        summary: `会话已就绪${session.externalSessionId ? ` (sid=${session.externalSessionId.slice(0, 12)})` : ''}`,
+      })
       resolveReady()
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err)
+      const classified = this.classifyError(errMsg)
+      session.lastErrorCode = classified.code
+      session.lastErrorLabel = classified.label
+      session.lastErrorMessage = sanitizeDiagnosticText(errMsg, 320)
+      diagnostics.push({
+        level: 'error',
+        kind: 'error',
+        summary: `会话初始化失败 [${classified.code}]: ${sanitizeDiagnosticText(errMsg, 220)}`,
+      })
       // Never reuse a session whose initialization/model selection was not confirmed.
       if (this.sessions.get(input.sessionKey) === session) {
         this.sessions.delete(input.sessionKey)
@@ -700,7 +934,7 @@ export abstract class BaseAgentAdapter {
       const estimatedPromptTokens = estimateTextTokens(currentInput.promptText)
       let turnOutputText = ''
       let emittedTurnProgress = false
-      session.emit = (event) => {
+      session.emit = this.wrapSessionEmit(session, (event) => {
         if (
           event.type === 'turn_start' ||
           event.type === 'text_delta' ||
@@ -730,7 +964,7 @@ export abstract class BaseAgentAdapter {
           finishTurn()
         }
         emit(event)
-      }
+      })
       session.activeRunId = runId
       session.busy = true
       session.lastUsedAt = Date.now()
@@ -821,7 +1055,7 @@ export abstract class BaseAgentAdapter {
       }
       const runId = `compact-${crypto.randomUUID()}`
       const prevContextTokens = session.lastContextTokens
-      session.emit = emit
+      session.emit = this.wrapSessionEmit(session, emit)
       session.activeRunId = runId
       session.busy = true
       session.lastUsedAt = Date.now()

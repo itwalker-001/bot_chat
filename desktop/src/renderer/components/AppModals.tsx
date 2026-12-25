@@ -14,6 +14,7 @@ import {
 } from '@shared/types'
 import { resolveBotWorkingDir } from '@shared/bot-cwd'
 import { BotDocDialog } from './BotDocDialog'
+import { AdapterDiagnosticsDialog } from './AdapterDiagnosticsDialog'
 import { FilePreviewDialog } from './FilePreviewDialog'
 import { CreateProjectDialog, ProjectMemoryDialog, ProjectSettingsDialog } from './ProjectDialogs'
 import { ToolPolicyDialog } from './ToolPolicyDialog'
@@ -88,6 +89,10 @@ export interface AppModalsProps {
   setRelayOpen: Dispatch<SetStateAction<boolean>>
   profileOpen: boolean
   setProfileOpen: Dispatch<SetStateAction<boolean>>
+  diagnosticsOpen: boolean
+  setDiagnosticsOpen: Dispatch<SetStateAction<boolean>>
+  diagnosticsSessionKey?: string
+  isMac: boolean
 
   // Entity dialogs (Group / Bot / Direct)
   entityDialogProps: Omit<
@@ -159,6 +164,10 @@ export function AppModals({
   setRelayOpen,
   profileOpen,
   setProfileOpen,
+  diagnosticsOpen,
+  setDiagnosticsOpen,
+  diagnosticsSessionKey,
+  isMac,
   entityDialogProps,
   directTabs,
   terminalSlots,
@@ -427,6 +436,17 @@ export function AppModals({
           />
         )
       })}
+      {diagnosticsOpen && (
+        <AdapterDiagnosticsDialog
+          open={diagnosticsOpen}
+          onOpenChange={setDiagnosticsOpen}
+          hosts={hosts}
+          people={people}
+          preferredSessionKey={diagnosticsSessionKey}
+          isMac={isMac}
+        />
+      )}
+
       {composerLightbox && (
         <ImageLightbox
           src={composerLightbox.src}

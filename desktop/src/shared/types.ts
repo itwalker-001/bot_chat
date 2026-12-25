@@ -11,6 +11,8 @@ export type Accessory =
   | 'heart'
   | 'compass'
 
+import type { AdapterErrorCode, AdapterSuggestedAction } from './adapter-diagnostics'
+
 export type EngineId = 'pi' | 'agy' | 'claude-code' | 'codex' | 'gemini' | (string & {})
 export type HostKind = 'local' | 'remote'
 export type AuthMethod = 'password' | 'key'
@@ -188,6 +190,9 @@ export interface ToolCallItem {
   /** `notice` 用于重试、截断等提示，归入执行过程而不是回复正文。 */
   status: 'done' | 'running' | 'error' | 'notice'
   output: string
+  errorCode?: AdapterErrorCode
+  errorHint?: string
+  suggestedAction?: AdapterSuggestedAction
 }
 
 export type InteractionOptionIntent =

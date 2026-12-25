@@ -8,6 +8,11 @@ export const OFFICIAL_PROFILE_ID = 'official'
 export const OFFICIAL_MODEL_PREFIX = 'official:'
 export const RELAY_MODEL_PREFIX = 'relay:'
 
+export interface CliRelayModelMeta {
+  name?: string
+  contextWindow?: number
+}
+
 export interface CliRelayProfile {
   id: string
   name: string
@@ -15,6 +20,7 @@ export interface CliRelayProfile {
   enabled?: boolean
   hasSecret: boolean
   models: string[]
+  modelMeta?: Record<string, CliRelayModelMeta>
   authHeaderMode?: ClaudeAuthHeaderMode
   defaultSonnetModel?: string
   defaultOpusModel?: string

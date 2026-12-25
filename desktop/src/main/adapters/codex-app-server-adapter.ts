@@ -78,10 +78,18 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     const officialModels = cfg.officialEnabled && (cfg.coexistInModelPicker || cfg.activeProfileId === OFFICIAL_PROFILE_ID)
       ? official.map((m) => ({ ...m, id: encodeOfficialModelId(m.modelId), provider: '官方' })) : []
     const relayModels = (relay: (typeof cfg.relays)[number]): ModelOption[] =>
-      relay.models.map((id) => ({
-        id: encodeRelayModelId(relay.id, id), provider: relay.name, modelId: id, label: id,
-        reasoning: true, supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
-      }))
+      relay.models.map((id) => {
+        const meta = relay.modelMeta?.[id]
+        return {
+          id: encodeRelayModelId(relay.id, id),
+          provider: relay.name,
+          modelId: id,
+          label: meta?.name || id,
+          reasoning: true,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+          ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),
+        }
+      })
     const enabled = cfg.relays.filter((r) => r.enabled)
     if (!cfg.coexistInModelPicker) {
       const selected = enabled.find((r) => r.id === cfg.activeProfileId)
@@ -99,6 +107,10 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
 
   override getCapabilities(): AdapterCapabilities {
     return { ...super.getCapabilities(), toolApproval: true }
+  }
+
+  protected override resolveConfiguredModelContextWindow(hostId: string, model?: string): number | undefined {
+    return this.cliRelayStore?.resolveConfiguredContextWindow(hostId, 'codex', model)
   }
 
   protected override async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {

@@ -10,16 +10,22 @@ import type {
 } from '../../shared/composer-status'
 import type {
   GitActionResult,
+  GitCommitDetailRequest,
+  GitCommitDetailResult,
   GitDiscardItem,
   GitFileDiffRequest,
   GitFileDiffResult,
+  GitLogRequest,
+  GitLogResult,
   GitStatusSummary,
 } from '../../shared/git-changes'
 import type { HostConfig } from '../../shared/types'
 import { buildWorktreeName } from '../../shared/worktree-name'
 import {
   discardGitFiles,
+  getGitCommitDetail,
   getGitFileDiff,
+  getGitLog,
   getGitStatusSummary,
   stageGitFiles,
   unstageGitFiles,
@@ -372,5 +378,13 @@ export class GitWorktreeService {
 
   async discardFiles(host: HostConfig, cwd: string, items: GitDiscardItem[]): Promise<GitActionResult> {
     return discardGitFiles(host, cwd, items, (h, dir, args) => this.runGit(h, dir, args))
+  }
+
+  async getLog(host: HostConfig, input: GitLogRequest): Promise<GitLogResult> {
+    return getGitLog(host, input, (h, dir, args) => this.runGit(h, dir, args))
+  }
+
+  async getCommitDetail(host: HostConfig, input: GitCommitDetailRequest): Promise<GitCommitDetailResult> {
+    return getGitCommitDetail(host, input, (h, dir, args) => this.runGit(h, dir, args))
   }
 }

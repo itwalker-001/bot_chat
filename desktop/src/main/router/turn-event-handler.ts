@@ -1,3 +1,4 @@
+import { classifyAdapterError } from '../../shared/adapter-diagnostics'
 import type { AgentEvent, ScopedAgentEvent } from '../../shared/events'
 import { buildApprovalCardFromEvent } from '../../shared/interactions'
 import type {
@@ -197,11 +198,28 @@ export function createTurnEventHandler(ctx: TurnEventHandlerContext): (event: Ag
         break
       }
       case 'error': {
+        const classified = classifyAdapterError(event.message, event.code)
+        const errorLabel = event.label ?? classified.label
+        const errorHint = event.hint ?? classified.hint
+        const suggestedAction = event.suggestedAction ?? classified.suggestedAction
         // 仅「取消 / 终止」类错误写入回复正文，其余错误记录为步骤，避免污染回复内容
-        if (!/取消|终止|中断|退出|cancel|abort|terminat|interrupt/i.test(event.message)) {
+        if (
+          classified.code !== 'cancelled' &&
+          !/取消|终止|中断|退出|cancel|abort|terminat|interrupt/i.test(event.message)
+        ) {
           const toolId = `error-${tracker.tools.length + 1}-${Date.now()}`
-          const target = event.message.split('\n')[0].slice(0, 120)
-          tracker.tools.push({ id: toolId, name: '错误', target, status: 'error', output: event.message })
+          const firstLine = event.message.split('\n')[0].slice(0, 110)
+          const target = `[${errorLabel}] ${firstLine}`
+          tracker.tools.push({
+            id: toolId,
+            name: '错误',
+            target,
+            status: 'error',
+            output: event.message,
+            errorCode: classified.code,
+            errorHint,
+            suggestedAction,
+          })
           emitScoped({
             hostId: storageHost.id,
             conversationId,
@@ -211,15 +229,32 @@ export function createTurnEventHandler(ctx: TurnEventHandlerContext): (event: Ag
             sessionKey,
             event: { type: 'tool_start', runId: event.runId ?? '', toolId, name: '错误', target },
           })
-          emittedEvent = { type: 'tool_end', runId: event.runId ?? '', toolId, output: event.message, ok: false }
+          emittedEvent = {
+            type: 'tool_end',
+            runId: event.runId ?? '',
+            toolId,
+            output: event.message,
+            ok: false,
+            errorCode: classified.code,
+            errorHint,
+            suggestedAction,
+          }
           break
         }
         tracker.failed = true
-        const formatted = `⚠️ ${event.message}`
+        const formatted = `⚠️ [${errorLabel}] ${event.message}`
         if (!tracker.text.trim()) {
           tracker.text = formatted
         } else if (!tracker.text.includes(event.message)) {
           tracker.text += `\n\n${formatted}`
+        }
+        emittedEvent = {
+          ...event,
+          code: classified.code,
+          label: errorLabel,
+          hint: errorHint,
+          retryable: event.retryable ?? classified.retryable,
+          suggestedAction,
         }
         break
       }

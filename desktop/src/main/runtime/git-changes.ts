@@ -6,9 +6,15 @@ import type {
   GitChangeArea,
   GitChangeEntry,
   GitChangeStatus,
+  GitCommitDetailRequest,
+  GitCommitDetailResult,
+  GitCommitFileChange,
   GitDiscardItem,
   GitFileDiffRequest,
   GitFileDiffResult,
+  GitLogCommitEntry,
+  GitLogRequest,
+  GitLogResult,
   GitStatusSummary,
 } from '../../shared/git-changes'
 import type { HostConfig } from '../../shared/types'
@@ -632,4 +638,230 @@ export async function discardGitFiles(
   }
 
   return { ok: true }
+}
+
+function normalizeGitSourceRef(sourceRef: string, currentBranch: string): string {
+  const trimmed = sourceRef.trim()
+  if (!trimmed || trimmed === 'HEAD') return currentBranch
+  if (trimmed.startsWith('refs/heads/')) return trimmed.slice('refs/heads/'.length)
+  if (trimmed.startsWith('refs/remotes/')) return trimmed.slice('refs/remotes/'.length)
+  if (trimmed.startsWith('refs/tags/')) return trimmed.slice('refs/tags/'.length)
+  return trimmed
+}
+
+export function parseGitLogOutput(raw: string, currentBranch: string): GitLogCommitEntry[] {
+  if (!raw.trim()) return []
+  const records = raw.split('\x1e')
+  const entries: GitLogCommitEntry[] = []
+
+  for (const record of records) {
+    const trimmed = record.replace(/^\r?\n+/, '')
+    if (!trimmed) continue
+    const fields = trimmed.split('\x1f')
+    if (fields.length < 10) continue
+    const [hash, fullHash, parentsRaw, sourceRef, refsRaw, message, committerDate, authorDate, authorName, authorEmail] =
+      fields
+    if (!hash || !fullHash) continue
+    const parents = parentsRaw
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+    const refs = refsRaw
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean)
+    entries.push({
+      hash: hash.trim(),
+      fullHash: fullHash.trim(),
+      parents,
+      branch: normalizeGitSourceRef(sourceRef, currentBranch),
+      refs,
+      message: message.trim(),
+      committerDate: committerDate.trim(),
+      authorDate: authorDate.trim() || committerDate.trim(),
+      author: {
+        name: authorName.trim(),
+        email: authorEmail.trim(),
+      },
+    })
+  }
+
+  return entries
+}
+
+export function parseCommitNameStatusNumstat(nameStatusRaw: string, numstatRaw: string): GitCommitFileChange[] {
+  const statsByPath = new Map<string, { added?: number; removed?: number }>()
+  for (const line of numstatRaw.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    if (parts.length < 3) continue
+    const [addedStr, removedStr, ...pathParts] = parts
+    const targetPath = pathParts[pathParts.length - 1]
+    if (!targetPath) continue
+    const added = addedStr === '-' ? undefined : Number.parseInt(addedStr, 10)
+    const removed = removedStr === '-' ? undefined : Number.parseInt(removedStr, 10)
+    statsByPath.set(targetPath, {
+      added: Number.isFinite(added) ? added : undefined,
+      removed: Number.isFinite(removed) ? removed : undefined,
+    })
+  }
+
+  const files: GitCommitFileChange[] = []
+  for (const line of nameStatusRaw.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    if (parts.length < 2) continue
+    const rawCode = parts[0].trim()
+    const code = rawCode[0] || 'M'
+    const status = mapPorcelainCode(code)
+    if ((code === 'R' || code === 'C') && parts.length >= 3) {
+      const oldPath = parts[1]
+      const nextPath = parts[2]
+      const stat = statsByPath.get(nextPath)
+      files.push({
+        path: nextPath,
+        oldPath,
+        status: 'renamed',
+        added: stat?.added,
+        removed: stat?.removed,
+      })
+    } else {
+      const filePath = parts[1]
+      const stat = statsByPath.get(filePath)
+      files.push({
+        path: filePath,
+        status,
+        added: stat?.added,
+        removed: stat?.removed,
+      })
+    }
+  }
+  return files
+}
+
+export async function getGitLog(
+  host: HostConfig,
+  input: GitLogRequest,
+  runGit: RunGitFn,
+): Promise<GitLogResult> {
+  const limit = Math.max(20, Math.min(input.limit ?? 150, 1000))
+  const scope = input.scope ?? 'all'
+
+  const branchRes = await runGit(host, input.cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branchRes.code !== 0) {
+    const errText = branchRes.stderr.trim() || '当前目录不是 Git 仓库'
+    const isNotRepo = /not a git repository/i.test(errText)
+    return {
+      ok: false,
+      isGitRepo: !isNotRepo,
+      currentBranch: '',
+      entries: [],
+      hasMore: false,
+      error: isNotRepo ? '当前目录不是 Git 仓库' : errText,
+    }
+  }
+
+  const rawBranch = branchRes.stdout.trim()
+  const headRes = await runGit(host, input.cwd, ['rev-parse', '--short', 'HEAD'])
+  const headHash = headRes.code === 0 ? headRes.stdout.trim() : undefined
+  const currentBranch = rawBranch === 'HEAD' || !rawBranch ? headHash || 'HEAD' : rawBranch
+
+  const format = '%h%x1f%H%x1f%p%x1f%S%x1f%D%x1f%s%x1f%cI%x1f%aI%x1f%an%x1f%ae%x1e'
+  const revArgs = scope === 'current' ? ['HEAD'] : ['HEAD', '--branches', '--remotes', '--tags']
+  const logRes = await runGit(host, input.cwd, [
+    'log',
+    ...revArgs,
+    '--source',
+    '--topo-order',
+    '-n',
+    String(limit + 1),
+    `--pretty=format:${format}`,
+  ])
+
+  if (logRes.code !== 0) {
+    return {
+      ok: false,
+      isGitRepo: true,
+      currentBranch,
+      headHash,
+      entries: [],
+      hasMore: false,
+      error: logRes.stderr.trim() || '读取 Git 提交历史失败',
+    }
+  }
+
+  const parsed = parseGitLogOutput(logRes.stdout, currentBranch)
+  const hasMore = parsed.length > limit
+  const entries = hasMore ? parsed.slice(0, limit) : parsed
+
+  return {
+    ok: true,
+    isGitRepo: true,
+    currentBranch,
+    headHash,
+    entries,
+    hasMore,
+  }
+}
+
+export async function getGitCommitDetail(
+  host: HostConfig,
+  input: GitCommitDetailRequest,
+  runGit: RunGitFn,
+): Promise<GitCommitDetailResult> {
+  const safeHash = input.hash.trim()
+  if (!safeHash || !/^[0-9a-fA-F]{4,64}$/.test(safeHash)) {
+    return {
+      ok: false,
+      hash: safeHash,
+      fullHash: '',
+      message: '',
+      body: '',
+      authorName: '',
+      authorEmail: '',
+      date: '',
+      parents: [],
+      files: [],
+      error: '无效的 Commit Hash',
+    }
+  }
+
+  const metaFormat = '%h%x1f%H%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%cI%x1f%P'
+  const [metaRes, nameStatusRes, numstatRes] = await Promise.all([
+    runGit(host, input.cwd, ['show', '-s', `--format=${metaFormat}`, safeHash]),
+    runGit(host, input.cwd, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', '--root', safeHash]),
+    runGit(host, input.cwd, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', '--root', safeHash]),
+  ])
+
+  if (metaRes.code !== 0) {
+    return {
+      ok: false,
+      hash: safeHash,
+      fullHash: '',
+      message: '',
+      body: '',
+      authorName: '',
+      authorEmail: '',
+      date: '',
+      parents: [],
+      files: [],
+      error: metaRes.stderr.trim() || '读取提交详情失败',
+    }
+  }
+
+  const [hash = safeHash, fullHash = safeHash, message = '', body = '', authorName = '', authorEmail = '', date = '', parentsRaw = ''] =
+    metaRes.stdout.split('\x1f')
+
+  return {
+    ok: true,
+    hash: hash.trim(),
+    fullHash: fullHash.trim(),
+    message: message.trim(),
+    body: body.trim(),
+    authorName: authorName.trim(),
+    authorEmail: authorEmail.trim(),
+    date: date.trim(),
+    parents: parentsRaw.trim().split(/\s+/).filter(Boolean),
+    files: parseCommitNameStatusNumstat(nameStatusRes.stdout, numstatRes.stdout),
+  }
 }

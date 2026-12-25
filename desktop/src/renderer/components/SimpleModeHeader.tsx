@@ -1,5 +1,6 @@
 import {
   FileDiff,
+  GitGraph,
   Globe,
   TerminalSquare,
 } from 'lucide-react'
@@ -12,6 +13,7 @@ export interface SimpleModeHeaderProps {
   gitChangeCount: number
   showGitChanges: boolean
   gitDiffOpen: boolean
+  gitGraphOpen: boolean
   browserOpen: boolean
   editingTabId: string | null
   editingTabTitle: string
@@ -20,6 +22,7 @@ export interface SimpleModeHeaderProps {
   onCommitRenameTab: () => void
   onCancelRenameTab: () => void
   onToggleGitChanges: () => void
+  onToggleGitGraph: () => void
   onToggleBrowser: () => void
 }
 
@@ -29,6 +32,7 @@ export function SimpleModeHeader({
   gitChangeCount,
   showGitChanges,
   gitDiffOpen,
+  gitGraphOpen,
   browserOpen,
   editingTabId,
   editingTabTitle,
@@ -37,6 +41,7 @@ export function SimpleModeHeader({
   onCommitRenameTab,
   onCancelRenameTab,
   onToggleGitChanges,
+  onToggleGitGraph,
   onToggleBrowser,
 }: SimpleModeHeaderProps) {
   const isEditing = Boolean(activeTab && editingTabId === activeTab.id)
@@ -82,17 +87,29 @@ export function SimpleModeHeader({
 
       <div className="simple-header-actions">
         {activeGitCwd && (
-          <Tooltip content="变更与文件" side="bottom">
-            <button
-              type="button"
-              className={`simple-header-btn ${gitChangeCount > 0 ? 'has-badge' : 'is-icon-only'} ${showGitChanges || gitDiffOpen ? 'active' : ''}`}
-              aria-label="变更与文件"
-              onClick={onToggleGitChanges}
-            >
-              <FileDiff size={16} />
-              {gitChangeCount > 0 && <span className="simple-header-badge">{gitChangeCount}</span>}
-            </button>
-          </Tooltip>
+          <>
+            <Tooltip content="变更与文件" side="bottom">
+              <button
+                type="button"
+                className={`simple-header-btn ${gitChangeCount > 0 ? 'has-badge' : 'is-icon-only'} ${(showGitChanges || gitDiffOpen) && !gitGraphOpen ? 'active' : ''}`}
+                aria-label="变更与文件"
+                onClick={onToggleGitChanges}
+              >
+                <FileDiff size={16} />
+                {gitChangeCount > 0 && <span className="simple-header-badge">{gitChangeCount}</span>}
+              </button>
+            </Tooltip>
+            <Tooltip content={gitGraphOpen ? '收起 Git 提交图' : 'Git 提交图'} side="bottom">
+              <button
+                type="button"
+                className={`simple-header-btn is-icon-only ${gitGraphOpen ? 'active' : ''}`}
+                aria-label="Git 提交图"
+                onClick={onToggleGitGraph}
+              >
+                <GitGraph size={16} />
+              </button>
+            </Tooltip>
+          </>
         )}
 
         <Tooltip content="内置浏览器预览" side="bottom">

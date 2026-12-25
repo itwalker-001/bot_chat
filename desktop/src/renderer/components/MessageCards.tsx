@@ -436,6 +436,15 @@ export const MessageBubble = memo(function MessageBubble({
           {handleToggleFav && (
             <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
           )}
+          {message.failed && (
+            <button
+              type="button"
+              className="bubble-diag-link"
+              onClick={() => window.dispatchEvent(new CustomEvent('botchat:open-diagnostics'))}
+            >
+              诊断
+            </button>
+          )}
           {simpleMode && message.time && <span className="simple-msg-time">{message.time}</span>}
         </div>
       )}

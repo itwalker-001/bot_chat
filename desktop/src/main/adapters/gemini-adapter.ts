@@ -339,13 +339,17 @@ export class GeminiAdapter extends BaseAgentAdapter {
 
     const buildRelayOptions = (relay: typeof cfg.relays[number]): ModelOption[] => {
       const ids = relay.models.length > 0 ? relay.models : ['auto']
-      return ids.map((mid) => ({
-        id: encodeRelayModelId(relay.id, mid),
-        provider: relay.name,
-        modelId: mid,
-        label: mid === 'auto' && relay.models.length === 0 ? '默认模型 (auto)' : mid,
-        supportedEfforts: [],
-      }))
+      return ids.map((mid) => {
+        const meta = relay.modelMeta?.[mid]
+        return {
+          id: encodeRelayModelId(relay.id, mid),
+          provider: relay.name,
+          modelId: mid,
+          label: meta?.name || (mid === 'auto' && relay.models.length === 0 ? '默认模型 (auto)' : mid),
+          supportedEfforts: [],
+          ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),
+        }
+      })
     }
 
     if (!cfg.coexistInModelPicker) {
@@ -373,6 +377,10 @@ export class GeminiAdapter extends BaseAgentAdapter {
       }
     }
     return out
+  }
+
+  protected override resolveConfiguredModelContextWindow(hostId: string, model?: string): number | undefined {
+    return this.cliRelayStore?.resolveConfiguredContextWindow(hostId, 'gemini', model)
   }
 
   protected async buildSpawnSpec(input: AdapterSendInput): Promise<SpawnSpec> {

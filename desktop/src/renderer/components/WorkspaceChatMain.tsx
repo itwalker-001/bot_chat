@@ -288,6 +288,7 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               gitChangeCount={git.gitChangeCount}
               showGitChanges={git.showGitChanges}
               gitDiffOpen={git.visibleGitDiffPane.open}
+              gitGraphOpen={git.gitGraphOpen}
               browserOpen={browser.browserState.open}
               editingTabId={tabs.editingTabId}
               editingTabTitle={tabs.editingTabTitle}
@@ -299,6 +300,7 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               onCommitRenameTab={() => void tabs.commitRenameTab()}
               onCancelRenameTab={() => tabs.setEditingTabId(null)}
               onToggleGitChanges={() => git.toggleCodeWorkspace()}
+              onToggleGitGraph={git.toggleGitGraph}
               onToggleBrowser={() => {
                 git.closeCodeWorkspace()
                 browser.toggleBrowserPane()
@@ -328,6 +330,7 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               gitChangeCount={git.gitChangeCount}
               showGitChanges={git.showGitChanges}
               gitDiffOpen={git.visibleGitDiffPane.open}
+              gitGraphOpen={git.gitGraphOpen}
               browserOpen={browser.browserState.open}
               showMembers={showMembers}
               sessionHistoryOpen={tabs.sessionHistoryOpen}
@@ -339,6 +342,10 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               onToggleGitChanges={() => {
                 setShowMembers(false)
                 git.toggleCodeWorkspace()
+              }}
+              onToggleGitGraph={() => {
+                setShowMembers(false)
+                git.toggleGitGraph()
               }}
               onToggleBrowser={() => {
                 git.closeCodeWorkspace()

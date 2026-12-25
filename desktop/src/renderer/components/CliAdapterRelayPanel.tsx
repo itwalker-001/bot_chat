@@ -13,7 +13,6 @@ import {
   CLI_RELAY_ENGINE_META,
   createEmptyCliRelay,
   makeCliRelayId,
-  parseCliRelayModelsText,
   toCliRelayDraft,
   validateCliRelayDraft,
 } from './cliRelayMeta'
@@ -43,7 +42,8 @@ export function CliAdapterRelayPanel({
   const [saving, setSaving] = useState(false)
   const [fetchingRelayId, setFetchingRelayId] = useState<string | null>(null)
   const [visibleSecrets, setVisibleSecrets] = useState<Record<string, boolean>>({})
-  const [modelsTextMap, setModelsTextMap] = useState<Record<string, string>>({})
+  const [lookingUpModel, setLookingUpModel] = useState<Record<string, boolean>>({})
+  const [refreshingModelsDev, setRefreshingModelsDev] = useState(false)
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null)
 
   const isRemoteDisconnected = !!host && host.kind === 'remote' && host.status !== 'connected'
@@ -62,7 +62,6 @@ export function CliAdapterRelayPanel({
         setDraft(nextDraft)
         setSavedSnapshot(JSON.stringify(nextDraft))
         setDiagnostics(cfg.diagnostics)
-        setModelsTextMap(Object.fromEntries(nextDraft.relays.map((r) => [r.id, r.models.join('\n')])))
       })
       .catch((err) => {
         if (!cancelled) {
@@ -91,7 +90,6 @@ export function CliAdapterRelayPanel({
   function addBlankRelay() {
     const next = createEmptyCliRelay(engine, draft.relays.length)
     setDraft((prev) => ({ ...prev, relays: [...prev.relays, next] }))
-    setModelsTextMap((prev) => ({ ...prev, [next.id]: '' }))
     setNotice(null)
   }
 
@@ -114,7 +112,6 @@ export function CliAdapterRelayPanel({
       ...(preset.authHeaderMode ? { authHeaderMode: preset.authHeaderMode } : {}),
     }
     setDraft((prev) => ({ ...prev, relays: [...prev.relays, next] }))
-    setModelsTextMap((prev) => ({ ...prev, [next.id]: next.models.join('\n') }))
     setNotice(
       engine === 'codex'
         ? {
@@ -141,11 +138,6 @@ export function CliAdapterRelayPanel({
         relays: nextRelays,
       }
     })
-    setModelsTextMap((prev) => {
-      const copy = { ...prev }
-      delete copy[id]
-      return copy
-    })
   }
 
   async function saveDraft(nextDraft: CliAdapterRelayDraft, successMessage?: string) {
@@ -158,7 +150,6 @@ export function CliAdapterRelayPanel({
       setDraft(normalized)
       setSavedSnapshot(JSON.stringify(normalized))
       setDiagnostics(saved.diagnostics)
-      setModelsTextMap(Object.fromEntries(normalized.relays.map((r) => [r.id, r.models.join('\n')])))
       setVisibleSecrets({})
       const activeName =
         normalized.activeProfileId === OFFICIAL_PROFILE_ID
@@ -253,6 +244,56 @@ export function CliAdapterRelayPanel({
     }
   }
 
+  async function handleRefreshModelsDev() {
+    if (refreshingModelsDev) return
+    setRefreshingModelsDev(true)
+    setNotice(null)
+    try {
+      const res = await window.desktopApi.piRelay.refreshModelsDev()
+      setNotice({
+        tone: 'success',
+        text: `已从 models.dev 强制刷新本地模型库缓存（共 ${res.count} 个模型）。`,
+      })
+    } catch (err) {
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setRefreshingModelsDev(false)
+    }
+  }
+
+  async function handleLookupModel(
+    token: string,
+    modelId: string,
+  ): Promise<{ name?: string; contextWindow?: string } | null> {
+    const trimmed = modelId.trim()
+    if (!trimmed) {
+      setNotice({ tone: 'warning', text: '请先输入模型 ID，再点击「填入信息」。' })
+      return null
+    }
+    setLookingUpModel((prev) => ({ ...prev, [token]: true }))
+    setNotice(null)
+    try {
+      const info = await window.desktopApi.piRelay.lookupModel(trimmed)
+      if (!info) {
+        setNotice({ tone: 'warning', text: `models.dev 未找到与「${trimmed}」匹配的模型，请手动填写参数。` })
+        return null
+      }
+      setNotice({
+        tone: 'success',
+        text: `已从 models.dev 填入「${info.name}」（上下文 ${info.contextWindow || '自动识别'}）`,
+      })
+      return {
+        name: info.name,
+        contextWindow: info.contextWindow || '',
+      }
+    } catch (err) {
+      setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
+      return null
+    } finally {
+      setLookingUpModel((prev) => ({ ...prev, [token]: false }))
+    }
+  }
+
   async function handleFetchGeminiModels(relay: CliRelayProfileDraft) {
     if (!host || (engine !== 'gemini' && engine !== 'agy')) return
     if (!relay.baseUrl.trim()) {
@@ -275,7 +316,6 @@ export function CliAdapterRelayPanel({
       }
       const merged = Array.from(new Set([...relay.models, ...ids]))
       updateRelay(relay.id, { models: merged })
-      setModelsTextMap((prev) => ({ ...prev, [relay.id]: merged.join('\n') }))
       setNotice({ tone: 'success', text: `已从 /v1beta/models 拉取 ${ids.length} 个模型并合并到列表。` })
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
@@ -471,7 +511,8 @@ export function CliAdapterRelayPanel({
                         isFetching={fetchingRelayId === relay.id}
                         saving={saving}
                         isRemoteDisconnected={isRemoteDisconnected}
-                        modelsText={modelsTextMap[relay.id] ?? relay.models.join('\n')}
+                        lookingUpModel={lookingUpModel}
+                        refreshingModelsDev={refreshingModelsDev}
                         onToggleEnabled={(nextEnabled) => handleToggleRelayEnabled(relay.id, nextEnabled)}
                         onSelectActive={() => handleSelectActiveProfile(relay.id)}
                         onRemove={() => removeRelay(relay.id)}
@@ -480,10 +521,11 @@ export function CliAdapterRelayPanel({
                           setVisibleSecrets((prev) => ({ ...prev, [relay.id]: !prev[relay.id] }))
                         }
                         onFetchGeminiModels={() => void handleFetchGeminiModels(relay)}
-                        onChangeModelsText={(nextText) => {
-                          setModelsTextMap((prev) => ({ ...prev, [relay.id]: nextText }))
-                          updateRelay(relay.id, { models: parseCliRelayModelsText(nextText) })
-                        }}
+                        onRefreshModelsDev={() => void handleRefreshModelsDev()}
+                        onLookupModel={handleLookupModel}
+                        onChangeModels={(nextModels, nextModelMeta) =>
+                          updateRelay(relay.id, { models: nextModels, modelMeta: nextModelMeta })
+                        }
                       />
                     )
                   })}

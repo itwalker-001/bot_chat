@@ -216,7 +216,14 @@ export function setupAgentStreamRuntime(
             ...m,
             tools: (m.tools ?? []).map((t) =>
               t.id === event.toolId
-                ? { ...t, status: event.status ?? (event.ok === false ? 'error' : 'done'), output: event.output }
+                ? {
+                    ...t,
+                    status: event.status ?? (event.ok === false ? 'error' : 'done'),
+                    output: event.output,
+                    ...(event.errorCode ? { errorCode: event.errorCode } : {}),
+                    ...(event.errorHint ? { errorHint: event.errorHint } : {}),
+                    ...(event.suggestedAction ? { suggestedAction: event.suggestedAction } : {}),
+                  }
                 : t,
             ),
           }))
@@ -240,7 +247,8 @@ export function setupAgentStreamRuntime(
         case 'error':
           nextBuckets = updateMessageInBuckets(nextBuckets, messageId, (m) => {
             if (m.text.includes(event.message)) return m
-            return { ...m, text: m.text ? `${m.text}\n\n⚠️ ${event.message}` : `⚠️ ${event.message}` }
+            const formatted = event.label ? `⚠️ [${event.label}] ${event.message}` : `⚠️ ${event.message}`
+            return { ...m, text: m.text ? `${m.text}\n\n${formatted}` : formatted }
           })
           break
         case 'turn_end':

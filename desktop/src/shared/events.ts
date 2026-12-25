@@ -1,3 +1,4 @@
+import type { AdapterErrorCode, AdapterSuggestedAction } from './adapter-diagnostics'
 import type { InteractionOption, InteractionQuestion, SessionContextUsage, ThinkingLevel } from './types'
 
 export interface AdapterCapabilities {
@@ -28,6 +29,8 @@ export interface ModelOption {
   supportedEfforts?: ThinkingLevel[]
   /** Maps a thinking level to a concrete CLI model ID when the adapter encodes effort in the model ID (e.g. agy) */
   effortModelMap?: Partial<Record<ThinkingLevel, string>>
+  /** Optional configured or known context window size in tokens */
+  contextWindow?: number
 }
 
 export type AgentEvent =
@@ -38,7 +41,17 @@ export type AgentEvent =
   | { type: 'thinking_delta'; runId: string; delta: string }
   | { type: 'tool_start'; runId: string; toolId: string; name: string; target: string }
   | { type: 'tool_update'; runId: string; toolId: string; output: string }
-  | { type: 'tool_end'; runId: string; toolId: string; output: string; ok: boolean; status?: 'done' | 'error' | 'notice' }
+  | {
+      type: 'tool_end'
+      runId: string
+      toolId: string
+      output: string
+      ok: boolean
+      status?: 'done' | 'error' | 'notice'
+      errorCode?: AdapterErrorCode
+      errorHint?: string
+      suggestedAction?: AdapterSuggestedAction
+    }
   | {
       type: 'interaction_request'
       runId: string
@@ -62,7 +75,16 @@ export type AgentEvent =
   | { type: 'status_notice'; runId?: string; text: string }
   | { type: 'context_usage'; runId?: string; usage: SessionContextUsage }
   | { type: 'turn_end'; runId: string; aborted?: boolean; finalText?: string; failed?: boolean }
-  | { type: 'error'; runId?: string; message: string }
+  | {
+      type: 'error'
+      runId?: string
+      message: string
+      code?: AdapterErrorCode
+      label?: string
+      hint?: string
+      retryable?: boolean
+      suggestedAction?: AdapterSuggestedAction
+    }
 
 export interface ScopedAgentEvent {
   hostId: string

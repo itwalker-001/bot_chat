@@ -150,7 +150,23 @@ export const MessageToolTrace = memo(function MessageToolTrace({
                     {isOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                   </span>
                 </button>
-                {isOpen && <pre className="trace-step-output">{tool.output || '（无输出）'}</pre>}
+                {isOpen && (
+                  <>
+                    <pre className="trace-step-output">{tool.output || '（无输出）'}</pre>
+                    {stepError && (tool.errorHint || tool.name === '错误') && (
+                      <div className="trace-step-error-footer">
+                        {tool.errorHint && <span>{tool.errorHint}</span>}
+                        <button
+                          type="button"
+                          className="trace-diag-link"
+                          onClick={() => window.dispatchEvent(new CustomEvent('botchat:open-diagnostics'))}
+                        >
+                          查看诊断
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )
           })}

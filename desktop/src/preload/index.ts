@@ -145,6 +145,8 @@ const desktopApi: DesktopApi = {
     stageFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_STAGE_FILES, input),
     unstageFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_UNSTAGE_FILES, input),
     discardFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_DISCARD_FILES, input),
+    log: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_LOG, input),
+    commitDetail: (input) => ipcRenderer.invoke(IPC_CHANNELS.GIT_COMMIT_DETAIL, input),
   },
   fs: {
     listDir: (input) => ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, input),
@@ -168,6 +170,12 @@ const desktopApi: DesktopApi = {
       ipcRenderer.on(IPC_CHANNELS.CHAT_AGENT_EVENT, listener)
       return () => ipcRenderer.removeListener(IPC_CHANNELS.CHAT_AGENT_EVENT, listener)
     },
+  },
+  diagnostics: {
+    getSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_GET_SNAPSHOT),
+    getSessionLogs: (input) => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_GET_SESSION_LOGS, input),
+    disposeSession: (sessionKey) => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_DISPOSE_SESSION, sessionKey),
+    disposeIdle: (hostId) => ipcRenderer.invoke(IPC_CHANNELS.DIAGNOSTICS_DISPOSE_IDLE, hostId),
   },
   terminal: {
     attach: (input) => ipcRenderer.invoke(IPC_CHANNELS.TERMINAL_ATTACH, input),

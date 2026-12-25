@@ -161,6 +161,7 @@ export const ComposerStatusBar = memo(function ComposerStatusBar({
   const branchInfo = useWorkspaceStore((s) => (branchKey ? s.gitBranchByKey[branchKey] : undefined))
   const quotaSnapshot = useWorkspaceStore((s) => (quotaKey ? s.quotaByKey[quotaKey] : undefined))
   const rawContextUsage = useWorkspaceStore((s) => (tabId ? s.contextUsageByTab[tabId] : undefined))
+  const engineModels = useWorkspaceStore((s) => (engine ? s.modelsByEngine[engine] : undefined))
   const statusRefreshTick = useWorkspaceStore((s) => s.statusRefreshTick)
   const autoCompact = useWorkspaceStore((s) => s.autoCompact)
   const refreshGitBranch = useWorkspaceStore((s) => s.refreshGitBranch)
@@ -213,14 +214,17 @@ export const ComposerStatusBar = memo(function ComposerStatusBar({
       }
     }
     if (totalTokens <= 0) return null
+    const configuredWindow = engineModels?.find(
+      (m) => m.id === modelKey || m.modelId === modelKey,
+    )?.contextWindow
     return summarizeContextUsage({
       sessionScope: buildContextSessionScope({ engine, hostId: execHostId, cwd: trimmedCwd }),
       contextTokens: totalTokens,
-      contextWindow: inferModelContextWindow(engine, modelKey || undefined),
+      contextWindow: configuredWindow ?? inferModelContextWindow(engine, modelKey || undefined),
       source: 'estimated',
       updatedAt: 0,
     })
-  }, [rawContextUsage, engine, execHostId, trimmedCwd, messages, modelKey])
+  }, [rawContextUsage, engine, execHostId, trimmedCwd, messages, modelKey, engineModels])
 
   const branchName = hostReady && branchInfo?.isGitRepo ? branchInfo.branch : undefined
   const hasSegments = segments.length > 0 || Boolean(contextSummary)

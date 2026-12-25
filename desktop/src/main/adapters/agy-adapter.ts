@@ -74,19 +74,31 @@ function buildRelayAgyModels(relay: ResolvedCliRelayProfile): ModelOption[] {
       const baseId = match[1]
       const effort = match[2] as ThinkingLevel
       const fullId = encodeRelayModelId(relay.id, baseId)
+      const baseMeta = relay.modelMeta?.[baseId]
+      const rawMeta = relay.modelMeta?.[rawId]
+      const labelCandidate = baseMeta?.name || rawMeta?.name
+      const cwCandidate = baseMeta?.contextWindow || rawMeta?.contextWindow
       let existing = grouped.get(baseId)
       if (!existing) {
         existing = {
           id: fullId,
           modelId: baseId,
-          label: baseId,
+          label: labelCandidate || baseId,
           provider: relay.name,
           reasoning: true,
           supportedEfforts: [],
           effortModelMap: {},
+          ...(cwCandidate ? { contextWindow: cwCandidate } : {}),
         }
         grouped.set(baseId, existing)
         order.push(baseId)
+      } else {
+        if (existing.label === baseId && labelCandidate) {
+          existing.label = labelCandidate
+        }
+        if (!existing.contextWindow && cwCandidate) {
+          existing.contextWindow = cwCandidate
+        }
       }
       if (!existing.supportedEfforts!.includes(effort)) {
         existing.supportedEfforts!.push(effort)
@@ -103,13 +115,15 @@ function buildRelayAgyModels(relay: ResolvedCliRelayProfile): ModelOption[] {
       for (const eff of defaults) {
         effortModelMap[eff] = `${rawId}-${eff}`
       }
+      const meta = relay.modelMeta?.[rawId]
       grouped.set(rawId, {
         id: encodeRelayModelId(relay.id, rawId),
         modelId: rawId,
-        label: rawId,
+        label: meta?.name || rawId,
         provider: relay.name,
         reasoning: defaults.length > 0,
         ...(defaults.length > 0 ? { supportedEfforts: defaults, effortModelMap } : {}),
+        ...(meta?.contextWindow ? { contextWindow: meta.contextWindow } : {}),
       })
       order.push(rawId)
     }
@@ -483,6 +497,10 @@ export class AgyAdapter extends BaseAgentAdapter {
 
     if (merged.length) this.cachedModels.set(host.id, { at: Date.now(), models: merged })
     return merged
+  }
+
+  protected override resolveConfiguredModelContextWindow(hostId: string, model?: string): number | undefined {
+    return this.cliRelayStore?.resolveConfiguredContextWindow(hostId, 'agy', model)
   }
 
   private resolveModelAndEffort(

@@ -1,3 +1,7 @@
+import type {
+  AdapterDiagnosticsSnapshot,
+  AdapterSessionLogsResult,
+} from './adapter-diagnostics'
 import type { AdapterHealth, ModelOption, ScopedAgentEvent } from './events'
 import type {
   CliAdapterRelayConfig,
@@ -18,9 +22,13 @@ import type {
 } from './code-explorer'
 import type {
   GitActionResult,
+  GitCommitDetailRequest,
+  GitCommitDetailResult,
   GitDiscardItem,
   GitFileDiffRequest,
   GitFileDiffResult,
+  GitLogRequest,
+  GitLogResult,
   GitStatusSummary,
 } from './git-changes'
 import type {
@@ -466,6 +474,8 @@ export const IPC_CHANNELS = {
   GIT_STAGE_FILES: 'git:stageFiles',
   GIT_UNSTAGE_FILES: 'git:unstageFiles',
   GIT_DISCARD_FILES: 'git:discardFiles',
+  GIT_LOG: 'git:log',
+  GIT_COMMIT_DETAIL: 'git:commitDetail',
 
   FS_LIST_DIR: 'fs:listDir',
   FS_READ_FILE: 'fs:readFile',
@@ -479,6 +489,11 @@ export const IPC_CHANNELS = {
   CHAT_COMPACT: 'chat:compact',
   CHAT_ABORT: 'chat:abort',
   CHAT_AGENT_EVENT: 'chat:agentEvent',
+
+  DIAGNOSTICS_GET_SNAPSHOT: 'diagnostics:getSnapshot',
+  DIAGNOSTICS_GET_SESSION_LOGS: 'diagnostics:getSessionLogs',
+  DIAGNOSTICS_DISPOSE_SESSION: 'diagnostics:disposeSession',
+  DIAGNOSTICS_DISPOSE_IDLE: 'diagnostics:disposeIdle',
 
   TERMINAL_ATTACH: 'terminal:attach',
   TERMINAL_WRITE: 'terminal:write',
@@ -653,6 +668,8 @@ export interface DesktopApi {
     stageFiles(input: { cwd: string; paths: string[]; hostId?: string }): Promise<GitActionResult>
     unstageFiles(input: { cwd: string; paths: string[]; hostId?: string }): Promise<GitActionResult>
     discardFiles(input: { cwd: string; items: GitDiscardItem[]; hostId?: string }): Promise<GitActionResult>
+    log(input: GitLogRequest): Promise<GitLogResult>
+    commitDetail(input: GitCommitDetailRequest): Promise<GitCommitDetailResult>
   }
   fs: {
     listDir(input: CodeExplorerListRequest): Promise<CodeExplorerListResult>
@@ -680,6 +697,12 @@ export interface DesktopApi {
     stopBtw(requestId: string): Promise<void>
     onBtwDelta(cb: (ev: BtwDelta) => void): () => void
     onAgentEvent(cb: (ev: ScopedAgentEvent) => void): () => void
+  }
+  diagnostics: {
+    getSnapshot(): Promise<AdapterDiagnosticsSnapshot>
+    getSessionLogs(input: { sessionKey: string; closedAt?: number }): Promise<AdapterSessionLogsResult>
+    disposeSession(sessionKey: string): Promise<{ disposed: boolean }>
+    disposeIdle(hostId?: string): Promise<{ disposedCount: number }>
   }
   terminal: {
     attach(input: {

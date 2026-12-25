@@ -5,11 +5,13 @@ import path from 'path'
 import {
   normalizeRelayBaseUrl,
   OFFICIAL_PROFILE_ID,
+  resolveEffectiveModelRoute,
   type ClaudeAuthHeaderMode,
   type CliAdapterRelayConfig,
   type CliAdapterRelayDiagnostics,
   type CliAdapterRelayDraft,
   type CliRelayEngine,
+  type CliRelayModelMeta,
   type CliRelayProfile,
 } from '../../shared/cli-relay'
 import type { HostConfig } from '../../shared/types'
@@ -26,6 +28,7 @@ interface StoredCliRelayProfile {
   enabled?: boolean
   encryptedSecret: string
   models: string[]
+  modelMeta?: Record<string, CliRelayModelMeta>
   authHeaderMode?: ClaudeAuthHeaderMode
   defaultSonnetModel?: string
   defaultOpusModel?: string
@@ -81,6 +84,29 @@ function normalizeModelsList(raw: unknown): string[] {
   return out
 }
 
+function normalizeModelMeta(raw: unknown, allowedModels: string[]): Record<string, CliRelayModelMeta> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const allowed = new Set(allowedModels)
+  const out: Record<string, CliRelayModelMeta> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const modelId = key.trim()
+    if (!modelId || !allowed.has(modelId) || !value || typeof value !== 'object' || Array.isArray(value)) continue
+    const entry = value as Record<string, unknown>
+    const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+    const rawCw = entry.contextWindow
+    const cw =
+      typeof rawCw === 'number' && Number.isFinite(rawCw) && rawCw > 0 ? Math.round(rawCw) : undefined
+    if (!name && !cw) continue
+    out[modelId] = {
+      ...(name ? { name } : {}),
+      ...(cw ? { contextWindow: cw } : {}),
+    }
+    count++
+  }
+  return count > 0 ? out : undefined
+}
+
 function normalizeAuthHeaderMode(raw: unknown): ClaudeAuthHeaderMode {
   return raw === 'auth-token' ? 'auth-token' : 'api-key'
 }
@@ -129,6 +155,30 @@ export function validateCliRelayDraft(engine: CliRelayEngine, draft: CliAdapterR
     for (const model of relay.models) {
       if (typeof model !== 'string' || model.trim().length > 200) {
         throw new Error(`「${name}」中存在无效的模型 ID`)
+      }
+    }
+
+    if (relay.modelMeta !== undefined) {
+      if (!relay.modelMeta || typeof relay.modelMeta !== 'object' || Array.isArray(relay.modelMeta)) {
+        throw new Error(`「${name}」的模型元数据格式无效`)
+      }
+      for (const [modelId, meta] of Object.entries(relay.modelMeta)) {
+        if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+          throw new Error(`「${name}」模型 ${modelId} 的元数据无效`)
+        }
+        if (meta.name !== undefined && (typeof meta.name !== 'string' || meta.name.trim().length > 120)) {
+          throw new Error(`「${name}」模型 ${modelId} 的显示名过长或无效`)
+        }
+        if (meta.contextWindow !== undefined) {
+          if (
+            typeof meta.contextWindow !== 'number' ||
+            !Number.isInteger(meta.contextWindow) ||
+            meta.contextWindow <= 0 ||
+            meta.contextWindow > 100_000_000
+          ) {
+            throw new Error(`「${name}」模型 ${modelId} 的上下文窗口必须为正整数`)
+          }
+        }
       }
     }
 
@@ -285,22 +335,27 @@ export class CliRelayStore {
       officialEnabled: stored.officialEnabled !== false,
       activeProfileId: stored.activeProfileId,
       coexistInModelPicker: stored.coexistInModelPicker,
-      relays: stored.relays.map((r) => ({
-        id: r.id,
-        name: r.name,
-        baseUrl: r.baseUrl,
-        enabled: r.enabled !== false,
-        hasSecret: Boolean(r.encryptedSecret),
-        models: normalizeModelsList(r.models),
-        ...(engine === 'claude-code'
-          ? {
-              authHeaderMode: normalizeAuthHeaderMode(r.authHeaderMode),
-              ...(r.defaultSonnetModel ? { defaultSonnetModel: r.defaultSonnetModel } : {}),
-              ...(r.defaultOpusModel ? { defaultOpusModel: r.defaultOpusModel } : {}),
-              ...(r.defaultHaikuModel ? { defaultHaikuModel: r.defaultHaikuModel } : {}),
-            }
-          : {}),
-      })),
+      relays: stored.relays.map((r) => {
+        const models = normalizeModelsList(r.models)
+        const modelMeta = normalizeModelMeta(r.modelMeta, models)
+        return {
+          id: r.id,
+          name: r.name,
+          baseUrl: r.baseUrl,
+          enabled: r.enabled !== false,
+          hasSecret: Boolean(r.encryptedSecret),
+          models,
+          ...(modelMeta ? { modelMeta } : {}),
+          ...(engine === 'claude-code'
+            ? {
+                authHeaderMode: normalizeAuthHeaderMode(r.authHeaderMode),
+                ...(r.defaultSonnetModel ? { defaultSonnetModel: r.defaultSonnetModel } : {}),
+                ...(r.defaultOpusModel ? { defaultOpusModel: r.defaultOpusModel } : {}),
+                ...(r.defaultHaikuModel ? { defaultHaikuModel: r.defaultHaikuModel } : {}),
+              }
+            : {}),
+        }
+      }),
     }
   }
 
@@ -311,23 +366,61 @@ export class CliRelayStore {
       officialEnabled: stored.officialEnabled !== false,
       activeProfileId: stored.activeProfileId,
       coexistInModelPicker: stored.coexistInModelPicker,
-      relays: stored.relays.map((r) => ({
-        id: r.id,
-        name: r.name,
-        baseUrl: r.baseUrl,
-        enabled: r.enabled !== false,
-        secret: r.encryptedSecret ? this.cipher.decrypt(r.encryptedSecret) : '',
-        models: normalizeModelsList(r.models),
-        ...(engine === 'claude-code'
-          ? {
-              authHeaderMode: normalizeAuthHeaderMode(r.authHeaderMode),
-              ...(r.defaultSonnetModel ? { defaultSonnetModel: r.defaultSonnetModel } : {}),
-              ...(r.defaultOpusModel ? { defaultOpusModel: r.defaultOpusModel } : {}),
-              ...(r.defaultHaikuModel ? { defaultHaikuModel: r.defaultHaikuModel } : {}),
-            }
-          : {}),
-      })),
+      relays: stored.relays.map((r) => {
+        const models = normalizeModelsList(r.models)
+        const modelMeta = normalizeModelMeta(r.modelMeta, models)
+        return {
+          id: r.id,
+          name: r.name,
+          baseUrl: r.baseUrl,
+          enabled: r.enabled !== false,
+          secret: r.encryptedSecret ? this.cipher.decrypt(r.encryptedSecret) : '',
+          models,
+          ...(modelMeta ? { modelMeta } : {}),
+          ...(engine === 'claude-code'
+            ? {
+                authHeaderMode: normalizeAuthHeaderMode(r.authHeaderMode),
+                ...(r.defaultSonnetModel ? { defaultSonnetModel: r.defaultSonnetModel } : {}),
+                ...(r.defaultOpusModel ? { defaultOpusModel: r.defaultOpusModel } : {}),
+                ...(r.defaultHaikuModel ? { defaultHaikuModel: r.defaultHaikuModel } : {}),
+              }
+            : {}),
+        }
+      }),
     }
+  }
+
+  resolveConfiguredContextWindow(hostId: string, engine: CliRelayEngine, model?: string): number | undefined {
+    const cfg = this.getResolvedConfig(hostId, engine)
+    const enabledRelays = cfg.relays.filter((r) => r.enabled)
+    if (enabledRelays.length === 0) return undefined
+    let route
+    try {
+      route = resolveEffectiveModelRoute(
+        model,
+        cfg.activeProfileId,
+        enabledRelays.map((r) => r.id),
+        cfg.officialEnabled,
+        cfg.relays.filter((r) => !r.enabled).map((r) => r.id),
+      )
+    } catch {
+      return undefined
+    }
+    if (route.mode !== 'relay' || !route.relayId || !route.rawModelId) return undefined
+    const relay = enabledRelays.find((r) => r.id === route.relayId)
+    const metaMap = relay?.modelMeta
+    if (!metaMap) return undefined
+    const direct = metaMap[route.rawModelId]?.contextWindow
+    if (direct && direct > 0) return direct
+    if (engine === 'agy') {
+      const prefix = `${route.rawModelId}-`
+      for (const [key, meta] of Object.entries(metaMap)) {
+        if (key.startsWith(prefix) && meta.contextWindow && meta.contextWindow > 0) {
+          return meta.contextWindow
+        }
+      }
+    }
+    return undefined
   }
 
   save(hostId: string, engine: CliRelayEngine, draft: CliAdapterRelayDraft): CliAdapterRelayConfig {
@@ -347,13 +440,16 @@ export class CliRelayStore {
       if (!encryptedSecret) {
         throw new Error(`请填写「${name}」的 API Key`)
       }
+      const models = normalizeModelsList(item.models)
+      const modelMeta = normalizeModelMeta(item.modelMeta, models)
       const next: StoredCliRelayProfile = {
         id,
         name,
         baseUrl,
         enabled: item.enabled !== false,
         encryptedSecret,
-        models: normalizeModelsList(item.models),
+        models,
+        ...(modelMeta ? { modelMeta } : {}),
       }
       if (engine === 'claude-code') {
         next.authHeaderMode = normalizeAuthHeaderMode(item.authHeaderMode)

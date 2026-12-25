@@ -159,6 +159,8 @@ export default function App() {
   const [retryingGroupBots, setRetryingGroupBots] = useState<Record<string, boolean>>({})
   const [retryError, setRetryError] = useState('')
   const [syncedMsgIds, setSyncedMsgIds] = useState<Record<string, boolean>>({})
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  const [diagnosticsSessionKey, setDiagnosticsSessionKey] = useState<string | undefined>(undefined)
   const [terminalSlots, setTerminalSlots] = useState<Record<string, HTMLDivElement>>({})
   const updateTerminalSlot = useCallback((tabId: string, element: HTMLDivElement | null) => {
     setTerminalSlots((slots) => {
@@ -478,6 +480,52 @@ export default function App() {
 
   const isMac = winPlatform === 'darwin'
 
+  const activeDiagnosticSessionKey = useMemo(() => {
+    const hostId = projectExecHost?.id ?? activeHost?.id
+    if (!hostId || !conversation) return undefined
+    if (conversation.kind === 'direct') {
+      const focusedTabId =
+        (isSplit && focusedPane === 'secondary' ? secondaryTab?.id : primaryTab?.id) ?? primaryTab?.id
+      return focusedTabId ? `${hostId}:${effectiveProjectId}:${focusedTabId}` : undefined
+    }
+    return `${hostId}:group:${conversation.id}:`
+  }, [
+    projectExecHost?.id,
+    activeHost?.id,
+    conversation,
+    isSplit,
+    focusedPane,
+    secondaryTab?.id,
+    primaryTab?.id,
+    effectiveProjectId,
+  ])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey) return
+      const isLKey = e.key.toLowerCase() === 'l' || e.code === 'KeyL'
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && isLKey) {
+        e.preventDefault()
+        setDiagnosticsOpen((prev) => {
+          const next = !prev
+          if (next) setDiagnosticsSessionKey(activeDiagnosticSessionKey)
+          return next
+        })
+      }
+    }
+    const onOpenDiagnostics = (e: Event) => {
+      const detail = (e as CustomEvent<{ sessionKey?: string }>).detail
+      setDiagnosticsSessionKey(detail?.sessionKey || activeDiagnosticSessionKey)
+      setDiagnosticsOpen(true)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('botchat:open-diagnostics', onOpenDiagnostics)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('botchat:open-diagnostics', onOpenDiagnostics)
+    }
+  }, [activeDiagnosticSessionKey])
+
   if (!ready || !activeHost) {
     return (
       <div className="app-shell">
@@ -759,6 +807,10 @@ export default function App() {
             setRelayOpen={dialogs.setRelayOpen}
             profileOpen={dialogs.profileOpen}
             setProfileOpen={dialogs.setProfileOpen}
+            diagnosticsOpen={diagnosticsOpen}
+            setDiagnosticsOpen={setDiagnosticsOpen}
+            diagnosticsSessionKey={diagnosticsSessionKey}
+            isMac={isMac}
             entityDialogProps={{
               effectiveProjectId,
               projectExecHost,

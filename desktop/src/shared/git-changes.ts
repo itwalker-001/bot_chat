@@ -65,3 +65,63 @@ export interface GitDiscardItem {
   area: GitChangeArea
   status?: GitChangeStatus
 }
+
+export interface GitLogCommitEntry {
+  hash: string
+  fullHash: string
+  parents: string[]
+  branch: string
+  refs: string[]
+  message: string
+  committerDate: string
+  authorDate: string
+  author: {
+    name: string
+    email: string
+  }
+}
+
+export interface GitLogRequest {
+  cwd: string
+  hostId?: string
+  limit?: number
+  scope?: 'all' | 'current'
+}
+
+export interface GitLogResult {
+  ok: boolean
+  isGitRepo: boolean
+  currentBranch: string
+  headHash?: string
+  entries: GitLogCommitEntry[]
+  hasMore: boolean
+  error?: string
+}
+
+export interface GitCommitFileChange {
+  path: string
+  oldPath?: string
+  status: GitChangeStatus
+  added?: number
+  removed?: number
+}
+
+export interface GitCommitDetailRequest {
+  cwd: string
+  hash: string
+  hostId?: string
+}
+
+export interface GitCommitDetailResult {
+  ok: boolean
+  hash: string
+  fullHash: string
+  message: string
+  body: string
+  authorName: string
+  authorEmail: string
+  date: string
+  parents: string[]
+  files: GitCommitFileChange[]
+  error?: string
+}

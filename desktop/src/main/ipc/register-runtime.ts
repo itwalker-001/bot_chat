@@ -3,7 +3,12 @@ import { clipboard, ipcMain } from 'electron'
 import { resolveBotWorkingDir } from '../../shared/bot-cwd'
 import { IPC_CHANNELS, type BtwInput } from '../../shared/ipc'
 import type { CodeExplorerListRequest, CodeExplorerReadRequest } from '../../shared/code-explorer'
-import type { GitDiscardItem, GitFileDiffRequest } from '../../shared/git-changes'
+import type {
+  GitCommitDetailRequest,
+  GitDiscardItem,
+  GitFileDiffRequest,
+  GitLogRequest,
+} from '../../shared/git-changes'
 import type { EngineId } from '../../shared/types'
 import { listProjectDirectory, readProjectFile } from '../runtime/code-explorer'
 import type { IpcRegisterContext } from './context'
@@ -136,6 +141,41 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
     },
   )
 
+  ipcMain.handle(IPC_CHANNELS.GIT_LOG, async (_ev, input: GitLogRequest) => {
+    const execHost = await resolveExecHost(input.hostId)
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return {
+        ok: false,
+        isGitRepo: false,
+        currentBranch: '',
+        entries: [],
+        hasMore: false,
+        error: '远程主机未连接',
+      }
+    }
+    return gitWorktree.getLog(execHost, input)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.GIT_COMMIT_DETAIL, async (_ev, input: GitCommitDetailRequest) => {
+    const execHost = await resolveExecHost(input.hostId)
+    if (execHost.kind === 'remote' && !sshPool.isConnected(execHost.id)) {
+      return {
+        ok: false,
+        hash: input.hash,
+        fullHash: '',
+        message: '',
+        body: '',
+        authorName: '',
+        authorEmail: '',
+        date: '',
+        parents: [],
+        files: [],
+        error: '远程主机未连接',
+      }
+    }
+    return gitWorktree.getCommitDetail(execHost, input)
+  })
+
   // Read-only Project File Explorer (local & remote SSH)
   ipcMain.handle(IPC_CHANNELS.FS_LIST_DIR, async (_ev, input: CodeExplorerListRequest) => {
     const execHost = await resolveExecHost(input.hostId)
@@ -232,6 +272,28 @@ export function registerRuntimeIpcHandlers(ctx: IpcRegisterContext): void {
 
   ipcMain.handle(IPC_CHANNELS.CHAT_ABORT, async (_ev, sessionKey: string) => {
     await orchestrator.abort(sessionKey)
+  })
+
+  // Adapter process pool & ring-buffer diagnostics
+  ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_GET_SNAPSHOT, () => {
+    return adapterRegistry.getDiagnosticsSnapshot()
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.DIAGNOSTICS_GET_SESSION_LOGS,
+    (_ev, input: { sessionKey: string; closedAt?: number }) => {
+      return adapterRegistry.getSessionLogs(input.sessionKey, input.closedAt)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_DISPOSE_SESSION, async (_ev, sessionKey: string) => {
+    const disposed = await adapterRegistry.disposeSessionByKey(sessionKey)
+    return { disposed }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.DIAGNOSTICS_DISPOSE_IDLE, async (_ev, hostId?: string) => {
+    const disposedCount = await adapterRegistry.disposeIdleSessions(hostId)
+    return { disposedCount }
   })
 
   // PTY Terminal (local node-pty or SSH routed by the project's bound host)
