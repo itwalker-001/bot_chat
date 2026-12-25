@@ -102,3 +102,74 @@ test('git branch and quota IPC honor the explicit hostId over the saved active p
     ['quota', 'host-a', 'gemini'],
   ])
 })
+
+test('piRelay:apply disposes existing Pi sessions on the target host so updated models.json takes effect immediately', async () => {
+  const hosts = [{ id: 'host-a', kind: 'remote' }]
+  const disposed = []
+  let uploadedContent = ''
+  mod.exports.registerIpcHandlers({
+    bootstrap: { getDataDir: () => '/tmp/botchat-test-pi-relay-ipc' },
+    hostsRegistry: { getLocalHost: () => ({ id: 'local', kind: 'local' }), getHost: (id) => hosts.find((h) => h.id === id) },
+    sshPool: {
+      isConnected: () => true,
+      resolveRemoteHome: async () => '/home/tester',
+      execCommand: async (_hostId, cmd) => {
+        if (cmd.includes('test -f')) return { code: 0, stdout: uploadedContent, stderr: '' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      uploadFile: async (_hostId, _path, content) => {
+        uploadedContent = String(content)
+      },
+    },
+    adapterRegistry: {
+      disposeHostEngine: async (hostId, engineId) => {
+        disposed.push([hostId, engineId])
+      },
+    },
+  })
+
+  await handlers.get('piRelay:apply')(
+    null,
+    'host-a',
+    {
+      relays: [
+        {
+          id: 'relay-1',
+          name: '米醋 Pi',
+          baseUrl: 'https://www.micuapi.ai/v1',
+          api: 'openai-completions',
+          keys: [
+            {
+              id: '11111111-1111-1111-1111-111111111111',
+              label: 'Key 1',
+              secret: 'sk-test-secret',
+              hasSecret: false,
+              models: [
+                {
+                  id: 'claude-sonnet-5-6',
+                  api: 'anthropic-messages',
+                  baseUrl: 'https://www.micuapi.ai',
+                  forceAdaptiveThinking: true,
+                  contextWindow: '1000000',
+                  maxTokens: '128000',
+                  reasoning: true,
+                  imageInput: true,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      removedProviderIds: [],
+    },
+    true,
+  )
+
+  assert.deepEqual(disposed, [['host-a', 'pi']])
+  const parsed = JSON.parse(uploadedContent)
+  const model = parsed.providers['botchat-11111111-1111-1111-1111-111111111111'].models[0]
+  assert.equal(model.api, 'anthropic-messages')
+  assert.equal(model.baseUrl, 'https://www.micuapi.ai')
+  assert.equal(model.compat.forceAdaptiveThinking, true)
+  assert.equal(model.compat.supportsTemperature, false)
+})

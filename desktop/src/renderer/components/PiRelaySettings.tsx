@@ -17,6 +17,7 @@ import {
   applyPiMicuPreset,
   createBlankPiRelay,
   createEmptyPiModel,
+  needsAnthropicAdaptiveThinking,
   type PiRelayConfigSource,
 } from '../../shared/pi-relay-preset'
 import { CliAdapterRelayPanel } from './CliAdapterRelayPanel'
@@ -259,17 +260,30 @@ export function PiRelaySettings({
         setNotice({ tone: 'warning', text: `models.dev 未找到与「${trimmed}」匹配的模型，请手动填写参数。` })
         return
       }
+      const currentRelay = draft.relays.find((r) => r.id === relayId)
+      const currentModel = currentRelay?.keys.find((k) => k.id === keyId)?.models[index]
+      const effectiveApi = currentModel?.api || currentRelay?.api
+      const shouldEnableAdaptive =
+        effectiveApi === 'anthropic-messages' &&
+        (needsAnthropicAdaptiveThinking(trimmed) || needsAnthropicAdaptiveThinking(info.matchedId))
       updateModel(relayId, keyId, index, {
         name: info.name,
         contextWindow: info.contextWindow || '',
         maxTokens: info.maxTokens || '',
         reasoning: info.reasoning,
         imageInput: info.imageInput,
+        ...(shouldEnableAdaptive ? { forceAdaptiveThinking: true } : {}),
       })
+      const isAnthropicModel =
+        info.providerKey === 'anthropic' || info.provider.trim().toLowerCase() === 'anthropic'
+      const protocolHint =
+        isAnthropicModel && effectiveApi === 'openai-completions'
+          ? '；原厂为 Anthropic，若中转站需原生协议，可在模型下方将「API 协议」切换为 Anthropic Messages'
+          : ''
       const caps = [info.reasoning ? '推理/思考' : '', info.imageInput ? '图片输入' : ''].filter(Boolean).join(' · ')
       setNotice({
         tone: 'success',
-        text: `已从 models.dev 填入「${info.name}」（上下文 ${info.contextWindow || '默认'} · 最大输出 ${info.maxTokens || '默认'}${caps ? ` · ${caps}` : ''}）`,
+        text: `已从 models.dev 填入「${info.name}」（上下文 ${info.contextWindow || '默认'} · 最大输出 ${info.maxTokens || '默认'}${caps ? ` · ${caps}` : ''}）${protocolHint}`,
       })
     } catch (err) {
       setNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) })
@@ -314,7 +328,7 @@ export function PiRelaySettings({
       const result = await window.desktopApi.piRelay.apply(host.id, draft, true)
       setNotice({
         tone: 'success',
-        text: `已应用到 ${host.name}。${result.backupPath ? `原配置已备份至：${result.backupPath}` : '原配置为空，无需备份。'}`,
+        text: `已应用到 ${host.name}，并已重置该主机现有的 Pi 进程以加载新配置。${result.backupPath ? `原配置已备份至：${result.backupPath}` : '原配置为空，无需备份。'}`,
       })
       setDraft((d) => ({
         ...d,

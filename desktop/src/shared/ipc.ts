@@ -58,6 +58,12 @@ export type PiRelayApi = 'openai-completions' | 'openai-responses' | 'anthropic-
 export interface PiRelayModel {
   id: string
   name?: string
+  /** Optional per-model API protocol override; empty/undefined inherits relay.api. */
+  api?: PiRelayApi | ''
+  /** Optional per-model Base URL override; empty/undefined inherits relay.baseUrl. */
+  baseUrl?: string
+  /** Anthropic Messages compat: force adaptive thinking (required by Claude 4.6+ / 5.x). */
+  forceAdaptiveThinking?: boolean
   contextWindow: string
   maxTokens: string
   reasoning: boolean
@@ -66,6 +72,7 @@ export interface PiRelayModel {
 export interface PiModelLookupResult {
   matchedId: string
   provider: string
+  providerKey?: string
   name: string
   contextWindow: string
   maxTokens: string

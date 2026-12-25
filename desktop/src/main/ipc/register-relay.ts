@@ -12,9 +12,12 @@ export function registerRelayIpcHandlers(ctx: IpcRegisterContext): void {
   const piRelay = new PiRelayService(() => bootstrap.getDataDir(), sshPool)
 
   ipcMain.handle(IPC_CHANNELS.PI_RELAY_GET, (_ev, hostId: string) => piRelay.get(requireHost(hostId)))
-  ipcMain.handle(IPC_CHANNELS.PI_RELAY_APPLY, (_ev, hostId: string, draft: PiRelayDraft, confirmed: boolean) =>
-    piRelay.apply(requireHost(hostId), draft, confirmed),
-  )
+  ipcMain.handle(IPC_CHANNELS.PI_RELAY_APPLY, async (_ev, hostId: string, draft: PiRelayDraft, confirmed: boolean) => {
+    const host = requireHost(hostId)
+    const result = await piRelay.apply(host, draft, confirmed)
+    await adapterRegistry.disposeHostEngine(host.id, 'pi')
+    return result
+  })
   ipcMain.handle(
     IPC_CHANNELS.PI_RELAY_LOOKUP_MODEL,
     (_ev, modelId: string, opts?: { forceRefresh?: boolean }) =>

@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Brain,
   ExternalLink,
   Eye,
@@ -12,8 +13,16 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react'
-import type { PiRelayEntryDraft, PiRelayModel } from '../../shared/ipc'
-import { createEmptyPiModel } from '../../shared/pi-relay-preset'
+import type { PiRelayApi, PiRelayEntryDraft, PiRelayModel } from '../../shared/ipc'
+import {
+  createEmptyPiModel,
+  hasV1Suffix,
+  isClaudeModelId,
+  needsAnthropicAdaptiveThinking,
+  PI_RELAY_API_LABELS,
+  resolveModelApiOverridePatch,
+  stripV1Suffix,
+} from '../../shared/pi-relay-preset'
 import { RelayBrandIcon } from './ModelFields'
 import { Tooltip } from './Tooltip'
 import { relayLabel } from './PiRelayReviewAndProviders'
@@ -111,10 +120,37 @@ export function PiRelayCard({
           id={`pi-relay-url-${relay.id}`}
           type="url"
           className="field-input mono-input"
-          placeholder="https://api.example.com/v1"
+          placeholder={
+            relay.api === 'anthropic-messages'
+              ? 'https://api.example.com（通常不含 /v1）'
+              : 'https://api.example.com/v1'
+          }
           value={relay.baseUrl}
           onChange={(e) => onUpdateRelay(relay.id, { baseUrl: e.target.value })}
         />
+        {relay.api === 'anthropic-messages' && (
+          hasV1Suffix(relay.baseUrl) ? (
+            <div className="pi-relay-inline-hint is-warning">
+              <AlertTriangle size={12} />
+              <span>
+                Anthropic Messages 会自动拼接 <code>/v1/messages</code>，Base URL 末尾带 <code>/v1</code> 可能导致 404。
+              </span>
+              <button
+                type="button"
+                className="pi-relay-inline-action"
+                onClick={() => onUpdateRelay(relay.id, { baseUrl: stripV1Suffix(relay.baseUrl) })}
+              >
+                去掉 /v1
+              </button>
+            </div>
+          ) : (
+            <div className="pi-relay-inline-hint">
+              <span>
+                Anthropic Messages 会自动拼接 <code>/v1/messages</code>，通常填写不含 <code>/v1</code> 的根地址。
+              </span>
+            </div>
+          )
+        )}
       </div>
 
       <div className="pi-relay-section">
@@ -240,6 +276,22 @@ export function PiRelayCard({
                     {key.models.map((m, index) => {
                       const lookupToken = `${relay.id}:${key.id}:${index}`
                       const isLookingUp = !!lookingUpModel[lookupToken]
+                      const effectiveApi: PiRelayApi = m.api || relay.api
+                      const effectiveBaseUrl = m.baseUrl?.trim() || relay.baseUrl.trim()
+                      const showAnthropicV1Warn =
+                        effectiveApi === 'anthropic-messages' && hasV1Suffix(effectiveBaseUrl)
+                      const showAdaptiveThinkingWarn =
+                        effectiveApi === 'anthropic-messages' &&
+                        needsAnthropicAdaptiveThinking(m.id) &&
+                        !m.forceAdaptiveThinking
+                      const showClaudeProtocolHint =
+                        !showAnthropicV1Warn &&
+                        effectiveApi === 'openai-completions' &&
+                        isClaudeModelId(m.id)
+                      const baseUrlPlaceholder =
+                        effectiveApi === 'anthropic-messages' && hasV1Suffix(relay.baseUrl)
+                          ? `建议不含 /v1，例如 ${stripV1Suffix(relay.baseUrl)}`
+                          : `留空跟随中转站（${relay.baseUrl.trim() || (effectiveApi === 'anthropic-messages' ? 'https://api.example.com' : 'https://api.example.com/v1')}）`
                       return (
                         <div className="pi-relay-model-item" key={index}>
                           <div className="pi-relay-model-grid">
@@ -353,6 +405,127 @@ export function PiRelayCard({
                               </div>
                             </div>
                           </div>
+
+                          <div className="pi-relay-model-override-grid">
+                            <label className="pi-relay-mini-field">
+                              <span>API 协议（可选覆盖）</span>
+                              <select
+                                className="field-input pi-relay-select"
+                                aria-label="模型 API 协议"
+                                value={m.api ?? ''}
+                                onChange={(e) =>
+                                  onUpdateModel(
+                                    relay.id,
+                                    key.id,
+                                    index,
+                                    resolveModelApiOverridePatch(
+                                      m,
+                                      e.target.value as PiRelayApi | '',
+                                      relay.baseUrl,
+                                      relay.api,
+                                    ),
+                                  )
+                                }
+                              >
+                                <option value="">跟随中转站（{PI_RELAY_API_LABELS[relay.api]}）</option>
+                                <option value="openai-completions">OpenAI Completions</option>
+                                <option value="openai-responses">OpenAI Responses</option>
+                                <option value="anthropic-messages">Anthropic Messages</option>
+                              </select>
+                            </label>
+                            <label className="pi-relay-mini-field">
+                              <span>独立 Base URL（可选覆盖）</span>
+                              <input
+                                type="url"
+                                className="field-input mono-input"
+                                aria-label="独立 Base URL"
+                                placeholder={baseUrlPlaceholder}
+                                value={m.baseUrl ?? ''}
+                                onChange={(e) =>
+                                  onUpdateModel(relay.id, key.id, index, { baseUrl: e.target.value })
+                                }
+                              />
+                            </label>
+                          </div>
+
+                          {effectiveApi === 'anthropic-messages' && (
+                            <label className="pi-relay-compat-toggle">
+                              <input
+                                type="checkbox"
+                                checked={!!m.forceAdaptiveThinking}
+                                onChange={(e) =>
+                                  onUpdateModel(relay.id, key.id, index, {
+                                    forceAdaptiveThinking: e.target.checked,
+                                  })
+                                }
+                              />
+                              <span>
+                                启用自适应思考（<code>compat.forceAdaptiveThinking</code>，Claude 4.6+ / 5.x 必需）
+                              </span>
+                            </label>
+                          )}
+
+                          {showAdaptiveThinkingWarn && (
+                            <div className="pi-relay-inline-hint is-warning">
+                              <AlertTriangle size={12} />
+                              <span>
+                                Claude 4.6+ / 5.x 在自定义 Anthropic 中转站下需启用 <code>forceAdaptiveThinking</code>，否则可能报 <code>thinking.enabled</code> 400。
+                              </span>
+                              <button
+                                type="button"
+                                className="pi-relay-inline-action"
+                                onClick={() =>
+                                  onUpdateModel(relay.id, key.id, index, {
+                                    forceAdaptiveThinking: true,
+                                  })
+                                }
+                              >
+                                开启自适应思考
+                              </button>
+                            </div>
+                          )}
+
+                          {showAnthropicV1Warn && (
+                            <div className="pi-relay-inline-hint is-warning">
+                              <AlertTriangle size={12} />
+                              <span>
+                                当前生效协议为 Anthropic Messages（自动拼接 <code>/v1/messages</code>），生效地址末尾含 <code>/v1</code> 可能导致 404。
+                              </span>
+                              <button
+                                type="button"
+                                className="pi-relay-inline-action"
+                                onClick={() =>
+                                  onUpdateModel(relay.id, key.id, index, {
+                                    baseUrl: stripV1Suffix(effectiveBaseUrl),
+                                  })
+                                }
+                              >
+                                设为不含 /v1
+                              </button>
+                            </div>
+                          )}
+
+                          {showClaudeProtocolHint && (
+                            <div className="pi-relay-inline-hint">
+                              <span>
+                                Claude 模型在部分中转站需使用 Anthropic Messages 协议（否则可能报 <code>tools.0</code> 400）。
+                              </span>
+                              <button
+                                type="button"
+                                className="pi-relay-inline-action"
+                                onClick={() =>
+                                  onUpdateModel(
+                                    relay.id,
+                                    key.id,
+                                    index,
+                                    resolveModelApiOverridePatch(m, 'anthropic-messages', relay.baseUrl, relay.api),
+                                  )
+                                }
+                              >
+                                切为 Anthropic Messages
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )
                     })}

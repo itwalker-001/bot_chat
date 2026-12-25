@@ -256,7 +256,21 @@ interface PendingPiDialog {
 export class PiAdapter extends BaseAgentAdapter {
   readonly id: EngineId = 'pi'
   private pendingDialogs = new Map<string, Map<string, PendingPiDialog>>()
+  private emittedTurnError = new Map<string, string>()
   private ensuredPackagesByHost = new Map<string, Promise<void>>()
+
+  private emitTurnErrorOnce(session: ManagedSession, runId: string, message: string): void {
+    const normalized = message.trim() || '模型调用失败'
+    if (this.emittedTurnError.get(session.sessionKey) === normalized) return
+    this.emittedTurnError.set(session.sessionKey, normalized)
+    session.emit({ type: 'error', runId, message: normalized })
+  }
+
+  override async disposeSession(sessionKey: string): Promise<void> {
+    this.pendingDialogs.delete(sessionKey)
+    this.emittedTurnError.delete(sessionKey)
+    await super.disposeSession(sessionKey)
+  }
 
   getCapabilities(): AdapterCapabilities {
     return {
@@ -585,9 +599,10 @@ export class PiAdapter extends BaseAgentAdapter {
         throw new Error(`Pi 无法选中模型「${trimmed}」：${reason}`)
       }
     }
+    let state: { model?: { provider?: string; id?: string }; thinkingLevel?: string } | undefined
     try {
-      const state = (await this.sendRpcRequest(session, { type: 'get_state' }, 10_000)) as
-        | { model?: { provider?: string; id?: string } }
+      state = (await this.sendRpcRequest(session, { type: 'get_state' }, 10_000)) as
+        | { model?: { provider?: string; id?: string }; thinkingLevel?: string }
         | undefined
       if (state?.model?.id !== modelId || (provider && state.model.provider !== provider)) {
         throw new Error(`当前模型为 ${state?.model?.provider ?? '未知'}:${state?.model?.id ?? '未知'}`)
@@ -595,6 +610,15 @@ export class PiAdapter extends BaseAgentAdapter {
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
       throw new Error(`Pi 模型切换后验证失败「${trimmed}」：${reason}`)
+    }
+    // Pi resets thinkingLevel to the model's default on set_model; re-apply the user's requested level.
+    const desiredThinking = session.thinkingLevel?.trim()
+    if (desiredThinking && state?.thinkingLevel !== desiredThinking) {
+      try {
+        await this.sendRpcRequest(session, { type: 'set_thinking_level', level: desiredThinking }, 5_000)
+      } catch {
+        // Non-fatal: some models or older Pi builds may reject or clamp the requested level.
+      }
     }
   }
 
@@ -842,6 +866,7 @@ export class PiAdapter extends BaseAgentAdapter {
 
     switch (type) {
       case 'agent_start': {
+        this.emittedTurnError.delete(session.sessionKey)
         session.busy = true
         session.emit({ type: 'turn_start', runId })
         break
@@ -862,7 +887,7 @@ export class PiAdapter extends BaseAgentAdapter {
               (typeof ame.message === 'string' && ame.message) ||
               (typeof ame.reason === 'string' && `模型调用失败 (${ame.reason})`) ||
               '模型调用失败'
-            session.emit({ type: 'error', runId, message: errMsg })
+            this.emitTurnErrorOnce(session, runId, errMsg)
           }
         } else if (typeof msg.delta === 'string') {
           session.emit({ type: 'text_delta', runId, delta: msg.delta })
@@ -878,7 +903,7 @@ export class PiAdapter extends BaseAgentAdapter {
             const errMsg =
               (typeof m.errorMessage === 'string' && m.errorMessage.trim()) ||
               (m.stopReason === 'aborted' ? '本轮已中断' : '模型调用失败')
-            session.emit({ type: 'error', runId, message: errMsg })
+            this.emitTurnErrorOnce(session, runId, errMsg)
           }
         }
         break
@@ -1139,6 +1164,7 @@ export class PiAdapter extends BaseAgentAdapter {
 
       case 'agent_end': {
         if (msg.willRetry === true) {
+          this.emittedTurnError.delete(session.sessionKey)
           session.emit({ type: 'status_notice', runId, text: '请求异常，准备自动重试…' })
           break
         }
@@ -1148,8 +1174,9 @@ export class PiAdapter extends BaseAgentAdapter {
           const errMsg =
             (typeof lastAssistant.errorMessage === 'string' && lastAssistant.errorMessage.trim()) ||
             (lastAssistant.stopReason === 'aborted' ? '本轮已中断' : '模型调用失败')
-          session.emit({ type: 'error', runId, message: errMsg })
+          this.emitTurnErrorOnce(session, runId, errMsg)
         }
+        this.emittedTurnError.delete(session.sessionKey)
         this.cancelPendingDialogs(session)
         session.busy = false
         session.activeRunId = null

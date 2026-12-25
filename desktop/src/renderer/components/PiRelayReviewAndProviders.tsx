@@ -37,6 +37,12 @@ export function validatePiRelayDraft(draft: PiRelayDraft): string {
     ) {
       return `「${name}」每把 Key 须配置至少一个模型且 ID 不重复`
     }
+    const invalidModelUrl = relay.keys
+      .flatMap((k) => k.models)
+      .find((m) => m.baseUrl?.trim() && !/^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/i.test(m.baseUrl.trim()))
+    if (invalidModelUrl) {
+      return `「${name}」模型「${invalidModelUrl.id.trim() || '未命名'}」的独立 Base URL 无效`
+    }
     if (
       relay.keys.some((k) =>
         k.models.some(
@@ -177,14 +183,21 @@ export function PiRelayReviewPane({
           </div>
         </div>
         <ul className="pi-relay-review-relays">
-          {draft.relays.map((relay) => (
-            <li key={relay.id}>
-              <strong>{relayLabel(relay)}</strong>
-              <span>{relay.api}</span>
-              <code>{relay.baseUrl}</code>
-              <span>{relay.keys.length} 把 Key</span>
-            </li>
-          ))}
+          {draft.relays.map((relay) => {
+            const overrideCount = relay.keys.reduce(
+              (count, key) => count + key.models.filter((m) => Boolean(m.api || m.baseUrl?.trim())).length,
+              0,
+            )
+            return (
+              <li key={relay.id}>
+                <strong>{relayLabel(relay)}</strong>
+                <span>{relay.api}</span>
+                <code>{relay.baseUrl}</code>
+                <span>{relay.keys.length} 把 Key</span>
+                {overrideCount > 0 && <span>含 {overrideCount} 个独立协议/地址模型</span>}
+              </li>
+            )
+          })}
         </ul>
         <p className="pi-relay-review-note">
           {draft.removedProviderIds?.length
@@ -197,7 +210,7 @@ export function PiRelayReviewPane({
       <div className="pi-relay-banner is-warning">
         <AlertTriangle size={14} />
         <span>
-          目标主机 Pi 配置含明文密钥；更改后现有 Pi 会话可能需要重启才能加载新模型。待删除的中转站、Key 和 Provider
+          目标主机 Pi 配置含明文密钥；确认应用后将自动重启目标主机现有的 Pi 会话进程以加载新配置（对话记录会保留）。待删除的中转站、Key 和 Provider
           将从目标主机 Pi 配置中移除。
         </span>
       </div>

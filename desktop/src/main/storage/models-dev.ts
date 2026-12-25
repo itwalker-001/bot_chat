@@ -213,6 +213,7 @@ export function matchModelsDevEntry(entries: IndexedModel[], modelId: string): P
   return {
     matchedId: best.entry.id,
     provider: best.entry.providerName,
+    providerKey: best.entry.providerKey,
     name: best.entry.name,
     contextWindow: best.entry.contextWindow,
     maxTokens: best.entry.maxTokens,

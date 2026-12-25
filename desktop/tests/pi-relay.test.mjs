@@ -12,7 +12,17 @@ import {
   refreshModelsDevCache,
   resetModelsDevMemoryCache,
 } from '../src/main/storage/models-dev.ts'
-import { applyPiMicuPreset, createBlankPiRelay, PI_MICU_PRESET } from '../src/shared/pi-relay-preset.ts'
+import {
+  applyPiMicuPreset,
+  createBlankPiRelay,
+  disallowsAnthropicTemperature,
+  hasV1Suffix,
+  isClaudeModelId,
+  needsAnthropicAdaptiveThinking,
+  PI_MICU_PRESET,
+  resolveModelApiOverridePatch,
+  stripV1Suffix,
+} from '../src/shared/pi-relay-preset.ts'
 
 const model = (id) => ({ id, contextWindow: '', maxTokens: '', reasoning: false, imageInput: false })
 const relay = (name = 'Relay', baseUrl = 'https://relay.example/v1', api = 'openai-completions') => ({
@@ -149,6 +159,7 @@ test('models.dev lookup matches prefixed model IDs and extracts specs and capabi
   const match1 = matchModelsDevEntry(entries, 'micu/gpt-test')
   assert.ok(match1)
   assert.equal(match1.name, 'GPT Test')
+  assert.equal(match1.providerKey, 'openai')
   assert.equal(match1.contextWindow, '1050000')
   assert.equal(match1.maxTokens, '128000')
   assert.equal(match1.reasoning, true)
@@ -211,4 +222,138 @@ test('models.dev persists cache to disk and only refetches on force refresh', as
     resetModelsDevMemoryCache()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('per-model api and baseUrl overrides persist, reload, validate, and clear cleanly', () => {
+  const entry = relay('米醋 Pi', 'https://www.micuapi.ai/v1', 'openai-completions')
+  entry.keys[0].models = [
+    model('gpt-6.3-astra'),
+    {
+      ...model('claude-sonnet-5-6'),
+      api: 'anthropic-messages',
+      baseUrl: 'https://www.micuapi.ai',
+    },
+  ]
+
+  const applied = buildRelay('{}', { relays: [entry] })
+  const stored = JSON.parse(applied)
+  const storedModels = stored.providers[providerId(entry)].models
+  assert.equal(storedModels[0].api, undefined)
+  assert.equal(storedModels[0].baseUrl, undefined)
+  assert.equal(storedModels[1].api, 'anthropic-messages')
+  assert.equal(storedModels[1].baseUrl, 'https://www.micuapi.ai')
+
+  const inspected = inspectRelay(applied)
+  const loadedModels = inspected.relays[0].keys[0].models
+  assert.equal(loadedModels[0].api, undefined)
+  assert.equal(loadedModels[0].baseUrl, undefined)
+  assert.equal(loadedModels[1].api, 'anthropic-messages')
+  assert.equal(loadedModels[1].baseUrl, 'https://www.micuapi.ai')
+
+  // Clearing per-model overrides removes api and baseUrl from models.json
+  const clearedDraft = toDraft(inspected)
+  clearedDraft.relays[0].keys[0].models[1].api = ''
+  clearedDraft.relays[0].keys[0].models[1].baseUrl = ''
+  const clearedStored = JSON.parse(buildRelay(applied, clearedDraft))
+  assert.equal(clearedStored.providers[providerId(entry)].models[1].api, undefined)
+  assert.equal(clearedStored.providers[providerId(entry)].models[1].baseUrl, undefined)
+
+  // Invalid per-model api / baseUrl are rejected
+  const badApi = relay()
+  badApi.keys[0].models[0].api = 'invalid-proto'
+  assert.throws(() => validateRelay({ relays: [badApi] }), /不受支持/)
+  const badUrl = relay()
+  badUrl.keys[0].models[0].baseUrl = 'ftp://example.com'
+  assert.throws(() => validateRelay({ relays: [badUrl] }), /HTTP\(S\)/)
+})
+
+test('model API override helpers handle Anthropic /v1 stripping and Claude ID detection', () => {
+  assert.equal(hasV1Suffix('https://www.micuapi.ai/v1'), true)
+  assert.equal(hasV1Suffix('https://www.micuapi.ai/v1/'), true)
+  assert.equal(hasV1Suffix('https://www.micuapi.ai'), false)
+  assert.equal(stripV1Suffix('https://www.micuapi.ai/v1/'), 'https://www.micuapi.ai')
+
+  assert.equal(isClaudeModelId('claude-sonnet-5-6'), true)
+  assert.equal(isClaudeModelId('anthropic/claude-opus-4-6'), true)
+  assert.equal(isClaudeModelId('gpt-6.3-astra'), false)
+
+  assert.equal(needsAnthropicAdaptiveThinking('claude-sonnet-5-6'), true)
+  assert.equal(needsAnthropicAdaptiveThinking('claude-sonnet-5'), true)
+  assert.equal(needsAnthropicAdaptiveThinking('anthropic/claude-opus-4-6'), true)
+  assert.equal(needsAnthropicAdaptiveThinking('claude-sonnet-4-5-20250929'), false)
+  assert.equal(needsAnthropicAdaptiveThinking('claude-3-7-sonnet'), false)
+
+  assert.equal(disallowsAnthropicTemperature('claude-sonnet-5-6'), true)
+  assert.equal(disallowsAnthropicTemperature('claude-opus-4-7'), true)
+  assert.equal(disallowsAnthropicTemperature('claude-opus-4-6'), false)
+
+  // Switching to anthropic-messages auto-fills baseUrl without /v1 and enables adaptive thinking for Claude 4.6+/5.x
+  const autoFill = resolveModelApiOverridePatch(model('claude-sonnet-5-6'), 'anthropic-messages', 'https://www.micuapi.ai/v1')
+  assert.deepEqual(autoFill, {
+    api: 'anthropic-messages',
+    baseUrl: 'https://www.micuapi.ai',
+    forceAdaptiveThinking: true,
+  })
+
+  // Switching back to inherit clears the auto-stripped baseUrl and adaptive thinking when relay is OpenAI
+  const autoClear = resolveModelApiOverridePatch(
+    { ...model('claude-sonnet-5-6'), api: 'anthropic-messages', baseUrl: 'https://www.micuapi.ai', forceAdaptiveThinking: true },
+    '',
+    'https://www.micuapi.ai/v1',
+    'openai-completions',
+  )
+  assert.deepEqual(autoClear, { api: '', baseUrl: '', forceAdaptiveThinking: false })
+
+  // Custom user baseUrl is preserved when switching protocol
+  const preserveCustom = resolveModelApiOverridePatch(
+    { ...model('claude-sonnet-5-6'), api: 'anthropic-messages', baseUrl: 'https://custom.proxy.example' },
+    '',
+    'https://www.micuapi.ai/v1',
+    'openai-completions',
+  )
+  assert.deepEqual(preserveCustom, { api: '' })
+})
+
+test('Anthropic forceAdaptiveThinking compat persists, sets supportsTemperature for 4.7+/5.x, and preserves unrelated compat', () => {
+  const entry = relay('米醋 Pi', 'https://www.micuapi.ai/v1', 'openai-completions')
+  entry.keys[0].models = [
+    {
+      ...model('claude-sonnet-5-6'),
+      api: 'anthropic-messages',
+      baseUrl: 'https://www.micuapi.ai',
+      forceAdaptiveThinking: true,
+    },
+    {
+      ...model('claude-sonnet-4-6'),
+      api: 'anthropic-messages',
+      baseUrl: 'https://www.micuapi.ai',
+      forceAdaptiveThinking: true,
+    },
+  ]
+
+  const applied = buildRelay('{}', { relays: [entry] })
+  const stored = JSON.parse(applied)
+  const storedModels = stored.providers[providerId(entry)].models
+  assert.deepEqual(storedModels[0].compat, { forceAdaptiveThinking: true, supportsTemperature: false })
+  assert.deepEqual(storedModels[1].compat, { forceAdaptiveThinking: true })
+
+  // Reloading preserves forceAdaptiveThinking
+  const inspected = inspectRelay(applied)
+  assert.equal(inspected.relays[0].keys[0].models[0].forceAdaptiveThinking, true)
+  assert.equal(inspected.relays[0].keys[0].models[1].forceAdaptiveThinking, true)
+
+  // Preserves unrelated compat fields while toggling forceAdaptiveThinking off
+  stored.providers[providerId(entry)].models[0].compat.supportsStrictTools = true
+  const withExtra = JSON.stringify(stored)
+  const draftOff = toDraft(inspectRelay(withExtra))
+  draftOff.relays[0].keys[0].models[0].forceAdaptiveThinking = false
+  const afterOff = JSON.parse(buildRelay(withExtra, draftOff))
+  assert.deepEqual(afterOff.providers[providerId(entry)].models[0].compat, { supportsStrictTools: true })
+
+  // Switching protocol away from anthropic-messages cleans Anthropic-only compat fields
+  const draftToOpenAi = toDraft(inspectRelay(applied))
+  draftToOpenAi.relays[0].keys[0].models[0].api = ''
+  draftToOpenAi.relays[0].keys[0].models[0].baseUrl = ''
+  const afterOpenAi = JSON.parse(buildRelay(applied, draftToOpenAi))
+  assert.equal(afterOpenAi.providers[providerId(entry)].models[0].compat, undefined)
 })

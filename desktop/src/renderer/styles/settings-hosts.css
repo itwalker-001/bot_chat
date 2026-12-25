@@ -502,6 +502,75 @@
   gap: 10px;
   align-items: end;
 }
+.pi-relay-model-override-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 10px;
+  align-items: end;
+}
+.pi-relay-compat-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.pi-relay-compat-toggle input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.pi-relay-compat-toggle code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+}
+.pi-relay-inline-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+.pi-relay-model-item .pi-relay-inline-hint {
+  margin-top: 0;
+}
+.pi-relay-inline-hint.is-warning {
+  background: var(--warning-soft, rgba(245, 158, 11, 0.08));
+  border-color: var(--warning-border, rgba(245, 158, 11, 0.28));
+  color: var(--warning-text);
+}
+.pi-relay-inline-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+}
+.pi-relay-inline-action {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.pi-relay-inline-action:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
 .pi-relay-mini-field {
   display: flex;
   flex-direction: column;
@@ -703,7 +772,8 @@
   .pi-relay-review-grid {
     grid-template-columns: 1fr;
   }
-  .pi-relay-model-grid {
+  .pi-relay-model-grid,
+  .pi-relay-model-override-grid {
     grid-template-columns: 1fr;
   }
   .pi-relay-footer {

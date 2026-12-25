@@ -24,11 +24,21 @@ function normalizeModels(rawModels: unknown): PiRelayModel[] {
     .map((model) => {
       const id = String(model.id ?? '')
       const rawName = typeof model.name === 'string' ? model.name.trim() : ''
+      const rawApi = typeof model.api === 'string' ? model.api.trim() : ''
+      const rawBaseUrl = typeof model.baseUrl === 'string' ? model.baseUrl.trim() : ''
+      const compat =
+        model.compat && typeof model.compat === 'object' && !Array.isArray(model.compat)
+          ? (model.compat as Record<string, unknown>)
+          : undefined
+      const forceAdaptiveThinking = compat?.forceAdaptiveThinking === true
       const inputList = Array.isArray(model.input) ? model.input : []
       const imageInput = inputList.some((item) => typeof item === 'string' && item.toLowerCase() === 'image')
       return {
         id,
         ...(rawName && rawName !== id ? { name: rawName } : {}),
+        ...(rawApi && APIs.has(rawApi as PiRelayApi) ? { api: rawApi as PiRelayApi } : {}),
+        ...(rawBaseUrl ? { baseUrl: rawBaseUrl } : {}),
+        ...(forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
         contextWindow: model.contextWindow ? String(model.contextWindow) : '',
         maxTokens: model.maxTokens ? String(model.maxTokens) : '',
         reasoning: model.reasoning === true,
@@ -60,6 +70,17 @@ function normalizeBaseUrl(value: string): string {
   return value.trim().replace(/\/+$/, '')
 }
 
+function disallowsAnthropicTemperature(modelId: string): boolean {
+  const trimmed = modelId.trim()
+  if (!trimmed) return false
+  const stripped = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1).trim() : trimmed
+  const match = stripped.match(/^claude-[a-z]+-(\d+)(?:[-.](\d{1,2}))?(?:$|[-_.])/i)
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = match[2] !== undefined ? Number(match[2]) : 0
+  return major >= 5 || (major === 4 && minor >= 7)
+}
+
 function relayIdentity(baseUrl: string, api: PiRelayApi): string {
   return `${api}|${normalizeBaseUrl(baseUrl)}`
 }
@@ -72,6 +93,18 @@ function deriveRelayName(baseUrl: string, total: number): string {
     return new URL(url).hostname || 'Pi 中转站'
   } catch {
     return 'Pi 中转站'
+  }
+}
+
+function validateHttpUrl(url: string, label: string): void {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error(`${label} 无效`)
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash) {
+    throw new Error(`${label} 仅支持无账号密码的 HTTP(S) 地址`)
   }
 }
 
@@ -92,9 +125,7 @@ export function validateRelay(draft: PiRelayDraft): void {
     const name = relay.name?.trim()
     if (!name || relay.name.length > 100) throw new Error('请填写中转站名称（不超过 100 字）')
     const url = relay.baseUrl?.trim()
-    let parsed: URL
-    try { parsed = new URL(url) } catch { throw new Error('Base URL 无效') }
-    if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash) throw new Error('Base URL 仅支持无账号密码的 HTTP(S) 地址')
+    validateHttpUrl(url, 'Base URL')
     if (!APIs.has(relay.api)) throw new Error('不支持的 Pi API 协议')
     const identity = relayIdentity(url, relay.api)
     if (identities.has(identity)) throw new Error(`中转站「${name}」与另一个中转站的 Base URL 和协议重复`)
@@ -118,6 +149,16 @@ export function validateRelay(draft: PiRelayDraft): void {
         const id = model.id?.trim()
         if (!id || id.length > 200 || models.has(id)) throw new Error('同一 Key 下模型 ID 不能为空或重复')
         models.add(id)
+        if (model.api !== undefined && model.api !== '' && !APIs.has(model.api)) {
+          throw new Error(`模型「${id}」的 API 协议不受支持`)
+        }
+        if (model.baseUrl !== undefined && model.baseUrl !== '') {
+          if (typeof model.baseUrl !== 'string' || model.baseUrl.length > 2048) {
+            throw new Error(`模型「${id}」的独立 Base URL 无效`)
+          }
+          const modelUrl = model.baseUrl.trim()
+          if (modelUrl) validateHttpUrl(modelUrl, `模型「${id}」的独立 Base URL`)
+        }
         for (const limit of [model.contextWindow, model.maxTokens]) {
           if (limit !== '' && (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit)))) throw new Error('模型参数须为正整数')
         }
@@ -265,6 +306,52 @@ export function buildRelay(raw: string, draft: PiRelayDraft): string {
             id: modelId,
             name: resolvedName,
             reasoning: m.reasoning,
+          }
+          const modelApi = typeof m.api === 'string' ? m.api.trim() : ''
+          if (modelApi && APIs.has(modelApi as PiRelayApi)) {
+            nextModel.api = modelApi
+          } else if (m.api === '' || (typeof prevModel?.api === 'string' && APIs.has(prevModel.api as PiRelayApi))) {
+            delete nextModel.api
+          }
+          const effectiveApi: PiRelayApi =
+            modelApi && APIs.has(modelApi as PiRelayApi) ? (modelApi as PiRelayApi) : relay.api
+          const modelBaseUrl = typeof m.baseUrl === 'string' ? m.baseUrl.trim() : ''
+          if (modelBaseUrl) {
+            nextModel.baseUrl = modelBaseUrl
+          } else {
+            delete nextModel.baseUrl
+          }
+          const prevCompat =
+            prevModel?.compat && typeof prevModel.compat === 'object' && !Array.isArray(prevModel.compat)
+              ? { ...(prevModel.compat as Record<string, unknown>) }
+              : undefined
+          const nextCompat: Record<string, unknown> = prevCompat ? { ...prevCompat } : {}
+          if (effectiveApi === 'anthropic-messages') {
+            if (m.forceAdaptiveThinking === true) {
+              nextCompat.forceAdaptiveThinking = true
+              if (disallowsAnthropicTemperature(modelId) && nextCompat.supportsTemperature === undefined) {
+                nextCompat.supportsTemperature = false
+              }
+            } else if (m.forceAdaptiveThinking === false || prevCompat?.forceAdaptiveThinking === true) {
+              delete nextCompat.forceAdaptiveThinking
+              if (
+                prevCompat?.forceAdaptiveThinking === true &&
+                disallowsAnthropicTemperature(modelId) &&
+                nextCompat.supportsTemperature === false
+              ) {
+                delete nextCompat.supportsTemperature
+              }
+            }
+          } else {
+            delete nextCompat.forceAdaptiveThinking
+            if (prevCompat?.forceAdaptiveThinking === true && nextCompat.supportsTemperature === false) {
+              delete nextCompat.supportsTemperature
+            }
+          }
+          if (Object.keys(nextCompat).length > 0) {
+            nextModel.compat = nextCompat
+          } else {
+            delete nextModel.compat
           }
           if (m.imageInput === true || (m.imageInput === false && (!prevModel || Array.isArray(prevModel.input)))) {
             const prevInput = Array.isArray(prevModel?.input)

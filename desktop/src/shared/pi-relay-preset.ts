@@ -26,8 +26,92 @@ export interface ApplyPiMicuPresetResult {
   notice: { tone: 'success' | 'warning'; text: string }
 }
 
+export const PI_RELAY_API_LABELS: Record<PiRelayApi, string> = {
+  'openai-completions': 'OpenAI Completions',
+  'openai-responses': 'OpenAI Responses',
+  'anthropic-messages': 'Anthropic Messages',
+}
+
 export function createEmptyPiModel(): PiRelayModel {
-  return { id: '', contextWindow: '', maxTokens: '', reasoning: false, imageInput: false }
+  return {
+    id: '',
+    api: '',
+    baseUrl: '',
+    forceAdaptiveThinking: false,
+    contextWindow: '',
+    maxTokens: '',
+    reasoning: false,
+    imageInput: false,
+  }
+}
+
+export function hasV1Suffix(baseUrl: string): boolean {
+  return /\/v1\/?$/i.test(baseUrl.trim())
+}
+
+export function stripV1Suffix(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '')
+  return trimmed.replace(/\/v1$/i, '')
+}
+
+export function isClaudeModelId(modelId: string): boolean {
+  const trimmed = modelId.trim()
+  if (!trimmed) return false
+  const stripped = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1).trim() : trimmed
+  return /^claude([-_.\s]|$)/i.test(stripped)
+}
+
+export function parseClaudeVersion(modelId: string): { major: number; minor: number } | null {
+  const trimmed = modelId.trim()
+  if (!trimmed) return null
+  const stripped = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1).trim() : trimmed
+  const match = stripped.match(/^claude-[a-z]+-(\d+)(?:[-.](\d{1,2}))?(?:$|[-_.])/i)
+  if (!match) return null
+  const major = Number(match[1])
+  const minor = match[2] !== undefined ? Number(match[2]) : 0
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return null
+  return { major, minor }
+}
+
+export function needsAnthropicAdaptiveThinking(modelId: string): boolean {
+  const ver = parseClaudeVersion(modelId)
+  if (!ver) return false
+  return ver.major >= 5 || (ver.major === 4 && ver.minor >= 6)
+}
+
+export function disallowsAnthropicTemperature(modelId: string): boolean {
+  const ver = parseClaudeVersion(modelId)
+  if (!ver) return false
+  return ver.major >= 5 || (ver.major === 4 && ver.minor >= 7)
+}
+
+export function resolveModelApiOverridePatch(
+  currentModel: PiRelayModel,
+  nextApi: PiRelayApi | '',
+  relayBaseUrl: string,
+  relayApi?: PiRelayApi,
+): Partial<PiRelayModel> {
+  const patch: Partial<PiRelayModel> = { api: nextApi }
+  const currentBase = currentModel.baseUrl?.trim() ?? ''
+  const relayHasV1 = hasV1Suffix(relayBaseUrl)
+  const strippedRelayBase = relayHasV1 ? stripV1Suffix(relayBaseUrl) : ''
+  const effectiveNextApi = nextApi || relayApi
+  if (nextApi === 'anthropic-messages') {
+    if (!currentBase && strippedRelayBase) {
+      patch.baseUrl = strippedRelayBase
+    }
+    if (needsAnthropicAdaptiveThinking(currentModel.id)) {
+      patch.forceAdaptiveThinking = true
+    }
+  } else {
+    if (strippedRelayBase && currentBase.replace(/\/+$/, '') === strippedRelayBase) {
+      patch.baseUrl = ''
+    }
+    if (effectiveNextApi !== 'anthropic-messages' && currentModel.forceAdaptiveThinking) {
+      patch.forceAdaptiveThinking = false
+    }
+  }
+  return patch
 }
 
 export function createBlankPiRelay(createId: () => string, name = 'Pi 中转站'): PiRelayEntryDraft {

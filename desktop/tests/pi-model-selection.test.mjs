@@ -122,3 +122,49 @@ test('Pi selects the explicit provider/model before the first prompt', async () 
     assert.equal(adapter.requests.length, 3)
   } finally { await adapter.disposeAll() }
 })
+
+test('Pi re-applies user thinkingLevel when set_model resets it to model default', async () => {
+  const adapter = new TestAdapter()
+  try {
+    adapter.sendRpcRequest = async (_session, payload) => {
+      adapter.requests.push(payload)
+      if (payload.type === 'get_state') {
+        return { model: { provider: 'magpie', id: 'claude-sonnet-5-6' }, thinkingLevel: 'high' }
+      }
+      return undefined
+    }
+    await adapter.dispatchSetModel({ thinkingLevel: 'medium' }, 'magpie:claude-sonnet-5-6')
+    assert.deepEqual(adapter.requests, [
+      { type: 'set_model', provider: 'magpie', modelId: 'claude-sonnet-5-6' },
+      { type: 'get_state' },
+      { type: 'set_thinking_level', level: 'medium' },
+    ])
+  } finally { await adapter.disposeAll() }
+})
+
+test('Pi deduplicates identical error events across message_end and agent_end in the same turn', async () => {
+  const adapter = new PiAdapter()
+  const events = []
+  const session = {
+    sessionKey: 'local:test:dedupe',
+    activeRunId: 'run-1',
+    busy: false,
+    cwd: '/tmp',
+    emit: (ev) => events.push(ev),
+  }
+  try {
+    adapter.handleProtocolLine(session, JSON.stringify({ type: 'agent_start' }))
+    adapter.handleProtocolLine(session, JSON.stringify({
+      type: 'message_end',
+      message: { role: 'assistant', stopReason: 'error', errorMessage: '400: bad request' },
+    }))
+    adapter.handleProtocolLine(session, JSON.stringify({
+      type: 'agent_end',
+      messages: [{ role: 'assistant', stopReason: 'error', errorMessage: '400: bad request' }],
+    }))
+    const errorEvents = events.filter((e) => e.type === 'error')
+    assert.equal(errorEvents.length, 1)
+    assert.equal(errorEvents[0].message, '400: bad request')
+    assert.equal(events.filter((e) => e.type === 'turn_end').length, 1)
+  } finally { await adapter.disposeAll() }
+})
