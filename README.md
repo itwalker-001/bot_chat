@@ -32,7 +32,7 @@ Bot Chat 将 **AI 对话、交互式 CLI 终端、统一代码工作区（Diff /
 使用 AI 对话前，请确认：
 
 - 已启动 Bot Chat 桌面版。
-- 目标运行主机（本机或远程 SSH 主机）已安装所选适配器对应的 CLI，并完成登录或中转站凭据配置。
+- 目标运行主机（本机或远程 SSH 主机）已安装至少一个所选适配器对应的 CLI（推荐安装指令见第 4 节），并完成登录或中转站凭据配置。
 - 所选模型对当前账号或 API Key 可用。Bot Chat 会依据目标主机检测 CLI 与模型列表；检测到 CLI 不代表账号凭据或模型访问一定有效。
 
 > **截图与示例说明**：下文截图取自隔离的示例工作区，SSH 地址使用不可连接的示例域名，不包含真实凭据。如需跟着演练项目空间与多 Bot 协作，可将仓库中的 [知识库示例项目](examples/knowledge-base/README.md) 设为项目代码根目录。
@@ -74,6 +74,22 @@ Bot Chat 将 **AI 对话、交互式 CLI 终端、统一代码工作区（Diff /
 ---
 
 ## 4. 配置适配器、模型与诊断
+
+### 安装各适配器 CLI（推荐指令）
+
+在 **目标运行主机**（本机或远程 SSH 主机）上按需安装至少一个适配器 CLI；安装后重开终端执行对应 `--version` 确认命令已在 `PATH` 中，官方账号模式请先在终端完成首次登录（若只用中转站，装完 CLI 即可到 Bot Chat 中填中转站配置）：
+
+| 适配器 | 可执行命令 | macOS / Linux 推荐安装 | Windows (PowerShell) / 跨平台 npm | 验证命令 |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `claude` | `curl -fsSL https://claude.ai/install.sh \| bash` | PowerShell：`irm https://claude.ai/install.ps1 \| iex`<br>npm：`npm install -g @anthropic-ai/claude-code` | `claude --version` |
+| **Codex** | `codex` | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | PowerShell：`irm https://chatgpt.com/codex/install.ps1 \| iex`<br>npm：`npm install -g @openai/codex` | `codex --version` |
+| **Gemini CLI** | `gemini` | `npm install -g @google/gemini-cli`<br>或 `brew install gemini-cli` | `npm install -g @google/gemini-cli`（需 Node.js 20+） | `gemini --version` |
+| **Antigravity** | `agy` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | PowerShell：`irm https://antigravity.google/cli/install.ps1 \| iex` | `agy --version` |
+| **Pi** | `pi` | `curl -fsSL https://pi.dev/install.sh \| sh` | PowerShell：`irm https://pi.dev/install.ps1 \| iex`<br>npm：`npm install -g @earendil-works/pi-coding-agent` | `pi --version` |
+
+> **提示**：Claude Code、Codex、Antigravity 与 Pi 优先推荐使用官方原生安装脚本（免 Node 依赖或支持自动更新）；使用 `nvm` / `fnm` / Homebrew 安装后若桌面端未检测到，重启桌面端或确认登录 Shell 的 `PATH` 已包含对应 `bin` 目录。
+
+### 在 Bot Chat 中配置来源
 
 适配器配置按 **目标主机** 分别保存。先确认目标远程主机已连接（本机可直接使用），再点击左下角 **适配器设置**（插头图标）：
 

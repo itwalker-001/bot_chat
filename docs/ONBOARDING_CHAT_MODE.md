@@ -40,6 +40,16 @@
 - **官方与中转共存**：勾选 **「在模型选择器中同时显示所有已启用来源的模型」**，即可在不同会话中自由混用官方账号与中转站，无需执行 `logout`。
 - **Pi 引擎补充**：支持配置多个中转站与多把 Key，填写模型 ID 后可一键从 `models.dev` 自动补全上下文窗口、最大输出与推理/图片输入能力。
 
+**尚未安装对应 CLI？** 在目标运行主机（本机或远程 SSH 主机）按需安装至少一个，装完重开终端运行 `<命令> --version` 确认生效：
+
+| 适配器 | macOS / Linux 推荐安装 | Windows (PowerShell) / npm |
+| --- | --- | --- |
+| **Claude Code** (`claude`) | `curl -fsSL https://claude.ai/install.sh \| bash` | `irm https://claude.ai/install.ps1 \| iex`（或 `npm install -g @anthropic-ai/claude-code`） |
+| **Codex** (`codex`) | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `irm https://chatgpt.com/codex/install.ps1 \| iex`（或 `npm install -g @openai/codex`） |
+| **Gemini CLI** (`gemini`) | `npm install -g @google/gemini-cli`（或 `brew install gemini-cli`） | `npm install -g @google/gemini-cli`（需 Node.js 20+） |
+| **Antigravity** (`agy`) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `irm https://antigravity.google/cli/install.ps1 \| iex` |
+| **Pi** (`pi`) | `curl -fsSL https://pi.dev/install.sh \| sh` | `irm https://pi.dev/install.ps1 \| iex`（或 `npm install -g @earendil-works/pi-coding-agent`） |
+
 ### 2. 配置本机代理与数据目录（应用设置，可选）
 
 点击左下角 **滑块图标（应用设置）**，可统一管理以下 4 项全局设置：
