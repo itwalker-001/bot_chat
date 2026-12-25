@@ -21,13 +21,33 @@ exports.default = async function afterPack(context) {
   const filename = `better-sqlite3-v${version}-electron-v${abi}-win32-${arch}.tar.gz`
   const url = `https://github.com/WiseLibs/better-sqlite3/releases/download/v${version}/${filename}`
 
-  const cacheDir = path.join(os.tmpdir(), 'bot-chat-win-prebuilds')
+  const cacheRoot =
+    process.env.BOT_CHAT_WIN_PREBUILD_CACHE ||
+    process.env.XDG_CACHE_HOME ||
+    path.join(os.homedir(), '.cache')
+  const cacheDir = path.join(cacheRoot, 'bot-chat-win-prebuilds')
   fs.mkdirSync(cacheDir, { recursive: true })
   const tarball = path.join(cacheDir, filename)
 
-  if (!fs.existsSync(tarball)) {
+  // Migrate legacy tmp cache if present so we never re-download unnecessarily
+  const legacyTarball = path.join(os.tmpdir(), 'bot-chat-win-prebuilds', filename)
+  if (!fs.existsSync(tarball) && fs.existsSync(legacyTarball)) {
+    fs.copyFileSync(legacyTarball, tarball)
+    console.log(`[afterPack] Reused legacy cached prebuild -> ${tarball}`)
+  }
+
+  if (fs.existsSync(tarball)) {
+    console.log(`[afterPack] Using cached Windows prebuild: ${tarball}`)
+  } else {
     console.log(`[afterPack] Downloading ${url}`)
-    execFileSync('curl', ['-fsSL', '-o', tarball, url], { stdio: 'inherit' })
+    const tmpTarball = `${tarball}.part-${process.pid}`
+    try {
+      execFileSync('curl', ['-fsSL', '-o', tmpTarball, url], { stdio: 'inherit' })
+      fs.renameSync(tmpTarball, tarball)
+    } catch (err) {
+      fs.rmSync(tmpTarball, { force: true })
+      throw err
+    }
   }
 
   const extractDir = path.join(cacheDir, `extract-${version}-v${abi}`)

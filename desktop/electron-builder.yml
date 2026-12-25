@@ -9,7 +9,12 @@ files:
   - "!node_modules/node-pty/prebuilds/darwin-*/**"
   - "!node_modules/node-pty/prebuilds/win32-arm64/**"
   - "!node_modules/node-pty/prebuilds/**/*.pdb"
-  - "!node_modules/node-pty/build/**"
+  - "!node_modules/node-pty/build/Release/obj.target/**"
+  - "!node_modules/node-pty/build/Release/.deps/**"
+  - "!node_modules/node-pty/build/Release/node-addon-api/**"
+  - "!node_modules/node-pty/build/*.mk"
+  - "!node_modules/node-pty/build/*Makefile"
+  - "!node_modules/node-pty/build/*.gypi"
   - "!node_modules/better-sqlite3/deps/**"
   - "!node_modules/better-sqlite3/src/**"
   - "!node_modules/**/*.map"
@@ -25,6 +30,8 @@ npmRebuild: false
 afterPack: ./scripts/after-pack-win.cjs
 win:
   icon: build/icon.ico
+  files:
+    - "!node_modules/node-pty/build/**"
   target:
     - target: nsis
       arch:
@@ -33,6 +40,15 @@ win:
   artifactName: "${productName}-Setup-${version}-x64.${ext}"
 linux:
   icon: build/icon.png
+  category: Development
+  maintainer: "itwalker-001 <itwalker-001@users.noreply.github.com>"
+  files:
+    - "!node_modules/node-pty/prebuilds/win32-*/**"
+  target:
+    - target: deb
+      arch:
+        - x64
+  artifactName: "${name}_${version}_${arch}.${ext}"
 mac:
   icon: build/icon.png
 nsis:
