@@ -36,6 +36,27 @@ import type {
   GitStatusSummary,
 } from './git-changes'
 import type {
+  AddGitArtifactSourceInput,
+  AddLinkedArtifactSourceInput,
+  ArtifactBranchesResult,
+  ArtifactItemActionResult,
+  ArtifactSourceActionResult,
+  ArtifactWebShareActionResult,
+  ArtifactWebShareInfo,
+  CreateArtifactFromMessageInput,
+  CreateArtifactWebShareInput,
+  ImportArtifactFilesInput,
+  ListScopedArtifactsInput,
+  OpenArtifactPreviewInput,
+  OpenArtifactPreviewResult,
+  OpenSingleArtifactPreviewInput,
+  PrepareArtifactAttachmentInput,
+  PrepareArtifactAttachmentResult,
+  ProjectArtifactSourceWithEntries,
+  RenameArtifactItemInput,
+  UpdateArtifactShareInput,
+} from './project-artifacts'
+import type {
   ArtifactRef,
   AuthMethod,
   AutoCompactConfig,
@@ -44,7 +65,6 @@ import type {
   Conversation,
   DirectTab,
   EngineId,
-  FavoriteMessage,
   GroupDraft,
   HostConfig,
   HostDbSnapshot,
@@ -359,27 +379,37 @@ export interface FilePreviewInput {
   href: string
   /** Absolute path of the document containing a relative link. */
   basePath?: string
+  /** Optional project artifact source ID when previewing files from a mounted artifact source. */
+  artifactSourceId?: string
+  /** Optional single artifact ID when previewing a chat/shared artifact item. */
+  artifactId?: string
 }
 
 export type FilePreviewResult =
   | { ok: true; path: string; content: string; markdown: boolean; line?: number; column?: number; previewUrl?: string; imageDataUrl?: string }
   | { ok: false; error: string }
 
-export interface ToggleFavoriteMessageInput {
-  projectId: string
-  botId: string
-  conversationId: string
-  tabId?: string
-  messageId: string
-  sender: string
-  senderName: string
-  text: string
-  attachments?: MessageAttachment[]
-}
-
 export type FileDownloadResult =
   | { ok: true; savedPath: string; canceled?: false }
   | { ok: true; canceled: true }
+  | { ok: false; error: string }
+
+export interface CaptureWebviewInput {
+  webContentsId: number
+  rect?: { x: number; y: number; width: number; height: number }
+  action: 'base64' | 'clipboard' | 'save'
+  defaultFileName?: string
+}
+
+export type CaptureWebviewResult =
+  | {
+      ok: true
+      width: number
+      height: number
+      base64?: string
+      savedPath?: string
+      canceled?: boolean
+    }
   | { ok: false; error: string }
 
 export const IPC_CHANNELS = {
@@ -391,6 +421,7 @@ export const IPC_CHANNELS = {
   WINDOW_OPEN_EXTERNAL: 'window:openExternal',
   WINDOW_COPY_IMAGE: 'window:copyImage',
   WINDOW_COPY_MESSAGE: 'window:copyMessage',
+  WINDOW_CAPTURE_WEBVIEW: 'window:captureWebview',
 
   STORAGE_GET_INFO: 'storage:getInfo',
   STORAGE_PICK_DIR: 'storage:pickDir',
@@ -449,8 +480,6 @@ export const IPC_CHANNELS = {
   WORKSPACE_DELETE_SESSION: 'workspace:deleteSession',
   WORKSPACE_LOAD_OLDER_MESSAGES: 'workspace:loadOlderMessages',
   WORKSPACE_UPDATE_PANE: 'workspace:updatePane',
-  WORKSPACE_TOGGLE_FAVORITE: 'workspace:toggleFavorite',
-  WORKSPACE_REMOVE_FAVORITE: 'workspace:removeFavorite',
   WORKSPACE_SEND_MESSAGE: 'workspace:sendMessage',
   WORKSPACE_RETRY_GROUP_BOT: 'workspace:retryGroupBot',
   WORKSPACE_RESOLVE_APPROVAL: 'workspace:resolveApproval',
@@ -500,6 +529,28 @@ export const IPC_CHANNELS = {
   FS_LIST_DIR: 'fs:listDir',
   FS_READ_FILE: 'fs:readFile',
 
+  ARTIFACTS_LIST: 'artifacts:list',
+  ARTIFACTS_ADD_GIT: 'artifacts:addGit',
+  ARTIFACTS_ADD_LINKED: 'artifacts:addLinked',
+  ARTIFACTS_IMPORT_FILES: 'artifacts:importFiles',
+  ARTIFACTS_SYNC: 'artifacts:sync',
+  ARTIFACTS_LIST_BRANCHES: 'artifacts:listBranches',
+  ARTIFACTS_SWITCH_BRANCH: 'artifacts:switchBranch',
+  ARTIFACTS_REMOVE: 'artifacts:remove',
+  ARTIFACTS_OPEN_PREVIEW: 'artifacts:openPreview',
+  ARTIFACTS_OPEN_FOLDER: 'artifacts:openFolder',
+  ARTIFACTS_LIST_ITEMS: 'artifacts:listItems',
+  ARTIFACTS_CREATE_FROM_MESSAGE: 'artifacts:createFromMessage',
+  ARTIFACTS_UPDATE_SHARE: 'artifacts:updateShare',
+  ARTIFACTS_RENAME_ITEM: 'artifacts:renameItem',
+  ARTIFACTS_DELETE_ITEM: 'artifacts:deleteItem',
+  ARTIFACTS_OPEN_ITEM_PREVIEW: 'artifacts:openItemPreview',
+  ARTIFACTS_PREPARE_ATTACHMENT: 'artifacts:prepareAttachment',
+  ARTIFACTS_WEB_SHARE_CREATE: 'artifacts:webShareCreate',
+  ARTIFACTS_WEB_SHARE_LIST: 'artifacts:webShareList',
+  ARTIFACTS_WEB_SHARE_REVOKE: 'artifacts:webShareRevoke',
+  ARTIFACTS_WEB_SHARE_STOP_ALL: 'artifacts:webShareStopAll',
+
   CHAT_CHECK_HEALTH: 'chat:checkHealth',
   CHAT_LIST_MODELS: 'chat:listModels',
   CHAT_GET_QUOTA: 'chat:getQuota',
@@ -534,6 +585,7 @@ export interface DesktopApi {
     openExternal(url: string): Promise<void>
     copyImage(dataUrl: string): Promise<boolean>
     copyMessage(input: { text?: string; attachments?: MessageAttachment[] }): Promise<boolean>
+    captureWebview(input: CaptureWebviewInput): Promise<CaptureWebviewResult>
   }
   storage: {
     getInfo(): Promise<StorageInfo>
@@ -546,6 +598,7 @@ export interface DesktopApi {
   files: {
     readPreview(input: FilePreviewInput): Promise<FilePreviewResult>
     download(input: FilePreviewInput): Promise<FileDownloadResult>
+    getPathForFile(file: File): string
   }
   proxy: {
     get(): Promise<ProxyConfig>
@@ -613,8 +666,6 @@ export interface DesktopApi {
     deleteSession(botId: string, tabId: string): Promise<void>
     loadOlderMessages(input: LoadOlderMessagesInput): Promise<LoadOlderMessagesResult>
     updatePaneState(botId: string, pane: BotPaneState): Promise<void>
-    toggleFavorite(input: ToggleFavoriteMessageInput): Promise<{ favorited: boolean; item?: FavoriteMessage; favorites: FavoriteMessage[] }>
-    removeFavorite(favoriteId: string): Promise<{ favorites: FavoriteMessage[] }>
     sendMessage(input: SendMessageInput): Promise<{ userMessage: Message; assistantMessages: Message[]; sessionKeys: Record<string, string> }>
     retryGroupBot(input: { userMessageId: string; botId: string }): Promise<{ assistantMessage: Message; sessionKey: string }>
     resolveApproval(input: {
@@ -704,6 +755,29 @@ export interface DesktopApi {
   fs: {
     listDir(input: CodeExplorerListRequest): Promise<CodeExplorerListResult>
     readFile(input: CodeExplorerReadRequest): Promise<CodeExplorerReadResult>
+  }
+  artifacts: {
+    list(projectId: string): Promise<ProjectArtifactSourceWithEntries[]>
+    addGit(input: AddGitArtifactSourceInput): Promise<ArtifactSourceActionResult>
+    addLinked(input: AddLinkedArtifactSourceInput): Promise<ArtifactSourceActionResult>
+    importFiles(input: ImportArtifactFilesInput): Promise<ArtifactSourceActionResult>
+    sync(projectId: string, sourceId: string): Promise<ArtifactSourceActionResult>
+    listBranches(projectId: string, sourceId: string): Promise<ArtifactBranchesResult>
+    switchBranch(projectId: string, sourceId: string, branch: string): Promise<ArtifactSourceActionResult>
+    remove(projectId: string, sourceId: string): Promise<{ ok: boolean; error?: string }>
+    openPreview(input: OpenArtifactPreviewInput): Promise<OpenArtifactPreviewResult>
+    openFolder(projectId: string, sourceId: string): Promise<{ ok: boolean; error?: string }>
+    listItems(input: ListScopedArtifactsInput): Promise<ArtifactRef[]>
+    createFromMessage(input: CreateArtifactFromMessageInput): Promise<ArtifactItemActionResult>
+    updateShare(input: UpdateArtifactShareInput): Promise<ArtifactItemActionResult>
+    renameItem(input: RenameArtifactItemInput): Promise<ArtifactItemActionResult>
+    deleteItem(projectId: string, artifactId: string): Promise<{ ok: boolean; error?: string }>
+    openItemPreview(input: OpenSingleArtifactPreviewInput): Promise<OpenArtifactPreviewResult>
+    prepareAttachment(input: PrepareArtifactAttachmentInput): Promise<PrepareArtifactAttachmentResult>
+    createWebShare(input: CreateArtifactWebShareInput): Promise<ArtifactWebShareActionResult>
+    listWebShares(projectId?: string): Promise<ArtifactWebShareInfo[]>
+    revokeWebShare(token: string): Promise<{ ok: boolean; error?: string }>
+    stopAllWebShares(): Promise<{ ok: boolean }>
   }
   chat: {
     checkHealth(engine: EngineId, hostId?: string): Promise<AdapterHealth>

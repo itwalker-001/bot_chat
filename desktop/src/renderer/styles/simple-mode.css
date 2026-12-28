@@ -402,7 +402,6 @@
 
 .chat-pane.is-simple-mode .message-row:hover .bubble-actions,
 .chat-pane.is-simple-mode .message-row:focus-within .bubble-actions,
-.chat-pane.is-simple-mode .bubble-actions.has-favorited,
 .chat-pane.is-simple-mode .bubble-actions:has(.is-copied) {
   opacity: 1;
   pointer-events: auto;

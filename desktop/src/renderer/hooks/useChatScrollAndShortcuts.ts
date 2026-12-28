@@ -5,7 +5,6 @@ import {
   type BotPaneState,
   type Conversation,
   type DirectTab,
-  type FavoriteMessage,
   type Message,
 } from '@shared/types'
 import { EMPTY_MESSAGES } from '../store/message-buckets'
@@ -234,29 +233,56 @@ export function useChatScrollAndShortcuts({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activeStreams, conversation, focusedPane, isSplit, primaryTab?.id, secondaryTab?.id, sessionHistoryOpen, setSessionHistoryOpen])
 
-  const jumpToFavorite = useCallback(
-    (fav: FavoriteMessage) => {
+  const jumpToMessage = useCallback(
+    (conversationId: string, messageId: string, preferredTabId?: string) => {
       const store = useWorkspaceStore.getState()
-      const targetBucket = messageBucketKey(fav.conversationId, fav.tabId)
-      const bucketMsgs = store.messagesByBucket[targetBucket] ?? EMPTY_MESSAGES
-      const idx = bucketMsgs.findIndex((item) => item.id === fav.messageId)
-      if (idx >= 0) {
-        const needed = bucketMsgs.length - idx + 4
+      let matchedBucket: string | null = null
+      let matchedTabId: string | undefined = preferredTabId
+      let matchedIdx = -1
+
+      const directPrefix = `${conversationId}::`
+      for (const [bucketKey, msgs] of Object.entries(store.messagesByBucket)) {
+        if (bucketKey !== conversationId && !bucketKey.startsWith(directPrefix)) continue
+        const idx = msgs.findIndex((item) => item.id === messageId)
+        if (idx >= 0) {
+          matchedBucket = bucketKey
+          matchedIdx = idx
+          if (bucketKey.startsWith(directPrefix)) {
+            matchedTabId = bucketKey.slice(directPrefix.length)
+          }
+          break
+        }
+      }
+
+      if (matchedBucket && matchedIdx >= 0) {
+        const bucketMsgs = store.messagesByBucket[matchedBucket] ?? EMPTY_MESSAGES
+        const needed = bucketMsgs.length - matchedIdx + 4
         setRenderLimitByBucket((prev) =>
-          (prev[targetBucket] ?? INITIAL_RENDER_WINDOW) >= needed ? prev : { ...prev, [targetBucket]: needed },
+          (prev[matchedBucket!] ?? INITIAL_RENDER_WINDOW) >= needed ? prev : { ...prev, [matchedBucket!]: needed },
         )
       }
-      store.selectConversation(fav.conversationId)
-      if (fav.tabId && fav.botId) {
-        const paneKey = directPaneKey(fav.projectId || effectiveProjectId, fav.botId)
-        const curPane = paneState[paneKey]
-        void store.updatePaneState(paneKey, {
-          activeTabId: fav.tabId,
-          splitTabId: curPane?.splitTabId === fav.tabId ? null : (curPane?.splitTabId ?? null),
-        })
+
+      store.selectConversation(conversationId)
+      if (matchedTabId) {
+        const conv = store.conversations.find((c) => c.id === conversationId)
+        const targetBotId =
+          conv?.kind === 'direct'
+            ? conv.members.find((id) => id !== 'me')
+            : conversationId.includes('::')
+              ? conversationId.split('::')[1]
+              : undefined
+        if (targetBotId) {
+          const paneKey = directPaneKey(conv?.projectId || effectiveProjectId, targetBotId)
+          const curPane = paneState[paneKey]
+          void store.updatePaneState(paneKey, {
+            activeTabId: matchedTabId,
+            splitTabId: curPane?.splitTabId === matchedTabId ? null : (curPane?.splitTabId ?? null),
+          })
+        }
       }
+
       window.setTimeout(() => {
-        const el = document.querySelector(`[data-message-id="${CSS.escape(fav.messageId)}"]`) as HTMLElement | null
+        const el = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`) as HTMLElement | null
         if (!el) return
         el.scrollIntoView({ behavior: 'smooth', block: 'center' })
         el.classList.add('is-jump-highlight')
@@ -272,6 +298,6 @@ export function useChatScrollAndShortcuts({
     groupScrollRef,
     directScrollRefs,
     handleLoadOlderForContainer,
-    jumpToFavorite,
+    jumpToMessage,
   }
 }

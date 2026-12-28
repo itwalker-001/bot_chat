@@ -12,6 +12,7 @@ import {
   Globe,
   History,
   Laptop,
+  Layers,
   MessageCircle,
   Plug,
   Plus,
@@ -63,6 +64,8 @@ export interface ChatHeaderBarProps {
   gitDiffOpen: boolean
   gitGraphOpen: boolean
   browserOpen: boolean
+  artifactsOpen?: boolean
+  activeWebShareCount?: number
   showMembers: boolean
   sessionHistoryOpen: boolean
   editingTabId: string | null
@@ -73,8 +76,8 @@ export interface ChatHeaderBarProps {
   onToggleGitChanges: () => void
   onToggleGitGraph: () => void
   onToggleBrowser: () => void
+  onToggleArtifacts?: () => void
   onToggleMembers: () => void
-  onOpenGroupSettings: () => void
   onUploadGroupLogo: (file: File | undefined) => void
   onSelectTab: (botId: string, tabId: string) => Promise<void>
   onSetSessionHistoryOpen: Dispatch<SetStateAction<boolean>>
@@ -118,6 +121,8 @@ export function ChatHeaderBar({
   gitDiffOpen,
   gitGraphOpen,
   browserOpen,
+  artifactsOpen,
+  activeWebShareCount = 0,
   showMembers,
   sessionHistoryOpen,
   editingTabId,
@@ -128,8 +133,8 @@ export function ChatHeaderBar({
   onToggleGitChanges,
   onToggleGitGraph,
   onToggleBrowser,
+  onToggleArtifacts,
   onToggleMembers,
-  onOpenGroupSettings,
   onUploadGroupLogo,
   onSelectTab,
   onSetSessionHistoryOpen,
@@ -214,30 +219,62 @@ export function ChatHeaderBar({
           <span>{conversation.kind === 'group' ? conversation.subtitle : renderDirectHeaderMeta()}</span>
         </div>
         <div className="header-actions">
-          <Tooltip content={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}>
-            <button
-              type="button"
-              className={`icon-btn git-header-btn ${(showGitChanges || gitDiffOpen) && !gitGraphOpen ? 'selected-tool' : ''}`}
-              aria-label={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}
-              aria-pressed={showGitChanges && !gitGraphOpen}
-              onClick={onToggleGitChanges}
-            >
-              <FileDiff size={17} />
-              {gitChangeCount > 0 && (
-                <span className="git-header-badge">{gitChangeCount > 99 ? '99+' : gitChangeCount}</span>
+          {conversation.kind !== 'group' && (
+            <>
+              <Tooltip content={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}>
+                <button
+                  type="button"
+                  className={`icon-btn git-header-btn ${(showGitChanges || gitDiffOpen) && !gitGraphOpen ? 'selected-tool' : ''}`}
+                  aria-label={gitChangeCount > 0 ? `变更与文件 (${gitChangeCount})` : '变更与文件'}
+                  aria-pressed={showGitChanges && !gitGraphOpen}
+                  onClick={onToggleGitChanges}
+                >
+                  <FileDiff size={17} />
+                  {gitChangeCount > 0 && (
+                    <span className="git-header-badge">{gitChangeCount > 99 ? '99+' : gitChangeCount}</span>
+                  )}
+                </button>
+              </Tooltip>
+              {activeGitCwd && (
+                <Tooltip content={gitGraphOpen ? '收起 Git 提交图' : '打开 Git 提交图'}>
+                  <button
+                    type="button"
+                    className={gitGraphOpen ? 'icon-btn selected-tool' : 'icon-btn'}
+                    aria-label={gitGraphOpen ? '收起 Git 提交图' : '打开 Git 提交图'}
+                    aria-pressed={gitGraphOpen}
+                    onClick={onToggleGitGraph}
+                  >
+                    <GitGraph size={17} />
+                  </button>
+                </Tooltip>
               )}
-            </button>
-          </Tooltip>
-          {activeGitCwd && (
-            <Tooltip content={gitGraphOpen ? '收起 Git 提交图' : '打开 Git 提交图'}>
+            </>
+          )}
+          {onToggleArtifacts && (
+            <Tooltip
+              content={
+                activeWebShareCount > 0
+                  ? `${artifactsOpen ? '收起产物面板' : '打开产物面板'}（当前有 ${activeWebShareCount} 个外链运行中）`
+                  : artifactsOpen
+                    ? '收起产物面板'
+                    : '打开产物面板'
+              }
+            >
               <button
                 type="button"
-                className={gitGraphOpen ? 'icon-btn selected-tool' : 'icon-btn'}
-                aria-label={gitGraphOpen ? '收起 Git 提交图' : '打开 Git 提交图'}
-                aria-pressed={gitGraphOpen}
-                onClick={onToggleGitGraph}
+                className={`${artifactsOpen ? 'icon-btn selected-tool' : 'icon-btn'} has-status-dot`}
+                aria-label={
+                  activeWebShareCount > 0
+                    ? `产物工作区，当前有 ${activeWebShareCount} 个外链运行中`
+                    : artifactsOpen
+                      ? '收起产物工作区'
+                      : '打开产物工作区'
+                }
+                aria-pressed={Boolean(artifactsOpen)}
+                onClick={onToggleArtifacts}
               >
-                <GitGraph size={17} />
+                <Layers size={18} />
+                {activeWebShareCount > 0 && <span className="web-share-header-dot" aria-hidden="true" />}
               </button>
             </Tooltip>
           )}
@@ -263,22 +300,15 @@ export function ChatHeaderBar({
               </button>
             </Tooltip>
           ) : (
-            <>
-              <Tooltip content="群成员与详情">
-                <button
-                  className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
-                  aria-label="群成员与详情"
-                  onClick={onToggleMembers}
-                >
-                  <Users size={19} />
-                </button>
-              </Tooltip>
-              <Tooltip content="群设置">
-                <button className="icon-btn" aria-label="群设置" onClick={onOpenGroupSettings}>
-                  <Settings2 size={19} />
-                </button>
-              </Tooltip>
-            </>
+            <Tooltip content="群详情与设置">
+              <button
+                className={showMembers ? 'icon-btn selected-tool' : 'icon-btn'}
+                aria-label="群详情与设置"
+                onClick={onToggleMembers}
+              >
+                <Users size={19} />
+              </button>
+            </Tooltip>
           )}
           <input
             ref={groupLogoInputRef}

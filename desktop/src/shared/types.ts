@@ -91,6 +91,17 @@ export interface ContextSnapshotItem {
 
 export type ArtifactKind = 'doc' | 'commit' | 'worktree' | 'file'
 
+/**
+ * Four-tier manual sharing scope for chat-produced artifacts:
+ * - message: L1 current message only (default)
+ * - bot: L2 shared across all sessions/tabs of the target Bot
+ * - group: L3 shared within the target group conversation
+ * - project: L4 shared across all Bots & groups in the project (highest)
+ */
+export type ArtifactShareScope = 'message' | 'bot' | 'group' | 'project'
+
+export type ArtifactFormat = 'markdown' | 'html' | 'pdf' | 'svg' | 'code' | 'file'
+
 export interface ArtifactRef {
   id: string
   kind: ArtifactKind
@@ -100,6 +111,18 @@ export interface ArtifactRef {
   access: 'read-only' | 'branch-from'
   producerBotId: string
   preview?: string
+  projectId?: string
+  conversationId?: string
+  tabId?: string
+  messageId?: string
+  format?: ArtifactFormat
+  filePath?: string
+  hostId?: string
+  shareScope?: ArtifactShareScope
+  sharedBotId?: string
+  sharedGroupId?: string
+  createdAt?: string
+  updatedAt?: string
 }
 
 export const groupHandoffTabId = (groupId: string, messageId: string, botId: string): string =>
@@ -355,20 +378,6 @@ export interface Message {
   statusNotice?: string
 }
 
-export interface FavoriteMessage {
-  id: string
-  projectId: string
-  botId: string
-  conversationId: string
-  tabId?: string
-  messageId: string
-  sender: string
-  senderName: string
-  text: string
-  attachments?: MessageAttachment[]
-  createdAt: number
-}
-
 export interface HostDbSnapshot {
   projects: Project[]
   activeProjectId: string
@@ -381,7 +390,6 @@ export interface HostDbSnapshot {
   memory: Record<string, string>
   directTabs: DirectTab[]
   paneState: Record<string, BotPaneState>
-  favorites?: FavoriteMessage[]
 }
 
 export const INITIAL_MESSAGE_PAGE_SIZE = 80

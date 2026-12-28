@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AppUpdateState } from '../shared/app-updater'
 import type { ScopedAgentEvent } from '../shared/events'
 import {
@@ -24,6 +24,7 @@ const desktopApi: DesktopApi = {
     openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, url),
     copyImage: (dataUrl) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_COPY_IMAGE, dataUrl),
     copyMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_COPY_MESSAGE, input),
+    captureWebview: (input) => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CAPTURE_WEBVIEW, input),
   },
   storage: {
     getInfo: () => ipcRenderer.invoke(IPC_CHANNELS.STORAGE_GET_INFO),
@@ -33,6 +34,7 @@ const desktopApi: DesktopApi = {
   files: {
     readPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.FILES_READ_PREVIEW, input),
     download: (input) => ipcRenderer.invoke(IPC_CHANNELS.FILES_DOWNLOAD, input),
+    getPathForFile: (file) => webUtils.getPathForFile(file),
   },
   proxy: {
     get: () => ipcRenderer.invoke(IPC_CHANNELS.PROXY_GET),
@@ -103,8 +105,6 @@ const desktopApi: DesktopApi = {
     deleteSession: (botId, tabId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_DELETE_SESSION, botId, tabId),
     loadOlderMessages: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LOAD_OLDER_MESSAGES, input),
     updatePaneState: (botId, pane) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_UPDATE_PANE, botId, pane),
-    toggleFavorite: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_TOGGLE_FAVORITE, input),
-    removeFavorite: (favoriteId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_FAVORITE, favoriteId),
     sendMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_SEND_MESSAGE, input),
     retryGroupBot: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_RETRY_GROUP_BOT, input),
     resolveApproval: (input) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_RESOLVE_APPROVAL, input),
@@ -166,6 +166,30 @@ const desktopApi: DesktopApi = {
   fs: {
     listDir: (input) => ipcRenderer.invoke(IPC_CHANNELS.FS_LIST_DIR, input),
     readFile: (input) => ipcRenderer.invoke(IPC_CHANNELS.FS_READ_FILE, input),
+  },
+  artifacts: {
+    list: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_LIST, projectId),
+    addGit: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_ADD_GIT, input),
+    addLinked: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_ADD_LINKED, input),
+    importFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_IMPORT_FILES, input),
+    sync: (projectId, sourceId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_SYNC, projectId, sourceId),
+    listBranches: (projectId, sourceId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_LIST_BRANCHES, projectId, sourceId),
+    switchBranch: (projectId, sourceId, branch) =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_SWITCH_BRANCH, projectId, sourceId, branch),
+    remove: (projectId, sourceId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_REMOVE, projectId, sourceId),
+    openPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_OPEN_PREVIEW, input),
+    openFolder: (projectId, sourceId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_OPEN_FOLDER, projectId, sourceId),
+    listItems: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_LIST_ITEMS, input),
+    createFromMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_CREATE_FROM_MESSAGE, input),
+    updateShare: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_UPDATE_SHARE, input),
+    renameItem: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_RENAME_ITEM, input),
+    deleteItem: (projectId, artifactId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_DELETE_ITEM, projectId, artifactId),
+    openItemPreview: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_OPEN_ITEM_PREVIEW, input),
+    prepareAttachment: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_PREPARE_ATTACHMENT, input),
+    createWebShare: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_WEB_SHARE_CREATE, input),
+    listWebShares: (projectId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_WEB_SHARE_LIST, projectId),
+    revokeWebShare: (token) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_WEB_SHARE_REVOKE, token),
+    stopAllWebShares: () => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_WEB_SHARE_STOP_ALL),
   },
   chat: {
     checkHealth: (engine, hostId) => ipcRenderer.invoke(IPC_CHANNELS.CHAT_CHECK_HEALTH, engine, hostId),

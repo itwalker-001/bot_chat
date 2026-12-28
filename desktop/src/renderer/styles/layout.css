@@ -478,6 +478,23 @@ body.is-dragging-project * {
   gap: 2px;
   flex: none;
 }
+.project-quick-pills {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.project-quick-pills .project-memory-pill {
+  margin-bottom: 0;
+  padding: 6px 8px;
+  gap: 5px;
+  min-width: 0;
+}
+.project-quick-pills .project-memory-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .project-memory-pill {
   width: 100%;
   margin-bottom: 8px;
@@ -613,74 +630,6 @@ body.is-dragging-project * {
 .policy-mode-card.active .policy-mode-badge {
   background: var(--accent);
   color: #ffffff;
-}
-.group-artifact-select {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.group-artifact-pinned-tag {
-  flex: none;
-  font-size: 9.5px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #ffffff;
-}
-.group-artifact-actions {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.14s ease;
-}
-.group-artifact-row:hover .group-artifact-actions,
-.group-artifact-row:focus-within .group-artifact-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-.group-artifact-action-btn {
-  width: 22px;
-  height: 22px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-muted);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: color 0.12s ease, background 0.12s ease;
-}
-.group-artifact-action-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.group-artifact-action-btn.is-active {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-.group-artifact-action-btn.is-danger:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
 }
 .member-row-trail {
   margin-left: auto;

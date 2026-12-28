@@ -19,6 +19,7 @@ import {
   removeBotFromBuckets,
   removeGroupBucket,
   removeProjectFromBuckets,
+  upsertArtifactInBuckets,
 } from '../message-buckets'
 import {
   resolveBotIdFromConversation,
@@ -62,6 +63,8 @@ export interface WorkspaceEntitiesSlice {
   createGroup(input: CreateGroupInput): Promise<void>
   updateGroup(groupId: string, patch: GroupDraft): Promise<void>
   deleteGroup(groupId: string): Promise<void>
+  upsertLocalArtifact(artifact: import('@shared/types').ArtifactRef): void
+  removeLocalArtifact(artifactId: string): void
   deleteArtifact(artifactId: string): Promise<void>
   writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
 }
@@ -547,6 +550,14 @@ export const createWorkspaceEntitiesSlice: WorkspaceSlice<WorkspaceEntitiesSlice
         activeBotId: nextActiveBotId,
       }
     })
+  },
+
+  upsertLocalArtifact(artifact) {
+    set((s) => upsertArtifactInBuckets(pickBucketState(s), artifact))
+  },
+
+  removeLocalArtifact(artifactId) {
+    set((s) => removeArtifactFromBuckets(pickBucketState(s), artifactId))
   },
 
   async deleteArtifact(artifactId) {

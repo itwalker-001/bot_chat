@@ -174,7 +174,7 @@ test('handleProtocolLine handles streaming text, tools, api error deduplication,
       result: 'Not logged in · Please run /login',
     })
     assert.deepEqual(events, [
-      { type: 'error', runId: 'run-2', message: 'Claude Code 官方线路认证失败。请在 Bot 执行主机上用同一系统账号运行 `claude auth status` 检查，必要时运行 `claude auth login`，然后重试。' },
+      { type: 'error', runId: 'run-2', code: 'auth_expired', message: 'Claude Code 官方线路认证失败。请在 Bot 执行主机上用同一系统账号运行 `claude auth status` 检查，必要时运行 `claude auth login`，然后重试。' },
       { type: 'turn_end', runId: 'run-2' },
     ])
 

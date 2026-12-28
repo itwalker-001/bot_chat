@@ -23,9 +23,9 @@ import {
   Check,
   Copy,
   FileText,
+  Layers,
   Loader2,
   Server,
-  Star,
 } from 'lucide-react'
 import type {
   Message,
@@ -162,28 +162,6 @@ function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre
       </button></Tooltip>
       <pre {...props}>{children}</pre>
     </div>
-  )
-}
-
-function MessageFavoriteButton({
-  favorited,
-  onToggle,
-}: {
-  favorited: boolean
-  onToggle: () => void
-}) {
-  return (
-    <Tooltip content={favorited ? '取消收藏' : '收藏消息'}>
-      <button
-        type="button"
-        className={`msg-copy-btn msg-fav-btn ${favorited ? 'is-favorited' : ''}`}
-        aria-label={favorited ? '取消收藏' : '收藏消息'}
-        onClick={onToggle}
-      >
-        <Star size={12} fill={favorited ? 'currentColor' : 'none'} />
-        <span>{favorited ? '已收藏' : '收藏'}</span>
-      </button>
-    </Tooltip>
   )
 }
 
@@ -328,9 +306,9 @@ export const MessageBubble = memo(function MessageBubble({
   projectId,
   conversationId,
   tabId,
-  favoriteBotId,
-  isFavorited,
-  onToggleFavorite,
+  isGroupConversation,
+  contextBotId,
+  onSaveAsArtifact,
 }: {
   message: Message
   people: Record<string, Person>
@@ -340,18 +318,19 @@ export const MessageBubble = memo(function MessageBubble({
   projectId?: string
   conversationId?: string
   tabId?: string
-  favoriteBotId?: string
-  isFavorited?: boolean
-  onToggleFavorite?: (
+  isGroupConversation?: boolean
+  contextBotId?: string
+  onSaveAsArtifact?: (
     message: Message,
-    meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
+    meta: { projectId: string; conversationId: string; tabId?: string; producerBotId: string },
   ) => void
 }) {
   const isMine = message.sender === 'me'
-  const handleToggleFav = useMemo(() => {
-    if (!onToggleFavorite || !projectId || !conversationId || !favoriteBotId) return undefined
-    return () => onToggleFavorite(message, { projectId, botId: favoriteBotId, conversationId, tabId })
-  }, [onToggleFavorite, message, projectId, favoriteBotId, conversationId, tabId])
+  const handleSaveArtifact = useMemo(() => {
+    if (!onSaveAsArtifact || !projectId || !conversationId) return undefined
+    const producerBotId = message.sender === 'me' ? (contextBotId || 'me') : message.sender
+    return () => onSaveAsArtifact(message, { projectId, conversationId, tabId, producerBotId })
+  }, [onSaveAsArtifact, message, projectId, conversationId, tabId, contextBotId])
   const markdownComponents = useMemo<Components>(() => {
     const handleFile = onOpenFile ? (href: string) => onOpenFile(href, projectId) : undefined
     const renderLink = documentLinkRenderer(onOpenUrl, handleFile)
@@ -404,11 +383,27 @@ export const MessageBubble = memo(function MessageBubble({
           ) : null}
         </div>
         {(hasText || Boolean(message.attachments?.length)) && (
-          <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
+          <div className="bubble-actions">
             {simpleMode && message.time && <span className="simple-msg-time">{message.time}</span>}
             <MessageCopyButton text={message.text} attachments={message.attachments} />
-            {handleToggleFav && (
-              <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
+            {handleSaveArtifact && hasText && (
+              <Tooltip
+                content={
+                  isGroupConversation
+                    ? '将此消息存为群产物（默认本群共享，可按需调整范围）'
+                    : '将此消息存为产物（默认仅本对话可见，可按需调整范围）'
+                }
+              >
+                <button
+                  type="button"
+                  className="msg-copy-btn"
+                  aria-label={isGroupConversation ? '存为群产物' : '存为产物'}
+                  onClick={handleSaveArtifact}
+                >
+                  <Layers size={12} />
+                  <span>{isGroupConversation ? '存为群产物' : '存为产物'}</span>
+                </button>
+              </Tooltip>
             )}
           </div>
         )}
@@ -431,10 +426,26 @@ export const MessageBubble = memo(function MessageBubble({
         {isStreamingWithText && <div className="stream-progress-bar" aria-label="生成中" />}
       </div>
       {(hasText || hasAttachments) && !message.streaming && (
-        <div className={`bubble-actions ${isFavorited ? 'has-favorited' : ''}`}>
+        <div className="bubble-actions">
           <MessageCopyButton text={message.text} attachments={message.attachments} />
-          {handleToggleFav && (
-            <MessageFavoriteButton favorited={Boolean(isFavorited)} onToggle={handleToggleFav} />
+          {handleSaveArtifact && hasText && (
+            <Tooltip
+              content={
+                isGroupConversation
+                  ? '将此消息存为群产物（默认本群共享，可按需调整范围）'
+                  : '将此消息存为产物（默认仅本对话可见，可按需调整范围）'
+              }
+            >
+              <button
+                type="button"
+                className="msg-copy-btn"
+                aria-label={isGroupConversation ? '存为群产物' : '存为产物'}
+                onClick={handleSaveArtifact}
+              >
+                <Layers size={12} />
+                <span>{isGroupConversation ? '存为群产物' : '存为产物'}</span>
+              </button>
+            </Tooltip>
           )}
           {message.failed && (
             <button

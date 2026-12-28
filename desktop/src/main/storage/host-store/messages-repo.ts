@@ -25,6 +25,7 @@ import {
   compactedContextItemLen,
   compareMessageRowDesc,
   loadArtifactsForMessageIds,
+  mapArtifactRow,
   mapMessageRow,
   mergeTopMessageRows,
   nowTimeLabel,
@@ -39,16 +40,7 @@ export function getMessageById(
   const r = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as Record<string, unknown> | undefined
   if (!r) return undefined
   const artRows = db.prepare('SELECT * FROM artifacts WHERE message_id = ? ORDER BY created_at ASC').all(messageId) as Array<Record<string, unknown>>
-  const arts: ArtifactRef[] = artRows.map((a) => ({
-    id: String(a.id),
-    kind: a.kind as ArtifactRef['kind'],
-    title: String(a.title),
-    ref: String(a.ref),
-    summary: String(a.summary ?? ''),
-    access: a.access as 'read-only' | 'branch-from',
-    producerBotId: String(a.producer_bot_id),
-    preview: a.preview ? String(a.preview) : undefined,
-  }))
+  const arts: ArtifactRef[] = artRows.map(mapArtifactRow)
   return mapMessageRow(fileStore, r, arts.length ? arts : undefined)
 }
 
@@ -292,40 +284,6 @@ function loadGroupMessagesSinceLast(
   return latest6Reversed.reverse()
 }
 
-function loadRecentGroupArtifactsForBot(
-  db: Database.Database,
-  conversationId: string,
-  botId: string,
-): ArtifactRef[] {
-  const stmt = db.prepare(`
-    SELECT a.message_id, m.sender
-    FROM artifacts a
-    JOIN messages m ON m.id = a.message_id
-    WHERE a.conversation_id = ?
-      AND a.message_id IS NOT NULL
-    ORDER BY a.created_at DESC
-  `)
-  const matchedMsgIds: string[] = []
-  const seen = new Set<string>()
-  for (const row of stmt.iterate(conversationId) as Iterable<{ message_id: string; sender: string }>) {
-    const msgId = String(row.message_id)
-    if (seen.has(msgId)) continue
-    seen.add(msgId)
-    if (String(row.sender) === botId) continue
-    matchedMsgIds.push(msgId)
-    if (matchedMsgIds.length >= 2) break
-  }
-  if (matchedMsgIds.length === 0) return []
-  const orderedMsgIds = matchedMsgIds.reverse()
-  const byMsg = loadArtifactsForMessageIds(db, orderedMsgIds)
-  const result: ArtifactRef[] = []
-  for (const msgId of orderedMsgIds) {
-    const list = byMsg.get(msgId)
-    if (list) result.push(...list)
-  }
-  return result
-}
-
 export function sendMessage(db: Database.Database, host: HostConfig, input: SendMessageInput): Message {
   let conv = db.prepare('SELECT id, kind FROM conversations WHERE id = ?').get(input.conversationId) as
     | { id: string; kind: 'group' | 'direct' }
@@ -402,11 +360,9 @@ export function sendMessage(db: Database.Database, host: HostConfig, input: Send
               text: m.text,
             })),
           )
+          // Artifacts are strictly manual: only attach explicitly pinned artifacts.
           const artMap = new Map<string, ArtifactRef>()
           for (const a of input.pinnedArtifacts ?? []) artMap.set(a.id, a)
-          for (const a of loadRecentGroupArtifactsForBot(db, input.conversationId, botId)) {
-            artMap.set(a.id, a)
-          }
           const groupModel = resolveGroupRouteModel(bot)
           return {
             botId,

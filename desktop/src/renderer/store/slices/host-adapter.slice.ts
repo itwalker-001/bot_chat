@@ -248,7 +248,6 @@ export const createHostAdapterSlice: WorkspaceSlice<HostAdapterSlice> = (set, ge
       memory: snapshot.memory,
       directTabs: snapshot.directTabs,
       paneState: snapshot.paneState,
-      favorites: snapshot.favorites ?? [],
       selectedConversationId,
       selectedConversationByProject: nextByProject,
       activeBotId,

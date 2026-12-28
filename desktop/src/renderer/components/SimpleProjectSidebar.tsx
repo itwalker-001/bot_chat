@@ -3,6 +3,7 @@ import {
   FileText,
   FolderOpen,
   History,
+  Layers,
   MessageCircle,
   Pencil,
   Plus,
@@ -31,6 +32,8 @@ export interface SimpleProjectSidebarProps {
   onQueryChange: (value: string) => void
   onOpenProjectSettings: () => void
   onOpenProjectMemory: () => void
+  onOpenProjectArtifacts: () => void
+  artifactsCount?: number
   onToggleSessionHistory: () => void
   onSelectTab: (tabId: string) => void
   onOpenNewTab: (kind: DirectTabKind, opts?: { cwd?: string; branch?: string }) => void
@@ -57,6 +60,8 @@ export function SimpleProjectSidebar({
   onQueryChange,
   onOpenProjectSettings,
   onOpenProjectMemory,
+  onOpenProjectArtifacts,
+  artifactsCount = 0,
   onToggleSessionHistory,
   onSelectTab,
   onOpenNewTab,
@@ -170,11 +175,22 @@ export function SimpleProjectSidebar({
         </div>
 
         {activeProject?.kind === 'project' && (
-          <button type="button" className="project-memory-pill" onClick={onOpenProjectMemory}>
-            <FileText size={13} />
-            <span>项目共享记忆 · MEMORY.md</span>
-            <small>查看</small>
-          </button>
+          <div className="project-quick-pills">
+            <Tooltip content="查看项目共享记忆 (MEMORY.md)">
+              <button type="button" className="project-memory-pill" onClick={onOpenProjectMemory}>
+                <FileText size={13} />
+                <span>项目记忆</span>
+                <small>Wiki</small>
+              </button>
+            </Tooltip>
+            <Tooltip content="管理与预览项目产物（文档、原型与外部资料源）">
+              <button type="button" className="project-memory-pill" onClick={onOpenProjectArtifacts}>
+                <Layers size={13} />
+                <span>产物</span>
+                <small>{artifactsCount}</small>
+              </button>
+            </Tooltip>
+          </div>
         )}
 
         <div className="search">

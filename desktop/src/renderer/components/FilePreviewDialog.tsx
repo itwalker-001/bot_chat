@@ -365,14 +365,26 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                 {result.content.trim() ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl}
                     components={{ img: ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt}
-                      projectId={request.projectId} basePath={result.path} />,
+                      projectId={request.projectId} basePath={result.path} artifactSourceId={request.artifactSourceId} artifactId={request.artifactId} />,
                       a: documentLinkRenderer(onOpenUrl, (href) => {
                       if (isBrowserFileLink(href) && onOpenFile) {
-                        onOpenFile({ projectId: request.projectId, href, basePath: result.path })
+                        onOpenFile({
+                          projectId: request.projectId,
+                          href,
+                          basePath: result.path,
+                          artifactSourceId: request.artifactSourceId,
+                          artifactId: request.artifactId,
+                        })
                         return
                       }
                       setResult(null)
-                      setRequest({ projectId: request.projectId, href, basePath: result.path })
+                      setRequest({
+                        projectId: request.projectId,
+                        href,
+                        basePath: result.path,
+                        artifactSourceId: request.artifactSourceId,
+                        artifactId: request.artifactId,
+                      })
                     }) }}>{result.content}</ReactMarkdown>
                 ) : <span className="markdown-empty">空文件</span>}
               </div>

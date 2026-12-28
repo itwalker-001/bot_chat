@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, clipboard, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron'
-import { IPC_CHANNELS } from '../shared/ipc'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell, webContents } from 'electron'
+import { IPC_CHANNELS, type CaptureWebviewInput, type CaptureWebviewResult } from '../shared/ipc'
 import { encodeMessageClipboardHtml } from '../shared/message-clipboard'
 import type { MessageAttachment } from '../shared/types'
 import { AdapterRegistry } from './adapters/registry'
@@ -19,8 +19,12 @@ import { LocalSqliteHostStore } from './storage/host-store'
 import { HostsRegistry, type SecretCipher } from './storage/hosts-registry'
 import { registerIpcHandlers } from './ipc/register'
 import { HtmlPreviewService } from './runtime/html-preview'
-import { HTML_PREVIEW_SCHEME } from '../shared/html-preview'
+import { ProjectArtifactsService } from './runtime/project-artifacts'
+import { HTML_PREVIEW_SCHEME, isHtmlPreviewUrl } from '../shared/html-preview'
 import { BOT_ASSET_SCHEME } from '../shared/bot-asset'
+
+// 关闭 Chromium 后台网络服务（GCM 推送等），避免离线/内网环境刷 "ConnectionHandler failed with net error: -2" 日志
+app.commandLine.appendSwitch('disable-background-networking')
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -185,6 +189,14 @@ app.whenReady().then(() => {
   })
   const hostHandleManager = new HostHandleManager(hostsRegistry, sshPool)
   const htmlPreview = new HtmlPreviewService(sshPool)
+  const projectArtifacts = new ProjectArtifactsService({
+    hostStore,
+    fileStore,
+    sshPool,
+    htmlPreview,
+    getStorageHost: () => hostsRegistry.getLocalHost(),
+    resolveHost: (hostId) => hostsRegistry.getHost(hostId),
+  })
   session.fromPartition('persist:preview').protocol.handle(HTML_PREVIEW_SCHEME, (request) => htmlPreview.handle(request))
   protocol.handle(BOT_ASSET_SCHEME, async (request) => {
     const filePath = fileStore.resolveAttachmentAssetPath(request.url)
@@ -299,6 +311,7 @@ app.whenReady().then(() => {
     adapterRegistry,
     orchestrator,
     htmlPreview,
+    projectArtifacts,
     appUpdater,
     getMainWindow: () => mainWindow,
   })
@@ -331,6 +344,73 @@ app.whenReady().then(() => {
     }
     return undefined
   })
+  ipcMain.handle(
+    IPC_CHANNELS.WINDOW_CAPTURE_WEBVIEW,
+    async (_ev, input: CaptureWebviewInput): Promise<CaptureWebviewResult> => {
+      try {
+        if (!input || !Number.isInteger(input.webContentsId) || input.webContentsId <= 0) {
+          return { ok: false, error: '无效的浏览器视图标识' }
+        }
+        const wc = webContents.fromId(input.webContentsId)
+        if (!wc || wc.isDestroyed() || wc.getType() !== 'webview') {
+          return { ok: false, error: '目标浏览器页面已关闭或不可用' }
+        }
+        let rect: Electron.Rectangle | undefined
+        if (input.rect) {
+          const x = Math.max(0, Math.round(input.rect.x))
+          const y = Math.max(0, Math.round(input.rect.y))
+          const width = Math.round(input.rect.width)
+          const height = Math.round(input.rect.height)
+          if (width <= 0 || height <= 0) {
+            return { ok: false, error: '截图区域过小' }
+          }
+          rect = { x, y, width, height }
+        }
+        const image = rect ? await wc.capturePage(rect) : await wc.capturePage()
+        if (image.isEmpty()) {
+          return { ok: false, error: '当前页面无可截取内容' }
+        }
+        const { width, height } = image.getSize()
+        if (input.action === 'clipboard') {
+          clipboard.writeImage(image)
+          return { ok: true, width, height }
+        }
+        if (input.action === 'save') {
+          const rawName = (input.defaultFileName || '').trim()
+          const safeName =
+            rawName
+              .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+              .replace(/\s+/g, '-')
+              .slice(0, 80) || `screenshot-${Date.now()}`
+          const defaultFile = safeName.toLowerCase().endsWith('.png') ? safeName : `${safeName}.png`
+          const options: Electron.SaveDialogOptions = {
+            title: '保存网页截图',
+            defaultPath: path.join(app.getPath('pictures'), defaultFile),
+            filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+          }
+          const res = mainWindow
+            ? await dialog.showSaveDialog(mainWindow, options)
+            : await dialog.showSaveDialog(options)
+          if (res.canceled || !res.filePath) {
+            return { ok: true, width, height, canceled: true }
+          }
+          fs.writeFileSync(res.filePath, image.toPNG())
+          return { ok: true, width, height, savedPath: res.filePath }
+        }
+        return {
+          ok: true,
+          width,
+          height,
+          base64: image.toPNG().toString('base64'),
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    },
+  )
   ipcMain.handle(IPC_CHANNELS.WINDOW_COPY_IMAGE, (_ev, imageUrl: string) => {
     if (typeof imageUrl !== 'string') return false
     try {
@@ -406,7 +486,9 @@ app.whenReady().then(() => {
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {
       contents.setWindowOpenHandler(({ url }) => {
-        if (url.startsWith('https://') || url.startsWith('http://')) {
+        if (isHtmlPreviewUrl(url)) {
+          void contents.loadURL(url)
+        } else if (url.startsWith('https://') || url.startsWith('http://')) {
           void shell.openExternal(url)
         }
         return { action: 'deny' }
@@ -425,6 +507,7 @@ app.whenReady().then(() => {
 
   app.on('before-quit', () => {
     appUpdater.dispose()
+    projectArtifacts.dispose()
     void hostHandleManager.cleanupAll()
     ptyManager.disposeAll()
     void adapterRegistry.disposeAll()

@@ -102,7 +102,6 @@ export interface GroupChatPaneProps {
   retryError: string
   setRetryError: Dispatch<SetStateAction<string>>
   retryingGroupBots: Record<string, boolean>
-  favoriteMessageIds: Set<string>
   expandedToolIds: Record<string, boolean>
   expandedArtifactIds: Record<string, boolean>
   groupScrollRef: MutableRefObject<HTMLDivElement | null>
@@ -114,13 +113,28 @@ export interface GroupChatPaneProps {
   handleLoadOlderForContainer: (container: HTMLDivElement | null, input: LoadOlderInput) => Promise<void>
   openUrlInPreview: (rawUrl: string, opts?: { external?: boolean }) => void
   handleOpenBubbleFile: (href: string, projectId?: string) => void
-  handleToggleFavorite: (
-    message: Message,
-    meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
-  ) => void
   retryGroupBot: (sourceMessageId: string, botId: string) => Promise<void>
   handleToggleTool: (tid: string) => void
   handleToggleArtifact: (aid: string) => void
+  projectBots: Person[]
+  projectGroups: Conversation[]
+  onSaveAsArtifact: (
+    message: Message,
+    meta: { projectId: string; conversationId: string; tabId?: string; producerBotId: string },
+  ) => Promise<void>
+  onOpenArtifact: (artifact: ArtifactRef) => Promise<void>
+  onQuoteArtifact: (artifact: ArtifactRef) => Promise<void>
+  onShareArtifactWeb: (artifact: ArtifactRef) => void
+  activeWebShareTargetKeys: Set<string>
+  onUpdateArtifactShare: (
+    artifact: ArtifactRef,
+    next: {
+      shareScope: import('@shared/types').ArtifactShareScope
+      sharedBotId?: string | null
+      sharedGroupId?: string | null
+    },
+  ) => Promise<void>
+  onDeleteArtifactItem: (artifact: ArtifactRef) => Promise<void>
   handlePinCurrentGroupArtifact: (art: ArtifactRef) => void
   handleUnpinCurrentGroupArtifact: (aid: string) => void
   unpinArtifact: (groupId: string, artifactId: string) => void
@@ -196,7 +210,6 @@ export function GroupChatPane({
   retryError,
   setRetryError,
   retryingGroupBots,
-  favoriteMessageIds,
   expandedToolIds,
   expandedArtifactIds,
   groupScrollRef,
@@ -206,10 +219,18 @@ export function GroupChatPane({
   handleLoadOlderForContainer,
   openUrlInPreview,
   handleOpenBubbleFile,
-  handleToggleFavorite,
   retryGroupBot,
   handleToggleTool,
   handleToggleArtifact,
+  projectBots,
+  projectGroups,
+  onSaveAsArtifact,
+  onOpenArtifact,
+  onQuoteArtifact,
+  onShareArtifactWeb,
+  activeWebShareTargetKeys,
+  onUpdateArtifactShare,
+  onDeleteArtifactItem,
   handlePinCurrentGroupArtifact,
   handleUnpinCurrentGroupArtifact,
   unpinArtifact,
@@ -436,10 +457,10 @@ export function GroupChatPane({
                     onOpenUrl={openUrlInPreview}
                     projectId={groupProjectId}
                     conversationId={conversation.id}
-                    favoriteBotId={m.sender === 'me' ? activeBotId : m.sender}
+                    isGroupConversation
+                    contextBotId={m.sender === 'me' ? activeBotId : m.sender}
                     onOpenFile={handleOpenBubbleFile}
-                    isFavorited={favoriteMessageIds.has(m.id)}
-                    onToggleFavorite={handleToggleFavorite}
+                    onSaveAsArtifact={(msg, meta) => void onSaveAsArtifact(msg, meta)}
                   />
                   {m.sender !== 'me' &&
                     !m.streaming &&
@@ -473,8 +494,17 @@ export function GroupChatPane({
                     expandedToolIds={expandedToolIds}
                     expandedArtifactIds={expandedArtifactIds}
                     pinnedArtifacts={currentPinned}
+                    projectBots={projectBots}
+                    projectGroups={projectGroups}
+                    activeBotId={activeBotId}
                     onToggleTool={handleToggleTool}
                     onToggleArtifact={handleToggleArtifact}
+                    onOpenArtifact={onOpenArtifact}
+                    onQuoteArtifact={onQuoteArtifact}
+                    onShareArtifactWeb={onShareArtifactWeb}
+                    activeWebShareTargetKeys={activeWebShareTargetKeys}
+                    onUpdateArtifactShare={onUpdateArtifactShare}
+                    onDeleteArtifact={onDeleteArtifactItem}
                     onPinArtifact={handlePinCurrentGroupArtifact}
                     onUnpinArtifact={handleUnpinCurrentGroupArtifact}
                     onResolveApproval={handleResolveApproval}

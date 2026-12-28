@@ -107,18 +107,40 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
     appUpdater.openDownloadedFolder(),
   )
 
+  const resolvePreviewScope = async (input: FilePreviewInput) => {
+    const storageHost = getStorageHost()
+    const project = await hostStore.getProject(storageHost, input.projectId)
+    if (!project) return { ok: false as const, error: '项目不存在' }
+    if (input.artifactId) {
+      const item = await hostStore.getArtifactItem(storageHost, input.artifactId, project.id)
+      if (!item || !item.filePath) return { ok: false as const, error: '产物不存在或未绑定文件' }
+      const execHost = item.hostId ? hostsRegistry.getHost(item.hostId) : storageHost
+      if (!execHost) return { ok: false as const, error: '产物所在主机不存在' }
+      const isRemote = execHost.kind === 'remote'
+      const rootPath = isRemote ? path.posix.dirname(item.filePath) : path.dirname(item.filePath)
+      return { ok: true as const, execHost, rootPath }
+    }
+    if (input.artifactSourceId) {
+      const source = await hostStore.getArtifactSource(storageHost, input.artifactSourceId, project.id)
+      if (!source) return { ok: false as const, error: '产物来源不存在' }
+      const execHost = source.hostId ? hostsRegistry.getHost(source.hostId) : storageHost
+      if (!execHost) return { ok: false as const, error: '产物所在主机不存在' }
+      return { ok: true as const, execHost, rootPath: source.localPath }
+    }
+    const execHost = project.hostId ? hostsRegistry.getHost(project.hostId) : storageHost
+    if (!execHost) return { ok: false as const, error: '项目绑定的主机不存在' }
+    return { ok: true as const, execHost, rootPath: project.rootPath }
+  }
+
   // File & HTML/PDF Preview
   ipcMain.handle(IPC_CHANNELS.FILES_READ_PREVIEW, async (_ev, input: FilePreviewInput) => {
     if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
-    const storageHost = getStorageHost()
-    const project = await hostStore.getProject(storageHost, input.projectId)
-    if (!project) return { ok: false, error: '项目不存在' }
-    const execHost = project.hostId ? hostsRegistry.getHost(project.hostId) : storageHost
-    if (!execHost) return { ok: false, error: '项目绑定的主机不存在' }
-    const result = await readFilePreview(input, project.rootPath, execHost, sshPool)
+    const scope = await resolvePreviewScope(input)
+    if (!scope.ok) return { ok: false, error: scope.error }
+    const result = await readFilePreview(input, scope.rootPath, scope.execHost, sshPool)
     if (result.ok && (/\.html?$/i.test(result.path) || /\.pdf$/i.test(result.path))) {
       try {
-        const url = await ctx.services.htmlPreview.open(execHost, result.path, project.rootPath)
+        const url = await ctx.services.htmlPreview.open(scope.execHost, result.path, scope.rootPath)
         const hashIndex = input.href.indexOf('#')
         const rawHash = hashIndex >= 0 ? input.href.slice(hashIndex) : ''
         const preserveHash = rawHash && !/^#L\d+/i.test(rawHash) ? rawHash : ''
@@ -132,14 +154,11 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
 
   ipcMain.handle(IPC_CHANNELS.FILES_DOWNLOAD, async (_ev, input: FilePreviewInput) => {
     if (!input || typeof input.projectId !== 'string') return { ok: false, error: '项目无效' }
-    const storageHost = getStorageHost()
-    const project = await hostStore.getProject(storageHost, input.projectId)
-    if (!project) return { ok: false, error: '项目不存在' }
-    const execHost = project.hostId ? hostsRegistry.getHost(project.hostId) : storageHost
-    if (!execHost) return { ok: false, error: '项目绑定的主机不存在' }
+    const scope = await resolvePreviewScope(input)
+    if (!scope.ok) return { ok: false, error: scope.error }
     let resolved: { absolutePath: string; remote: boolean }
     try {
-      resolved = await resolveFilePreviewTarget(input, project.rootPath, execHost, sshPool)
+      resolved = await resolveFilePreviewTarget(input, scope.rootPath, scope.execHost, sshPool)
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -151,6 +170,6 @@ export function registerSystemIpcHandlers(ctx: IpcRegisterContext): void {
     }
     const saveRes = win ? await dialog.showSaveDialog(win, saveOpts) : await dialog.showSaveDialog(saveOpts)
     if (saveRes.canceled || !saveRes.filePath) return { ok: true, canceled: true }
-    return downloadPreviewFile(resolved.absolutePath, resolved.remote, execHost, sshPool, saveRes.filePath)
+    return downloadPreviewFile(resolved.absolutePath, resolved.remote, scope.execHost, sshPool, saveRes.filePath)
   })
 }

@@ -1,5 +1,5 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Bot, Copy, FileText, Plus, Search, Settings2, Users, X } from 'lucide-react'
+import { Bot, Copy, FileText, Layers, Plus, Search, Settings2, Users, X } from 'lucide-react'
 import { isProjectAssistantId, type Conversation, type HostConfig, type Message, type Project } from '../../shared/types'
 import type { ConvMessageSummary } from '../store/message-buckets'
 import { ActivityWave, Avatar, GroupAvatar } from './Avatars'
@@ -56,6 +56,8 @@ export interface ConversationSidebarProps {
   onSelectConversation: (id: string) => void
   onOpenProjectSettings: () => void
   onOpenProjectMemory: () => void
+  onOpenProjectArtifacts: () => void
+  artifactsCount?: number
   onOpenCreateGroup: () => void
   onOpenCreateBot: () => void
 }
@@ -72,6 +74,8 @@ export function ConversationSidebar({
   onSelectConversation,
   onOpenProjectSettings,
   onOpenProjectMemory,
+  onOpenProjectArtifacts,
+  artifactsCount = 0,
   onOpenCreateGroup,
   onOpenCreateBot,
 }: ConversationSidebarProps) {
@@ -146,11 +150,22 @@ export function ConversationSidebar({
           </div>
         </div>
         {activeProject?.kind === 'project' && (
-          <button type="button" className="project-memory-pill" onClick={onOpenProjectMemory}>
-            <FileText size={13} />
-            <span>项目共享记忆 · MEMORY.md</span>
-            <small>查看</small>
-          </button>
+          <div className="project-quick-pills">
+            <Tooltip content="查看项目共享记忆 (MEMORY.md)">
+              <button type="button" className="project-memory-pill" onClick={onOpenProjectMemory}>
+                <FileText size={13} />
+                <span>项目记忆</span>
+                <small>Wiki</small>
+              </button>
+            </Tooltip>
+            <Tooltip content="管理与预览项目产物（文档、原型与外部资料源）">
+              <button type="button" className="project-memory-pill" onClick={onOpenProjectArtifacts}>
+                <Layers size={13} />
+                <span>产物</span>
+                <small>{artifactsCount}</small>
+              </button>
+            </Tooltip>
+          </div>
         )}
         <div className="search">
           <Search size={17} />

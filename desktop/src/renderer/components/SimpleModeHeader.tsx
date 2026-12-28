@@ -2,6 +2,7 @@ import {
   FileDiff,
   GitGraph,
   Globe,
+  Layers,
   TerminalSquare,
 } from 'lucide-react'
 import type { DirectTab } from '@shared/types'
@@ -15,6 +16,8 @@ export interface SimpleModeHeaderProps {
   gitDiffOpen: boolean
   gitGraphOpen: boolean
   browserOpen: boolean
+  artifactsOpen?: boolean
+  activeWebShareCount?: number
   editingTabId: string | null
   editingTabTitle: string
   onStartRenameTab: (tab: DirectTab) => void
@@ -24,6 +27,7 @@ export interface SimpleModeHeaderProps {
   onToggleGitChanges: () => void
   onToggleGitGraph: () => void
   onToggleBrowser: () => void
+  onToggleArtifacts?: () => void
 }
 
 export function SimpleModeHeader({
@@ -34,6 +38,8 @@ export function SimpleModeHeader({
   gitDiffOpen,
   gitGraphOpen,
   browserOpen,
+  artifactsOpen,
+  activeWebShareCount = 0,
   editingTabId,
   editingTabTitle,
   onStartRenameTab,
@@ -43,6 +49,7 @@ export function SimpleModeHeader({
   onToggleGitChanges,
   onToggleGitGraph,
   onToggleBrowser,
+  onToggleArtifacts,
 }: SimpleModeHeaderProps) {
   const isEditing = Boolean(activeTab && editingTabId === activeTab.id)
   const isTerminal = activeTab?.kind === 'terminal'
@@ -110,6 +117,31 @@ export function SimpleModeHeader({
               </button>
             </Tooltip>
           </>
+        )}
+
+        {onToggleArtifacts && (
+          <Tooltip
+            content={
+              activeWebShareCount > 0
+                ? `产物工作区（当前有 ${activeWebShareCount} 个局域网外链运行中）`
+                : '产物工作区'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className={`simple-header-btn is-icon-only has-status-dot ${artifactsOpen ? 'active' : ''}`}
+              aria-label={
+                activeWebShareCount > 0
+                  ? `产物工作区，当前有 ${activeWebShareCount} 个外链运行中`
+                  : '产物工作区'
+              }
+              onClick={onToggleArtifacts}
+            >
+              <Layers size={16} />
+              {activeWebShareCount > 0 && <span className="web-share-header-dot" aria-hidden="true" />}
+            </button>
+          </Tooltip>
         )}
 
         <Tooltip content="内置浏览器预览" side="bottom">

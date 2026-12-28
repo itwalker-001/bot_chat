@@ -7,7 +7,6 @@ import type {
   Conversation,
   DirectTab,
   EngineId,
-  FavoriteMessage,
   HostConfig,
   MessageAttachment,
   Person,
@@ -205,6 +204,24 @@ export function useComposerController({
       }))
     }
   }
+
+  const appendPendingAttachment = useCallback(
+    (attachment: MessageAttachment) => {
+      if (!conversation) return
+      const tab = isSplit && focusedPane === 'secondary' ? secondaryTab : primaryTab
+      const key = conversation.kind === 'direct' ? (tab?.kind === 'chat' ? tab.id : null) : conversation.id
+      if (!key) return
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [key]: [...(prev[key] ?? []), attachment],
+      }))
+      requestAnimationFrame(() => {
+        if (conversation.kind === 'direct') directInputRefs.current[key]?.focus()
+        else groupInputRef.current?.focus()
+      })
+    },
+    [conversation, focusedPane, isSplit, primaryTab, secondaryTab],
+  )
 
   async function handlePickComposerAttachments(key: string) {
     const picked = await useWorkspaceStore.getState().pickAttachments()
@@ -572,30 +589,20 @@ export function useComposerController({
     groupInputRef.current?.focus()
   }
 
-  function insertFavoriteIntoComposer(fav: FavoriteMessage) {
+  function insertTextIntoComposer(text: string) {
+    const trimmed = text.trim()
+    if (!trimmed) return
     const targetKey =
       conversation?.kind === 'direct'
         ? (focusedTab?.id ?? currentBotTabs[0]?.id ?? '')
         : (conversation?.id ?? '')
     if (!targetKey) return
-    if (fav.text) {
-      setDrafts((ds) => {
-        const existing = ds[targetKey] ?? ''
-        const next = existing.trim() ? `${existing}\n\n${fav.text}` : fav.text
-        return { ...ds, [targetKey]: next }
-      })
-      resetInputHistory(targetKey)
-    }
-    if (fav.attachments?.length) {
-      const stamp = Date.now()
-      setPendingAttachments((prev) => ({
-        ...prev,
-        [targetKey]: [
-          ...(prev[targetKey] ?? []),
-          ...fav.attachments!.map((a, idx) => ({ ...a, id: `${a.id}-fav-${stamp}-${idx}` })),
-        ],
-      }))
-    }
+    setDrafts((ds) => {
+      const existing = ds[targetKey] ?? ''
+      const next = existing.trim() ? `${existing}\n\n${trimmed}` : trimmed
+      return { ...ds, [targetKey]: next }
+    })
+    resetInputHistory(targetKey)
     requestAnimationFrame(() => {
       const input =
         conversation?.kind === 'direct' ? directInputRefs.current[targetKey] : groupInputRef.current
@@ -641,6 +648,7 @@ export function useComposerController({
     handleUnpinCurrentGroupArtifact,
     handlePickBrowserElement,
     addFilesToComposer,
+    appendPendingAttachment,
     handlePickComposerAttachments,
     handleComposerPaste,
     insertSkillMention,
@@ -648,7 +656,7 @@ export function useComposerController({
     handleComposerHistoryKeyDown,
     handleSend,
     appendMention,
-    insertFavoriteIntoComposer,
+    insertTextIntoComposer,
     renderPendingAttachments,
     renderPickedElements,
     renderTargetHosts,

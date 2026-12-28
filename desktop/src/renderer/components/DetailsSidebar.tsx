@@ -1,28 +1,17 @@
-import { useMemo, useState } from 'react'
 import {
-  ArrowUpRight,
-  Check,
   ChevronRight,
   Code2,
-  Copy,
-  CornerDownLeft,
   FileText,
-  GitCommitHorizontal,
-  Paperclip,
-  Search,
   ShieldCheck,
   Sparkles,
-  Star,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
 import {
   isProjectAssistantId,
-  type ArtifactRef,
   type Conversation,
   type DirectTab,
-  type FavoriteMessage,
   type GroupDraft,
   type HostConfig,
   type Message,
@@ -31,7 +20,6 @@ import {
 } from '../../shared/types'
 import { ActivityWave, Avatar, AvatarChoices, GroupAvatar, accessories } from './Avatars'
 import { BotProfileTextField } from './BotProfileTextField'
-import { confirmAction } from '../ui'
 import { BotWorkingDirField } from './BotWorkingDirField'
 import { BotDirectoryStatus } from './BotDirectoryStatus'
 import { formatToolPolicySummary } from './ToolPolicyDialog'
@@ -51,24 +39,16 @@ export interface DetailsSidebarProps {
   projectExecHost: HostConfig | undefined
   activeBotId: string
   activeStreams: Record<string, { conversationId: string; botId: string }>
-  pinnedArtifacts: Record<string, ArtifactRef[]>
   soul: Record<string, string>
   memory: Record<string, string>
   botSkillsCount: number
-  botDetailTab: 'info' | 'appearance' | 'favorites'
-  onBotDetailTabChange: (tab: 'info' | 'appearance' | 'favorites') => void
-  favorites: FavoriteMessage[]
-  onRemoveFavorite: (favoriteId: string) => void
-  onInsertFavorite: (fav: FavoriteMessage) => void
-  onJumpToFavorite: (fav: FavoriteMessage) => void
+  botDetailTab: 'info' | 'appearance'
+  onBotDetailTabChange: (tab: 'info' | 'appearance') => void
   logoError: string
   onReadLogo: (file: File | undefined, onRead: (value: string) => void) => void
   onPickLocalDir: () => Promise<string | null>
   onOpenGroupSettings: (draft: GroupDraft) => void
   onStartDirect: (botId: string) => Promise<void>
-  onPinArtifact: (conversationId: string, artifact: ArtifactRef) => void
-  onUnpinArtifact: (conversationId: string, artifactId: string) => void
-  onDeleteArtifact: (artifactId: string) => Promise<void>
   onUpdateBot: (botId: string, patch: Partial<Person>) => Promise<void>
   onDeleteBot: () => void
   onOpenDocModal: (kind: 'soul' | 'memory') => void
@@ -90,83 +70,25 @@ export function DetailsSidebar({
   projectExecHost,
   activeBotId,
   activeStreams,
-  pinnedArtifacts,
   soul,
   memory,
   botSkillsCount,
   botDetailTab,
   onBotDetailTabChange,
-  favorites,
-  onRemoveFavorite,
-  onInsertFavorite,
-  onJumpToFavorite,
   logoError,
   onReadLogo,
   onPickLocalDir,
   onOpenGroupSettings,
   onStartDirect,
-  onPinArtifact,
-  onUnpinArtifact,
-  onDeleteArtifact,
   onUpdateBot,
   onDeleteBot,
   onOpenDocModal,
   onOpenSkillsModal,
   onOpenToolPolicyModal,
 }: DetailsSidebarProps) {
-  const [favQuery, setFavQuery] = useState('')
-  const [favScope, setFavScope] = useState<'bot' | 'project'>('bot')
-  const [copiedFavId, setCopiedFavId] = useState<string | null>(null)
-
-  const currentProjectId = activeProject?.id ?? conversation?.projectId ?? ''
-  const projectFavorites = useMemo(
-    () => favorites.filter((f) => !currentProjectId || f.projectId === currentProjectId),
-    [favorites, currentProjectId],
-  )
-  const botFavoritesCount = useMemo(
-    () => projectFavorites.filter((f) => f.botId === activeBotId).length,
-    [projectFavorites, activeBotId],
-  )
-  const filteredFavorites = useMemo(() => {
-    const base = favScope === 'bot' ? projectFavorites.filter((f) => f.botId === activeBotId) : projectFavorites
-    const q = favQuery.trim().toLowerCase()
-    if (!q) return base
-    return base.filter((f) => {
-      if (f.text.toLowerCase().includes(q)) return true
-      if (f.senderName.toLowerCase().includes(q)) return true
-      if (f.attachments?.some((a) => a.name.toLowerCase().includes(q))) return true
-      return false
-    })
-  }, [projectFavorites, favScope, activeBotId, favQuery])
-
-  const handleCopyFavorite = async (fav: FavoriteMessage) => {
-    let ok = false
-    if (fav.attachments?.length && window.desktopApi?.window?.copyMessage) {
-      try {
-        ok = await window.desktopApi.window.copyMessage({ text: fav.text, attachments: fav.attachments })
-      } catch {
-        ok = false
-      }
-    }
-    if (!ok && fav.text) {
-      try {
-        await navigator.clipboard.writeText(fav.text)
-        ok = true
-      } catch {
-        ok = false
-      }
-    }
-    if (!ok) return
-    setCopiedFavId(fav.id)
-    window.setTimeout(() => {
-      setCopiedFavId((prev) => (prev === fav.id ? null : prev))
-    }, 1500)
-  }
-
   if (!showMembers || !conversation) return null
 
   if (conversation.kind === 'group') {
-    const groupArtifacts = visibleMessages.flatMap((m) => m.artifacts ?? [])
     return (
       <aside className="details group-details">
         <div className="details-header">
@@ -193,7 +115,7 @@ export function DetailsSidebar({
                 })
               }
             >
-              管理
+              群设置
             </button>
           </div>
           <div className="detail-group">
@@ -243,78 +165,6 @@ export function DetailsSidebar({
                 )
               })}
             </div>
-          </div>
-          <div className="detail-group">
-            <div className="detail-label">
-              <span>群产物 · {groupArtifacts.length}</span>
-            </div>
-            {groupArtifacts.length > 0 ? (
-              <div className="group-artifact-feed">
-                {groupArtifacts.map((art) => {
-                  const isPinned = (pinnedArtifacts[conversation.id] ?? []).some((a) => a.id === art.id)
-                  return (
-                    <div className={`group-artifact-row ${isPinned ? 'pinned' : ''}`} key={art.id}>
-                      <Tooltip content={isPinned ? '点击取消引用' : '点击附加到输入框以引用交接'}><button
-                        type="button"
-                        className="group-artifact-select"
-                        onClick={() =>
-                          isPinned
-                            ? onUnpinArtifact(conversation.id, art.id)
-                            : onPinArtifact(conversation.id, art)
-                        }
-                      >
-                        <span className={`artifact-icon kind-${art.kind}`}>
-                          {art.kind === 'commit' || art.kind === 'worktree' ? (
-                            <GitCommitHorizontal size={13} />
-                          ) : (
-                            <FileText size={13} />
-                          )}
-                        </span>
-                        <span className="group-artifact-meta">
-                          <strong>{art.title}</strong>
-                          <small>{art.ref}</small>
-                        </span>
-                        {isPinned && <span className="group-artifact-pinned-tag">已引用</span>}
-                      </button></Tooltip>
-                      <div className="group-artifact-actions">
-                        <Tooltip content={isPinned ? '取消引用' : '引用到输入框'}><button
-                          type="button"
-                          className={`group-artifact-action-btn ${isPinned ? 'is-active' : ''}`}
-                          aria-label={isPinned ? '取消引用' : '引用到输入框'}
-                          onClick={() =>
-                            isPinned
-                              ? onUnpinArtifact(conversation.id, art.id)
-                              : onPinArtifact(conversation.id, art)
-                          }
-                        >
-                          <Paperclip size={12} />
-                        </button></Tooltip>
-                        <Tooltip content={`移除群产物「${art.title}」`}><button
-                          type="button"
-                          className="group-artifact-action-btn is-danger"
-                          aria-label={`移除群产物 ${art.title}`}
-                          onClick={() => {
-                            void confirmAction({
-                              title: `移除群产物「${art.title}」？`,
-                              description: '移除后该产物将从当前群产物列表中清除，不影响底层代码或文件。',
-                              confirmLabel: '确认移除',
-                              onConfirm: async () => {
-                                onUnpinArtifact(conversation.id, art.id)
-                                await onDeleteArtifact(art.id)
-                              },
-                            })
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button></Tooltip>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : (
-              <p className="detail-empty-hint">Bot 产出的文档或 Git commit 将汇总于此，便于一键引用交接。</p>
-            )}
           </div>
         </div>
       </aside>
@@ -366,119 +216,8 @@ export function DetailsSidebar({
         >
           外观
         </button>
-        <button
-          role="tab"
-          aria-selected={botDetailTab === 'favorites'}
-          className={botDetailTab === 'favorites' ? 'tab-active' : ''}
-          onClick={() => onBotDetailTabChange('favorites')}
-        >
-          收藏{botFavoritesCount > 0 ? ` ${botFavoritesCount}` : ''}
-        </button>
       </div>
       <div className="settings-content">
-        {botDetailTab === 'favorites' && (
-          <section className="settings-favorites">
-            <div className="fav-search-row">
-              <Search size={13} className="fav-search-icon" />
-              <input
-                type="text"
-                className="fav-search-input"
-                placeholder="搜索收藏内容、命令或附件…"
-                value={favQuery}
-                onChange={(e) => setFavQuery(e.target.value)}
-              />
-              {favQuery && (
-                <button
-                  type="button"
-                  className="fav-search-clear"
-                  aria-label="清空搜索"
-                  onClick={() => setFavQuery('')}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <div className="fav-scope-row" role="group" aria-label="收藏范围">
-              <button
-                type="button"
-                className={favScope === 'bot' ? 'is-active' : ''}
-                onClick={() => setFavScope('bot')}
-              >
-                当前 Bot ({botFavoritesCount})
-              </button>
-              <button
-                type="button"
-                className={favScope === 'project' ? 'is-active' : ''}
-                onClick={() => setFavScope('project')}
-              >
-                本项目 ({projectFavorites.length})
-              </button>
-            </div>
-            {filteredFavorites.length === 0 ? (
-              <div className="fav-empty">
-                <Star size={18} />
-                <span>{favQuery ? '没有匹配的收藏记录' : '暂无收藏消息'}</span>
-                <small>点击任意消息下方的「收藏」按钮即可保存，方便随时检索、复制或引用。</small>
-              </div>
-            ) : (
-              <div className="fav-list">
-                {filteredFavorites.map((fav) => {
-                  const date = new Date(fav.createdAt)
-                  const timeLabel = `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-                  const isCopied = copiedFavId === fav.id
-                  return (
-                    <div className="fav-card" key={fav.id}>
-                      <div className="fav-card-head">
-                        <span className="fav-card-sender">{fav.senderName || people[fav.sender]?.name || fav.sender}</span>
-                        <span className="fav-card-time">{timeLabel}</span>
-                      </div>
-                      {fav.text && <div className="fav-card-text">{fav.text}</div>}
-                      {fav.attachments?.length ? (
-                        <div className="fav-card-atts">
-                          {fav.attachments.map((att) => (
-                            <span className="fav-card-att" key={att.id}>
-                              <Paperclip size={10} /> {att.name}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                      <div className="fav-card-actions">
-                        <Tooltip content={isCopied ? '已复制' : '复制内容'}>
-                          <button type="button" onClick={() => void handleCopyFavorite(fav)}>
-                            {isCopied ? <Check size={11} /> : <Copy size={11} />}
-                            <span>{isCopied ? '已复制' : '复制'}</span>
-                          </button>
-                        </Tooltip>
-                        <Tooltip content="引用到当前输入框">
-                          <button type="button" onClick={() => onInsertFavorite(fav)}>
-                            <CornerDownLeft size={11} />
-                            <span>引用</span>
-                          </button>
-                        </Tooltip>
-                        <Tooltip content="定位到原消息">
-                          <button type="button" onClick={() => onJumpToFavorite(fav)}>
-                            <ArrowUpRight size={11} />
-                            <span>定位</span>
-                          </button>
-                        </Tooltip>
-                        <Tooltip content="取消收藏">
-                          <button
-                            type="button"
-                            className="is-danger"
-                            aria-label="取消收藏"
-                            onClick={() => onRemoveFavorite(fav.id)}
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        </Tooltip>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-        )}
         {botDetailTab === 'appearance' && (
           <section className="settings-appearance">
             <div className="field-label">头像</div>

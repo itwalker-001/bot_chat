@@ -24,9 +24,11 @@ import type {
   SessionHistoryItem,
   UpdateProjectPatch,
 } from '../../shared/ipc'
+import type { ListScopedArtifactsInput, ProjectArtifactSource } from '../../shared/project-artifacts'
+import type { ArtifactRef } from '../../shared/types'
 import type { BotFileStore } from './file-store'
+import * as artifactsRepo from './host-store/artifacts-repo'
 import * as entitiesRepo from './host-store/entities-repo'
-import * as favoritesRepo from './host-store/favorites-repo'
 import type { ProjectMeta } from './host-store/mappers'
 import * as messagesRepo from './host-store/messages-repo'
 import * as projectsRepo from './host-store/projects-repo'
@@ -36,14 +38,6 @@ import * as tabsRepo from './host-store/tabs-repo'
 export type { ProjectMeta }
 
 export interface HostStore {
-  toggleFavorite(
-    host: HostConfig,
-    input: favoritesRepo.ToggleFavoriteInput,
-  ): Promise<{ favorited: boolean; item?: import('../../shared/types').FavoriteMessage; favorites: import('../../shared/types').FavoriteMessage[] }>
-  removeFavorite(
-    host: HostConfig,
-    favoriteId: string,
-  ): Promise<{ favorites: import('../../shared/types').FavoriteMessage[] }>
   loadSnapshot(host: HostConfig): Promise<HostDbSnapshot>
   getActiveProjectId(host: HostConfig): Promise<string>
   getProject(host: HostConfig, projectId?: string): Promise<ProjectMeta | undefined>
@@ -92,6 +86,31 @@ export interface HostStore {
   updateGroup(host: HostConfig, groupId: string, patch: GroupDraft): Promise<Conversation>
   deleteGroup(host: HostConfig, groupId: string): Promise<void>
   deleteArtifact(host: HostConfig, artifactId: string): Promise<void>
+  listArtifactSources(host: HostConfig, projectId: string): Promise<ProjectArtifactSource[]>
+  getArtifactSource(host: HostConfig, sourceId: string, projectId?: string): Promise<ProjectArtifactSource | undefined>
+  insertArtifactSource(host: HostConfig, input: artifactsRepo.InsertArtifactSourceInput): Promise<ProjectArtifactSource>
+  updateArtifactSource(
+    host: HostConfig,
+    sourceId: string,
+    patch: artifactsRepo.UpdateArtifactSourcePatch,
+  ): Promise<ProjectArtifactSource | undefined>
+  deleteArtifactSource(host: HostConfig, sourceId: string, projectId?: string): Promise<boolean>
+  listScopedArtifacts(host: HostConfig, input: ListScopedArtifactsInput): Promise<ArtifactRef[]>
+  getArtifactItem(host: HostConfig, artifactId: string, projectId?: string): Promise<ArtifactRef | undefined>
+  insertArtifactItem(host: HostConfig, input: artifactsRepo.InsertArtifactItemInput): Promise<ArtifactRef>
+  updateArtifactItemShare(
+    host: HostConfig,
+    artifactId: string,
+    patch: artifactsRepo.UpdateArtifactItemSharePatch,
+    projectId?: string,
+  ): Promise<ArtifactRef | undefined>
+  renameArtifactItem(
+    host: HostConfig,
+    artifactId: string,
+    title: string,
+    projectId?: string,
+  ): Promise<ArtifactRef | undefined>
+  deleteArtifactItem(host: HostConfig, artifactId: string, projectId?: string): Promise<boolean>
   markRead(host: HostConfig, conversationId: string): Promise<void>
   upsertTab(host: HostConfig, tab: DirectTab): Promise<DirectTab>
   reorderTabs(host: HostConfig, projectId: string, botId: string, tabIds: string[]): Promise<void>
@@ -201,14 +220,6 @@ export class LocalSqliteHostStore implements HostStore {
     return messagesRepo.loadOlderMessages(this.openDb(host), this.fileStore, input)
   }
 
-  async toggleFavorite(host: HostConfig, input: favoritesRepo.ToggleFavoriteInput) {
-    return favoritesRepo.toggleFavorite(this.openDb(host), input)
-  }
-
-  async removeFavorite(host: HostConfig, favoriteId: string) {
-    return favoritesRepo.removeFavorite(this.openDb(host), favoriteId)
-  }
-
   async loadSnapshot(host: HostConfig): Promise<HostDbSnapshot> {
     return projectsRepo.loadSnapshot(this.openDb(host), this.fileStore, host)
   }
@@ -271,6 +282,74 @@ export class LocalSqliteHostStore implements HostStore {
 
   async deleteArtifact(host: HostConfig, artifactId: string): Promise<void> {
     entitiesRepo.deleteArtifact(this.openDb(host), artifactId)
+  }
+
+  async listArtifactSources(host: HostConfig, projectId: string): Promise<ProjectArtifactSource[]> {
+    return artifactsRepo.listArtifactSources(this.openDb(host), projectId)
+  }
+
+  async getArtifactSource(
+    host: HostConfig,
+    sourceId: string,
+    projectId?: string,
+  ): Promise<ProjectArtifactSource | undefined> {
+    return artifactsRepo.getArtifactSource(this.openDb(host), sourceId, projectId)
+  }
+
+  async insertArtifactSource(
+    host: HostConfig,
+    input: artifactsRepo.InsertArtifactSourceInput,
+  ): Promise<ProjectArtifactSource> {
+    return artifactsRepo.insertArtifactSource(this.openDb(host), input)
+  }
+
+  async updateArtifactSource(
+    host: HostConfig,
+    sourceId: string,
+    patch: artifactsRepo.UpdateArtifactSourcePatch,
+  ): Promise<ProjectArtifactSource | undefined> {
+    return artifactsRepo.updateArtifactSource(this.openDb(host), sourceId, patch)
+  }
+
+  async deleteArtifactSource(host: HostConfig, sourceId: string, projectId?: string): Promise<boolean> {
+    return artifactsRepo.deleteArtifactSource(this.openDb(host), sourceId, projectId)
+  }
+
+  async listScopedArtifacts(host: HostConfig, input: ListScopedArtifactsInput): Promise<ArtifactRef[]> {
+    return artifactsRepo.listScopedArtifacts(this.openDb(host), input)
+  }
+
+  async getArtifactItem(host: HostConfig, artifactId: string, projectId?: string): Promise<ArtifactRef | undefined> {
+    return artifactsRepo.getArtifactItem(this.openDb(host), artifactId, projectId)
+  }
+
+  async insertArtifactItem(
+    host: HostConfig,
+    input: artifactsRepo.InsertArtifactItemInput,
+  ): Promise<ArtifactRef> {
+    return artifactsRepo.insertArtifactItem(this.openDb(host), input)
+  }
+
+  async updateArtifactItemShare(
+    host: HostConfig,
+    artifactId: string,
+    patch: artifactsRepo.UpdateArtifactItemSharePatch,
+    projectId?: string,
+  ): Promise<ArtifactRef | undefined> {
+    return artifactsRepo.updateArtifactItemShare(this.openDb(host), artifactId, patch, projectId)
+  }
+
+  async renameArtifactItem(
+    host: HostConfig,
+    artifactId: string,
+    title: string,
+    projectId?: string,
+  ): Promise<ArtifactRef | undefined> {
+    return artifactsRepo.renameArtifactItem(this.openDb(host), artifactId, title, projectId)
+  }
+
+  async deleteArtifactItem(host: HostConfig, artifactId: string, projectId?: string): Promise<boolean> {
+    return artifactsRepo.deleteArtifactItem(this.openDb(host), artifactId, projectId)
   }
 
   async markRead(host: HostConfig, conversationId: string): Promise<void> {

@@ -1,4 +1,5 @@
 import { createIpcRegisterContext, type MainServices } from './context'
+import { registerArtifactsIpcHandlers } from './register-artifacts'
 import { registerHostIpcHandlers } from './register-hosts'
 import { registerRelayIpcHandlers } from './register-relay'
 import { registerRuntimeIpcHandlers } from './register-runtime'
@@ -14,4 +15,5 @@ export function registerIpcHandlers(services: MainServices): void {
   registerHostIpcHandlers(ctx)
   registerWorkspaceIpcHandlers(ctx)
   registerRuntimeIpcHandlers(ctx)
+  registerArtifactsIpcHandlers(ctx)
 }

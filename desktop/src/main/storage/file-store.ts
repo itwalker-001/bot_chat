@@ -152,6 +152,12 @@ export class BotFileStore {
     return dir
   }
 
+  getProjectArtifactsDir(hostId: string, projectId: string): string {
+    const dir = path.join(this.getProjectDir(hostId, projectId), 'artifacts')
+    fs.mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
   private memoryPagePath(dir: string, name: string): string {
     if (!/^(?:MEMORY|[a-z0-9][a-z0-9-]{0,79})\.md$/.test(name)) {
       throw new Error('Invalid memory page name')

@@ -4,9 +4,8 @@ import {
   messageBucketKey,
   type BotPaneState,
   type DirectTab,
-  type FavoriteMessage,
 } from '@shared/types'
-import type { SessionHistoryItem, ToggleFavoriteMessageInput } from '@shared/ipc'
+import type { SessionHistoryItem } from '@shared/ipc'
 import {
   mergeRestoredMessagesToBucket,
   prependOlderMessagesToBucket,
@@ -17,7 +16,6 @@ import { omitKeys, pickBucketState, type WorkspaceSlice } from './types'
 export interface TabsSessionsSlice {
   directTabs: DirectTab[]
   paneState: Record<string, BotPaneState>
-  favorites: FavoriteMessage[]
   hasMoreMessages: Record<string, boolean>
   loadingOlderMessages: Record<string, boolean>
 
@@ -35,14 +33,11 @@ export interface TabsSessionsSlice {
     beforeMessageId: string
   }): Promise<number>
   updatePaneState(paneKey: string, pane: BotPaneState): Promise<void>
-  toggleFavorite(input: ToggleFavoriteMessageInput): Promise<boolean>
-  removeFavorite(favoriteId: string): Promise<void>
 }
 
 export const createTabsSessionsSlice: WorkspaceSlice<TabsSessionsSlice> = (set, get) => ({
   directTabs: [],
   paneState: {},
-  favorites: [],
   hasMoreMessages: {},
   loadingOlderMessages: {},
 
@@ -246,16 +241,5 @@ export const createTabsSessionsSlice: WorkspaceSlice<TabsSessionsSlice> = (set, 
   async updatePaneState(paneKey, pane) {
     set((s) => ({ paneState: { ...s.paneState, [paneKey]: pane } }))
     await window.desktopApi.workspace.updatePaneState(paneKey, pane)
-  },
-
-  async toggleFavorite(input) {
-    const res = await window.desktopApi.workspace.toggleFavorite(input)
-    set({ favorites: res.favorites })
-    return res.favorited
-  },
-
-  async removeFavorite(favoriteId) {
-    const res = await window.desktopApi.workspace.removeFavorite(favoriteId)
-    set({ favorites: res.favorites })
   },
 })

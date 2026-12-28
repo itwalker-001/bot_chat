@@ -8,6 +8,7 @@ import {
   type DirectTab,
   type InteractionResolution,
   type Message,
+  type Person,
 } from '@shared/types'
 import { resolveBotWorkingDir } from '@shared/bot-cwd'
 import {
@@ -26,6 +27,7 @@ import { SimpleProjectSidebar } from './components/SimpleProjectSidebar'
 import { SkillLibraryPanel } from './components/SkillLibraryPanel'
 import { WorkspaceChatMain } from './components/WorkspaceChatMain'
 import { WorkspaceSidePanels } from './components/WorkspaceSidePanels'
+import { useArtifactsWorkspace } from './hooks/useArtifactsWorkspace'
 import { useBrowserPreview } from './hooks/useBrowserPreview'
 import { useGitChanges } from './hooks/useGitChanges'
 import { useComposerController } from './hooks/useComposerController'
@@ -62,7 +64,6 @@ export default function App() {
     memory,
     directTabs,
     paneState,
-    favorites,
     selectedConversationId,
     activeBotId,
     modelsByEngine,
@@ -92,7 +93,6 @@ export default function App() {
       memory: s.memory,
       directTabs: s.directTabs,
       paneState: s.paneState,
-      favorites: s.favorites,
       selectedConversationId: s.selectedConversationId,
       activeBotId: s.activeBotId,
       modelsByEngine: s.modelsByEngine,
@@ -138,10 +138,9 @@ export default function App() {
 
   const [showMembers, setShowMembers] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('bot-chat-details-open')
-      return saved === null ? true : saved === 'true'
+      return localStorage.getItem('bot-chat-details-open') === 'true'
     } catch {
-      return true
+      return false
     }
   })
   useEffect(() => {
@@ -152,8 +151,7 @@ export default function App() {
     }
   }, [showMembers])
 
-  const favoriteMessageIds = useMemo(() => new Set(favorites.map((f) => f.messageId)), [favorites])
-  const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance' | 'favorites'>('info')
+  const [botDetailTab, setBotDetailTab] = useState<'info' | 'appearance'>('info')
   const [focusedPane, setFocusedPane] = useState<'primary' | 'secondary'>('primary')
   const [expandedRouteMsgId, setExpandedRouteMsgId] = useState<string | null>(null)
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({})
@@ -196,29 +194,6 @@ export default function App() {
       if (projectId) browser.openFileInPreview({ projectId, href })
     },
     [browser.openFileInPreview],
-  )
-
-  const handleToggleFavorite = useCallback(
-    (
-      message: Message,
-      meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
-    ) => {
-      const state = useWorkspaceStore.getState()
-      const senderName =
-        state.people[message.sender]?.name ?? (message.sender === 'me' ? '我' : meta.botId)
-      void state.toggleFavorite({
-        projectId: meta.projectId,
-        botId: meta.botId,
-        conversationId: meta.conversationId,
-        tabId: meta.tabId,
-        messageId: message.id,
-        sender: message.sender,
-        senderName,
-        text: message.text,
-        attachments: message.attachments,
-      })
-    },
-    [],
   )
 
   const handleToggleTool = useCallback((tid: string) => {
@@ -340,6 +315,27 @@ export default function App() {
     btwAsk: btw.ask,
   })
 
+  const projectBots = useMemo(
+    () => projectBotIds.map((id) => people[id]).filter((p): p is Person => Boolean(p && p.id !== 'me')),
+    [projectBotIds, people],
+  )
+  const projectGroups = useMemo(
+    () => projectConversations.filter((c) => c.kind === 'group'),
+    [projectConversations],
+  )
+
+  const artifacts = useArtifactsWorkspace({
+    projectId: effectiveProjectId,
+    conversation,
+    directBotId,
+    activeBotId,
+    activeTabId: focusedTab?.id,
+    setShowMembers,
+    closeBrowserPane: browser.closeBrowserPane,
+    openUrlInPreview: browser.openUrlInPreview,
+    onAttachToComposer: composer.appendPendingAttachment,
+  })
+
   const groupDraftText = conversation?.kind === 'group' ? composer.drafts[conversation.id] ?? '' : ''
   const groupMembers =
     conversation?.kind === 'group' ? conversation.members.filter((id) => id !== 'me' && Boolean(people[id])) : []
@@ -366,6 +362,32 @@ export default function App() {
     activeStreamCount: Object.keys(activeStreams).length,
     onCloseBrowserPane: browser.closeBrowserPane,
   })
+
+  // Keep Group Details open by default in group chats and collapsed by default in direct bot chats,
+  // so group vs. bot conversations stay visually distinct when switching.
+  const activeConversationId = conversation?.id
+  const activeConversationKind = conversation?.kind
+  const { closePane: closeArtifactsPane } = artifacts
+  const { closeBrowserPane } = browser
+  const { closeCodeWorkspace } = git
+  useEffect(() => {
+    if (isSimpleMode || !activeConversationId || !activeConversationKind) return
+    if (activeConversationKind === 'group') {
+      closeArtifactsPane()
+      closeBrowserPane()
+      closeCodeWorkspace()
+      setShowMembers(true)
+    } else {
+      setShowMembers(false)
+    }
+  }, [
+    isSimpleMode,
+    activeConversationId,
+    activeConversationKind,
+    closeArtifactsPane,
+    closeBrowserPane,
+    closeCodeWorkspace,
+  ])
 
   function handleSelectConversation(id: string) {
     store.selectConversation(id)
@@ -605,6 +627,15 @@ export default function App() {
                   onQueryChange={setQuery}
                   onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
                   onOpenProjectMemory={() => dialogs.setProjectMemoryOpen(true)}
+                  onOpenProjectArtifacts={() => {
+                    git.closeCodeWorkspace()
+                    artifacts.openPane('all')
+                  }}
+                  artifactsCount={
+                    artifacts.conversationArtifacts.length +
+                    artifacts.projectSharedArtifacts.length +
+                    artifacts.sourceEntriesCount
+                  }
                   onToggleSessionHistory={() => tabs.setSessionHistoryOpen((v) => !v)}
                   onSelectTab={(tabId) => {
                     tabs.setSessionHistoryOpen(false)
@@ -638,6 +669,18 @@ export default function App() {
                   onSelectConversation={handleSelectConversation}
                   onOpenProjectSettings={() => dialogs.setProjectSettingsOpen(true)}
                   onOpenProjectMemory={() => dialogs.setProjectMemoryOpen(true)}
+                  onOpenProjectArtifacts={() => {
+                    git.closeCodeWorkspace()
+                    artifacts.openPane('all')
+                  }}
+                  artifactsCount={
+                    artifacts.conversationArtifacts.length +
+                    (conversation?.kind === 'group'
+                      ? artifacts.groupArtifacts.length
+                      : artifacts.botArtifacts.length) +
+                    artifacts.projectSharedArtifacts.length +
+                    artifacts.sourceEntriesCount
+                  }
                   onOpenCreateGroup={() => {
                     dialogs.setNewMembers([])
                     dialogs.setCreateOpen(true)
@@ -686,7 +729,6 @@ export default function App() {
                 botSkillsById={dialogs.botSkillsById}
                 compactingTabs={compactingTabs}
                 syncedMsgIds={syncedMsgIds}
-                favoriteMessageIds={favoriteMessageIds}
                 expandedToolIds={expandedToolIds}
                 expandedArtifactIds={expandedArtifactIds}
                 expandedRouteMsgId={expandedRouteMsgId}
@@ -700,6 +742,9 @@ export default function App() {
                 tabs={tabs}
                 git={git}
                 browser={browser}
+                artifacts={artifacts}
+                projectBots={projectBots}
+                projectGroups={projectGroups}
                 composer={composer}
                 scroll={scroll}
                 resolveGroupModel={resolveGroupModel}
@@ -708,7 +753,6 @@ export default function App() {
                 syncDirectReplyToGroup={syncDirectReplyToGroup}
                 retryGroupBot={retryGroupBot}
                 handleOpenBubbleFile={handleOpenBubbleFile}
-                handleToggleFavorite={handleToggleFavorite}
                 handleToggleTool={handleToggleTool}
                 handleToggleArtifact={handleToggleArtifact}
                 handleNoopPinArtifact={handleNoopPinArtifact}
@@ -716,16 +760,6 @@ export default function App() {
                 handleResolveApproval={handleResolveApproval}
                 handleRequestCompactContext={handleRequestCompactContext}
                 ensureBotSkillsLoaded={dialogs.ensureBotSkillsLoaded}
-                onOpenGroupSettings={() => {
-                  if (!conversation) return
-                  dialogs.setGroupDraft({
-                    name: conversation.name,
-                    logo: conversation.logo ?? '',
-                    members: [...conversation.members],
-                  })
-                  dialogs.setLogoError('')
-                  dialogs.setGroupSettingsOpen(true)
-                }}
                 onUploadGroupLogo={(file) => {
                   dialogs.readLogo(file, (logo) => dialogs.setGroupDraft((d) => (d ? { ...d, logo } : d)))
                 }}
@@ -756,13 +790,13 @@ export default function App() {
                 memory={memory}
                 botDetailTab={botDetailTab}
                 onBotDetailTabChange={setBotDetailTab}
-                favorites={favorites}
-                onRemoveFavorite={(id) => void store.removeFavorite(id)}
                 onPickLocalDir={() => store.pickDataDir()}
-                onDeleteArtifact={(id) => store.deleteArtifact(id)}
                 onUpdateBot={(botId, patch) => store.updateBot(botId, patch)}
                 git={git}
                 browser={browser}
+                artifacts={artifacts}
+                projectBots={projectBots}
+                projectGroups={projectGroups}
                 tabs={tabs}
                 composer={composer}
                 scroll={scroll}

@@ -443,6 +443,41 @@ export function removeProjectFromBuckets(
   }
 }
 
+export function upsertArtifactInBuckets(
+  state: MessageBucketState,
+  artifact: import('@shared/types').ArtifactRef,
+): MessageBucketState {
+  if (!artifact.messageId) return state
+  let changed = false
+  const nextByBucket: Record<string, Message[]> = { ...state.messagesByBucket }
+
+  for (const [bucketKey, list] of Object.entries(state.messagesByBucket)) {
+    let bucketChanged = false
+    const nextList = list.map((m) => {
+      if (m.id !== artifact.messageId) return m
+      bucketChanged = true
+      const existing = m.artifacts ?? []
+      const idx = existing.findIndex((a) => a.id === artifact.id)
+      const nextArts =
+        idx >= 0
+          ? existing.map((a, i) => (i === idx ? artifact : a))
+          : [...existing, artifact]
+      return { ...m, artifacts: nextArts }
+    })
+    if (bucketChanged) {
+      changed = true
+      nextByBucket[bucketKey] = nextList
+    }
+  }
+
+  if (!changed) return state
+  return {
+    messagesByBucket: nextByBucket,
+    messageBucketById: state.messageBucketById,
+    lastMessageSummaryByConv: state.lastMessageSummaryByConv,
+  }
+}
+
 export function removeArtifactFromBuckets(
   state: MessageBucketState,
   artifactId: string,

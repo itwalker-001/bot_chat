@@ -6,11 +6,13 @@ import { buildDocumentImageCacheKey, documentImageCache } from '../store/documen
 import { ImageLightbox } from './ImageLightbox'
 import { Tooltip } from './Tooltip'
 
-export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
+export function DocumentImage({ src, alt = '', projectId, basePath, artifactSourceId, artifactId, dataUrl }: {
   src: string
   alt?: string
   projectId?: string
   basePath?: string
+  artifactSourceId?: string
+  artifactId?: string
   /** Already-read image content for the file preview dialog. */
   dataUrl?: string
 }) {
@@ -33,7 +35,7 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
     }
     if (cachedUrl) return
     let cancelled = false
-    const input: FilePreviewInput = { projectId, href: src, basePath }
+    const input: FilePreviewInput = { projectId, href: src, basePath, artifactSourceId, artifactId }
     void window.desktopApi.files.readPreview(input).then((next) => {
       if (cancelled) return
       if (next.ok && next.imageDataUrl) {
@@ -46,7 +48,7 @@ export function DocumentImage({ src, alt = '', projectId, basePath, dataUrl }: {
       if (!cancelled) setResult({ key, error: error instanceof Error ? error.message : String(error) })
     })
     return () => { cancelled = true }
-  }, [key, src, projectId, basePath, dataUrl, local, cacheKey, cachedUrl])
+  }, [key, src, projectId, basePath, artifactSourceId, artifactId, dataUrl, local, cacheKey, cachedUrl])
 
   const error = current?.error || (!url && !local ? '不支持此图片地址' : '')
   const name = alt || '图片预览'

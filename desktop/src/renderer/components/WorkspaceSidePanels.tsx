@@ -1,19 +1,23 @@
+import { isHtmlPreviewUrl } from '@shared/html-preview'
 import type {
   Conversation,
   DirectTab,
-  FavoriteMessage,
   HostConfig,
   Message,
   Person,
   Project,
 } from '@shared/types'
+import type { useArtifactsWorkspace } from '../hooks/useArtifactsWorkspace'
 import type { useBrowserPreview } from '../hooks/useBrowserPreview'
 import type { useChatScrollAndShortcuts } from '../hooks/useChatScrollAndShortcuts'
 import type { useComposerController } from '../hooks/useComposerController'
 import type { useDirectTabs } from '../hooks/useDirectTabs'
 import type { useEntityDialogs } from '../hooks/useEntityDialogs'
 import type { useGitChanges } from '../hooks/useGitChanges'
+import { ArtifactsPane } from './ArtifactsPane'
+import { ArtifactWebShareDialog } from './ArtifactWebShareDialog'
 import { BrowserPreviewPane } from './BrowserPreviewPane'
+import { fallbackTabTitle } from './browser-preview-utils'
 import { CodeWorkspacePane } from './CodeWorkspacePane'
 import { DetailsSidebar } from './DetailsSidebar'
 import { RemoteDirectoryDialog } from './RemoteDirectoryDialog'
@@ -38,15 +42,15 @@ export interface WorkspaceSidePanelsProps {
   activeStreams: Record<string, { conversationId: string; botId: string }>
   soul: Record<string, string>
   memory: Record<string, string>
-  botDetailTab: 'info' | 'appearance' | 'favorites'
-  onBotDetailTabChange: (tab: 'info' | 'appearance' | 'favorites') => void
-  favorites: FavoriteMessage[]
-  onRemoveFavorite: (id: string) => void
+  botDetailTab: 'info' | 'appearance'
+  onBotDetailTabChange: (tab: 'info' | 'appearance') => void
   onPickLocalDir: () => Promise<string | null>
-  onDeleteArtifact: (id: string) => Promise<void>
   onUpdateBot: (botId: string, patch: Partial<Person>) => Promise<void>
   git: ReturnType<typeof useGitChanges>
   browser: ReturnType<typeof useBrowserPreview>
+  artifacts: ReturnType<typeof useArtifactsWorkspace>
+  projectBots: Person[]
+  projectGroups: Conversation[]
   tabs: ReturnType<typeof useDirectTabs>
   composer: ReturnType<typeof useComposerController>
   scroll: ReturnType<typeof useChatScrollAndShortcuts>
@@ -75,13 +79,13 @@ export function WorkspaceSidePanels({
   memory,
   botDetailTab,
   onBotDetailTabChange,
-  favorites,
-  onRemoveFavorite,
   onPickLocalDir,
-  onDeleteArtifact,
   onUpdateBot,
   git,
   browser,
+  artifacts,
+  projectBots,
+  projectGroups,
   tabs,
   composer,
   scroll,
@@ -128,13 +132,155 @@ export function WorkspaceSidePanels({
           onStartResize={browser.startResizeBrowser}
           onSelectTab={browser.selectBrowserTab}
           onAddTab={browser.handleAddBrowserTab}
-          onCloseTab={browser.handleCloseBrowserTab}
+          onCloseTab={(tabId) => {
+            const closing = browser.browserState.tabs.find((t) => t.id === tabId)
+            const isLastTab = browser.browserState.tabs.length <= 1
+            const wasArtifactTab = Boolean(
+              closing && (closing.artifactOrigin || (closing.url && isHtmlPreviewUrl(closing.url))),
+            )
+            browser.handleCloseBrowserTab(tabId)
+            if (isLastTab && wasArtifactTab && activeProject) {
+              git.closeCodeWorkspace()
+              artifacts.openPane()
+            }
+          }}
           onUpdateTab={browser.handleUpdateBrowserTab}
           onNavigateTab={browser.handleNavigateBrowserTab}
           onClosePane={browser.closeBrowserPane}
           onPickElement={composer.handlePickBrowserElement}
+          onAttachScreenshot={composer.appendPendingAttachment}
+          onOpenArtifacts={
+            activeProject
+              ? () => {
+                  git.closeCodeWorkspace()
+                  artifacts.openPane()
+                }
+              : undefined
+          }
+          activeWebShareTargetKeys={artifacts.activeWebShareTargetKeys}
+          onQuoteArtifact={
+            activeProject
+              ? (origin) => {
+                  const matchedArtifact = origin.artifactId
+                    ? artifacts.scopedItems.find((a) => a.id === origin.artifactId)
+                    : undefined
+                  return artifacts.quoteToComposer({
+                    artifact: matchedArtifact,
+                    sourceId: origin.sourceId,
+                    relPath: origin.relPath,
+                    title: origin.title,
+                  })
+                }
+              : undefined
+          }
+          onOpenArtifactWebShare={
+            activeProject
+              ? (origin) => {
+                  const matchedArtifact = origin.artifactId
+                    ? artifacts.scopedItems.find((a) => a.id === origin.artifactId)
+                    : undefined
+                  artifacts.openWebShareDialog({
+                    projectId: origin.projectId || activeProject.id,
+                    artifactId: origin.artifactId,
+                    sourceId: origin.sourceId,
+                    relPath: origin.relPath,
+                    title: origin.title,
+                    subtitle: matchedArtifact?.ref || origin.relPath,
+                    artifact: matchedArtifact,
+                  })
+                }
+              : undefined
+          }
         />
       )}
+
+      {artifacts.open && activeProject && (
+        <ArtifactsPane
+          project={activeProject}
+          projectExecHost={projectExecHost}
+          conversation={conversation}
+          activeBotId={conversation?.kind === 'direct' ? (conversation.members[1] || activeBotId) : activeBotId}
+          projectBots={projectBots}
+          projectGroups={projectGroups}
+          simpleMode={isSimpleMode}
+          themeMode={theme}
+          width={artifacts.width}
+          isResizing={artifacts.isResizing}
+          onStartResize={artifacts.startResize}
+          onClose={artifacts.closePane}
+          activeTab={artifacts.activeTab}
+          onTabChange={artifacts.setActiveTab}
+          loading={artifacts.loading}
+          busyId={artifacts.busyId}
+          recentlyCreatedId={artifacts.recentlyCreatedId}
+          searchQuery={artifacts.searchQuery}
+          onSearchQueryChange={artifacts.setSearchQuery}
+          expandedSourceIds={artifacts.expandedSourceIds}
+          onToggleSourceExpanded={artifacts.toggleSourceExpanded}
+          conversationArtifacts={artifacts.conversationArtifacts}
+          botArtifacts={artifacts.botArtifacts}
+          groupArtifacts={artifacts.groupArtifacts}
+          projectSharedArtifacts={artifacts.projectSharedArtifacts}
+          sources={artifacts.sources}
+          activeDoc={artifacts.activeDoc}
+          onCloseDoc={() => artifacts.setActiveDoc(null)}
+          onRefresh={artifacts.refresh}
+          onPickLocalDir={onPickLocalDir}
+          onOpenUrl={(url, opts) => {
+            const currentDoc = artifacts.activeDoc
+            artifacts.setActiveDoc(null)
+            artifacts.closePane()
+            browser.openUrlInPreview(url, {
+              ...opts,
+              artifactOrigin: opts?.external
+                ? undefined
+                : {
+                    entryUrl: url,
+                    title: opts?.title || currentDoc?.title || fallbackTabTitle(url),
+                    projectId: currentDoc?.artifact?.projectId || activeProject.id,
+                    artifactId: currentDoc?.artifact?.id,
+                    sourceId: currentDoc?.sourceId,
+                    relPath: currentDoc?.relPath,
+                  },
+            })
+          }}
+          onOpenArtifactItem={artifacts.openArtifactItem}
+          onOpenSourceEntry={artifacts.openSourceEntry}
+          onUpdateShare={artifacts.updateShare}
+          onRenameItem={artifacts.renameArtifactItem}
+          onDeleteItem={artifacts.deleteArtifactItem}
+          onQuoteToComposer={artifacts.quoteToComposer}
+          onInsertTextToComposer={composer.insertTextIntoComposer}
+          onLocateMessage={scroll.jumpToMessage}
+          pinnedArtifacts={
+            conversation?.kind === 'group' ? (composer.pinnedArtifacts[conversation.id] ?? []) : undefined
+          }
+          onPinArtifact={
+            conversation?.kind === 'group'
+              ? (art) => composer.pinArtifactForHandoff(conversation.id, art)
+              : undefined
+          }
+          onUnpinArtifact={
+            conversation?.kind === 'group'
+              ? (artifactId) => composer.unpinArtifact(conversation.id, artifactId)
+              : undefined
+          }
+          activeWebShareCount={artifacts.webShares.length}
+          activeWebShareTargetKeys={artifacts.activeWebShareTargetKeys}
+          onOpenWebShare={artifacts.openWebShareDialog}
+        />
+      )}
+
+      <ArtifactWebShareDialog
+        open={artifacts.webShareModal.open}
+        target={artifacts.webShareModal.target}
+        activeShares={artifacts.webShares}
+        onClose={artifacts.closeWebShareDialog}
+        onRefreshShares={artifacts.refreshWebShares}
+        onCreateOrUpdate={artifacts.createWebShare}
+        onRevoke={artifacts.revokeWebShare}
+        onStopAll={artifacts.stopAllWebShares}
+      />
 
       {tabs.directoryPicker && (
         <RemoteDirectoryDialog
@@ -165,16 +311,11 @@ export function WorkspaceSidePanels({
           projectExecHost={projectExecHost}
           activeBotId={activeBotId}
           activeStreams={activeStreams}
-          pinnedArtifacts={composer.pinnedArtifacts}
           soul={soul}
           memory={memory}
           botSkillsCount={dialogs.botSkills.skills.length}
           botDetailTab={botDetailTab}
           onBotDetailTabChange={onBotDetailTabChange}
-          favorites={favorites}
-          onRemoveFavorite={onRemoveFavorite}
-          onInsertFavorite={composer.insertFavoriteIntoComposer}
-          onJumpToFavorite={scroll.jumpToFavorite}
           logoError={dialogs.logoError}
           onReadLogo={dialogs.readLogo}
           onPickLocalDir={onPickLocalDir}
@@ -184,9 +325,6 @@ export function WorkspaceSidePanels({
             dialogs.setGroupSettingsOpen(true)
           }}
           onStartDirect={tabs.startDirect}
-          onPinArtifact={composer.pinArtifactForHandoff}
-          onUnpinArtifact={composer.unpinArtifact}
-          onDeleteArtifact={onDeleteArtifact}
           onUpdateBot={onUpdateBot}
           onDeleteBot={dialogs.handleDeleteBot}
           onOpenDocModal={(kind) => {

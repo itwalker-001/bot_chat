@@ -14,6 +14,7 @@ export interface ElectronWebviewElement extends HTMLElement {
   canGoForward(): boolean
   getURL(): string
   getTitle(): string
+  getWebContentsId(): number
   executeJavaScript(code: string): Promise<unknown>
 }
 

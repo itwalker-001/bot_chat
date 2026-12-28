@@ -5,6 +5,7 @@ import type { ChatOrchestrator } from '../router/chat-orchestrator'
 import type { AppUpdaterService } from '../runtime/app-updater'
 import type { GitWorktreeService } from '../runtime/git-worktree'
 import type { HtmlPreviewService } from '../runtime/html-preview'
+import type { ProjectArtifactsService } from '../runtime/project-artifacts'
 import type { PtyManager } from '../runtime/pty-manager'
 import type { SshPool } from '../runtime/ssh-pool'
 import type { BootstrapStorage } from '../storage/bootstrap'
@@ -21,6 +22,7 @@ export interface MainServices {
   hostStore: HostStore
   sshPool: SshPool
   htmlPreview: HtmlPreviewService
+  projectArtifacts?: ProjectArtifactsService
   ptyManager: PtyManager
   gitWorktree: GitWorktreeService
   adapterRegistry: AdapterRegistry

@@ -1,7 +1,12 @@
 import { useCallback, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type SetStateAction } from 'react'
 import type { FilePreviewInput } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
-import { fallbackTabTitle, normalizeBrowserUrl, type BrowserPreviewTab } from '../components/BrowserPreviewPane'
+import {
+  fallbackTabTitle,
+  normalizeBrowserUrl,
+  type BrowserArtifactOrigin,
+  type BrowserPreviewTab,
+} from '../components/browser-preview-utils'
 
 export interface UseBrowserPreviewOptions {
   setShowMembers: Dispatch<SetStateAction<boolean>>
@@ -18,18 +23,40 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
   const [isResizingBrowser, setIsResizingBrowser] = useState(false)
 
   const openUrlInPreview = useCallback(
-    (rawUrl: string, opts?: { external?: boolean }) => {
+    (rawUrl: string, opts?: { external?: boolean; title?: string; artifactOrigin?: BrowserArtifactOrigin }) => {
       const url = normalizeBrowserUrl(rawUrl)
       if (!url) return
       if (opts?.external) {
         void window.desktopApi.window.openExternal(url)
         return
       }
+      const nextTitle = opts?.title?.trim() || fallbackTabTitle(url)
       setShowMembers(false)
       setBrowserState((prev) => {
-        const existing = prev.tabs.find((t) => t.url === url)
+        const existing =
+          prev.tabs.find((t) => t.url === url) ??
+          (opts?.artifactOrigin
+            ? prev.tabs.find((t) => t.artifactOrigin?.entryUrl === opts.artifactOrigin!.entryUrl)
+            : undefined)
         if (existing) {
-          return { open: true, tabs: prev.tabs, activeTabId: existing.id }
+          const needsNavigateBack = existing.url !== url
+          return {
+            open: true,
+            tabs: prev.tabs.map((t) =>
+              t.id === existing.id
+                ? {
+                    ...t,
+                    url,
+                    ...(opts?.title ? { title: nextTitle } : {}),
+                    ...(opts?.artifactOrigin ? { artifactOrigin: opts.artifactOrigin } : {}),
+                    ...(needsNavigateBack
+                      ? { loading: true, errorText: '', navNonce: (t.navNonce ?? 0) + 1 }
+                      : {}),
+                  }
+                : t,
+            ),
+            activeTabId: existing.id,
+          }
         }
         const blank =
           prev.tabs.find((t) => t.id === prev.activeTabId && !t.url && !t.fileInput) ??
@@ -39,7 +66,16 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
             open: true,
             activeTabId: blank.id,
             tabs: prev.tabs.map((t) =>
-              t.id === blank.id ? { ...t, url, title: fallbackTabTitle(url), loading: true, errorText: '' } : t,
+              t.id === blank.id
+                ? {
+                    ...t,
+                    url,
+                    title: nextTitle,
+                    loading: true,
+                    errorText: '',
+                    artifactOrigin: opts?.artifactOrigin,
+                  }
+                : t,
             ),
           }
         }
@@ -47,7 +83,10 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
         return {
           open: true,
           activeTabId: id,
-          tabs: [...prev.tabs, { id, url, title: fallbackTabTitle(url), loading: true }],
+          tabs: [
+            ...prev.tabs,
+            { id, url, title: nextTitle, loading: true, artifactOrigin: opts?.artifactOrigin },
+          ],
         }
       })
     },

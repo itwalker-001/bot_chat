@@ -435,7 +435,7 @@ test('group sendMessage reads bounded context and latest artifacts without scann
       return stmt
     }
 
-    // 1) Default recent1: only latest 1 message + latest 2 non-self artifact messages (114 and 117, skipping dev's 115)
+    // 1) Default recent1: only latest 1 message; artifacts are strictly manual (only pinnedArtifacts are attached, no auto-aggregation)
     const r1 = await store.sendMessage(host, {
       conversationId: group.group.id,
       text: '@开发 看一下',
@@ -448,7 +448,7 @@ test('group sendMessage reads bounded context and latest artifacts without scann
     )
     assert.deepEqual(
       r1.routes[0].artifacts.map((a) => a.id),
-      ['art-114', 'art-117'],
+      [],
     )
     assert.ok(
       !allCalls.some((s) => /SELECT \* FROM artifacts WHERE conversation_id/i.test(s)),

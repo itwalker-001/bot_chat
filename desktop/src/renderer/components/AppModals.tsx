@@ -52,7 +52,7 @@ export interface AppModalsProps {
   filePreview: FilePreviewInput | null
   setFilePreview: Dispatch<SetStateAction<FilePreviewInput | null>>
   openFileInPreview: (input: FilePreviewInput) => void
-  openUrlInPreview: (rawUrl: string, opts?: { external?: boolean }) => void
+  openUrlInPreview: (rawUrl: string, opts?: { external?: boolean; title?: string }) => void
 
   // Bot Doc / Skills / Tool Policy
   docModalOpen: boolean

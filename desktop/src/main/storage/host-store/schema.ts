@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3'
 import { DEFAULT_PROJECT_ID, GENERAL_PROJECT_ID, type HostConfig } from '../../../shared/types'
 import type { BotFileStore } from '../file-store'
 import { compactHistoryPreview } from './mappers'
+import { migrateFavoritesToArtifacts } from './migrate-favorites'
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -578,6 +579,93 @@ export function initializeHostDatabase(
         ) WHERE external_session_id IS NOT NULL;
       `)
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (15, ?)').run(new Date().toISOString())
+    })()
+  }
+
+  // Project-level artifact sources (Git design repos, linked folders, managed imported files).
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 16').get()) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS project_artifact_sources (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('git', 'linked', 'managed')),
+          host_id TEXT NOT NULL DEFAULT 'local',
+          git_url TEXT,
+          branch TEXT,
+          local_path TEXT NOT NULL,
+          last_synced_at TEXT,
+          last_commit TEXT,
+          last_error TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_artifact_sources_project
+          ON project_artifact_sources(project_id, sort_order ASC, created_at ASC);
+      `)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (16, ?)').run(new Date().toISOString())
+    })()
+  }
+
+  // Four-tier manual artifact sharing (L1 message -> L2 bot -> L3 group -> L4 project)
+  // plus file-backed single artifact metadata.
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 17').get()) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE artifacts ADD COLUMN project_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE artifacts ADD COLUMN format TEXT NOT NULL DEFAULT 'markdown';
+        ALTER TABLE artifacts ADD COLUMN file_path TEXT;
+        ALTER TABLE artifacts ADD COLUMN host_id TEXT NOT NULL DEFAULT 'local';
+        ALTER TABLE artifacts ADD COLUMN share_scope TEXT NOT NULL DEFAULT 'message';
+        ALTER TABLE artifacts ADD COLUMN shared_bot_id TEXT;
+        ALTER TABLE artifacts ADD COLUMN shared_group_id TEXT;
+        ALTER TABLE artifacts ADD COLUMN updated_at TEXT;
+
+        UPDATE artifacts
+        SET project_id = COALESCE(
+          (SELECT c.project_id FROM conversations c WHERE c.id = artifacts.conversation_id),
+          'default'
+        ),
+        updated_at = COALESCE(updated_at, created_at);
+
+        CREATE INDEX IF NOT EXISTS idx_artifacts_project_scope
+          ON artifacts(project_id, share_scope, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_shared_bot
+          ON artifacts(project_id, shared_bot_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_shared_group
+          ON artifacts(project_id, shared_group_id, created_at DESC);
+      `)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (17, ?)').run(new Date().toISOString())
+    })()
+  }
+
+  // Bind message-scoped artifacts to their direct chat tab_id so switching tabs/sessions
+  // under the same Bot (and Simple Mode conversations) isolates "current conversation" artifacts.
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 18').get()) {
+    db.transaction(() => {
+      const artCols = db.prepare('PRAGMA table_info(artifacts)').all() as Array<{ name: string }>
+      if (!artCols.some((c) => c.name === 'tab_id')) {
+        db.exec('ALTER TABLE artifacts ADD COLUMN tab_id TEXT;')
+      }
+      db.exec(`
+        UPDATE artifacts
+        SET tab_id = (SELECT m.tab_id FROM messages m WHERE m.id = artifacts.message_id)
+        WHERE tab_id IS NULL AND message_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_artifacts_conv_tab
+          ON artifacts(project_id, conversation_id, tab_id, created_at DESC);
+      `)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (18, ?)').run(new Date().toISOString())
+    })()
+  }
+
+  // Migrate legacy favorite_messages into file-backed project-scoped artifacts (Plan A).
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 19').get()) {
+    db.transaction(() => {
+      migrateFavoritesToArtifacts(db, host, fileStore)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (19, ?)').run(new Date().toISOString())
     })()
   }
 }

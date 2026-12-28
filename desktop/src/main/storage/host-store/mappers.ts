@@ -245,6 +245,44 @@ export function loadProjectMetaRow(db: Database.Database, r: Record<string, unkn
   }
 }
 
+export function mapArtifactRow(r: Record<string, unknown>): ArtifactRef {
+  const rawScope = r.share_scope ? String(r.share_scope) : 'message'
+  const shareScope: ArtifactRef['shareScope'] =
+    rawScope === 'bot' || rawScope === 'group' || rawScope === 'project' ? rawScope : 'message'
+  const rawFormat = r.format ? String(r.format) : undefined
+  const format: ArtifactRef['format'] =
+    rawFormat === 'markdown' ||
+    rawFormat === 'html' ||
+    rawFormat === 'pdf' ||
+    rawFormat === 'svg' ||
+    rawFormat === 'code' ||
+    rawFormat === 'file'
+      ? rawFormat
+      : undefined
+  return {
+    id: String(r.id),
+    kind: r.kind as ArtifactRef['kind'],
+    title: String(r.title),
+    ref: String(r.ref),
+    summary: String(r.summary ?? ''),
+    access: r.access as 'read-only' | 'branch-from',
+    producerBotId: String(r.producer_bot_id),
+    preview: r.preview ? String(r.preview) : undefined,
+    projectId: r.project_id ? String(r.project_id) : undefined,
+    conversationId: r.conversation_id ? String(r.conversation_id) : undefined,
+    tabId: r.tab_id ? String(r.tab_id) : undefined,
+    messageId: r.message_id ? String(r.message_id) : undefined,
+    format,
+    filePath: r.file_path ? String(r.file_path) : undefined,
+    hostId: r.host_id ? String(r.host_id) : 'local',
+    shareScope,
+    sharedBotId: r.shared_bot_id ? String(r.shared_bot_id) : undefined,
+    sharedGroupId: r.shared_group_id ? String(r.shared_group_id) : undefined,
+    createdAt: r.created_at ? String(r.created_at) : undefined,
+    updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+  }
+}
+
 export function loadArtifactsForMessageIds(db: Database.Database, messageIds: string[]): Map<string, ArtifactRef[]> {
   const artifactsByMsg = new Map<string, ArtifactRef[]>()
   if (messageIds.length === 0) return artifactsByMsg
@@ -259,16 +297,7 @@ export function loadArtifactsForMessageIds(db: Database.Database, messageIds: st
       const msgId = r.message_id ? String(r.message_id) : ''
       if (!msgId) continue
       const list = artifactsByMsg.get(msgId) ?? []
-      list.push({
-        id: String(r.id),
-        kind: r.kind as ArtifactRef['kind'],
-        title: String(r.title),
-        ref: String(r.ref),
-        summary: String(r.summary ?? ''),
-        access: r.access as 'read-only' | 'branch-from',
-        producerBotId: String(r.producer_bot_id),
-        preview: r.preview ? String(r.preview) : undefined,
-      })
+      list.push(mapArtifactRow(r))
       artifactsByMsg.set(msgId, list)
     }
   }

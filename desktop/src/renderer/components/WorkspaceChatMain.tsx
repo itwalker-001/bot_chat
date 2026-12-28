@@ -19,6 +19,7 @@ import {
 import type { useWorkspaceStore } from '../store/useWorkspaceStore'
 import type { QueuedSend } from '../store/send-queue'
 import type { useBrowserPreview } from '../hooks/useBrowserPreview'
+import type { useArtifactsWorkspace } from '../hooks/useArtifactsWorkspace'
 import type { useComposerController } from '../hooks/useComposerController'
 import type { useDirectTabs } from '../hooks/useDirectTabs'
 import type { useGitChanges } from '../hooks/useGitChanges'
@@ -71,7 +72,6 @@ export interface WorkspaceChatMainProps {
   botSkillsById: Record<string, BotSkillInfo[]>
   compactingTabs: Record<string, boolean>
   syncedMsgIds: Record<string, boolean>
-  favoriteMessageIds: Set<string>
   expandedToolIds: Record<string, boolean>
   expandedArtifactIds: Record<string, boolean>
   expandedRouteMsgId: string | null
@@ -85,6 +85,9 @@ export interface WorkspaceChatMainProps {
   tabs: ReturnType<typeof useDirectTabs>
   git: ReturnType<typeof useGitChanges>
   browser: ReturnType<typeof useBrowserPreview>
+  artifacts: ReturnType<typeof useArtifactsWorkspace>
+  projectBots: Person[]
+  projectGroups: Conversation[]
   composer: ReturnType<typeof useComposerController>
   scroll: ReturnType<typeof useChatScrollAndShortcuts>
   resolveGroupModel: (bot: Person) => { engine: EngineId; model: string; thinkingLevel: ThinkingLevel }
@@ -93,10 +96,6 @@ export interface WorkspaceChatMainProps {
   syncDirectReplyToGroup: (targetGroupId: string, botName: string, message: Message) => Promise<void>
   retryGroupBot: (userMessageId: string, botId: string) => Promise<void>
   handleOpenBubbleFile: (href: string, projectId?: string) => void
-  handleToggleFavorite: (
-    message: Message,
-    meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
-  ) => void
   handleToggleTool: (tid: string) => void
   handleToggleArtifact: (aid: string) => void
   handleNoopPinArtifact: () => void
@@ -104,7 +103,6 @@ export interface WorkspaceChatMainProps {
   handleResolveApproval: (mid: string, dec: 'approved' | 'rejected' | InteractionResolution) => void
   handleRequestCompactContext: (convId: string, tab: DirectTab, botId: string) => Promise<void>
   ensureBotSkillsLoaded: (botId: string) => void
-  onOpenGroupSettings: () => void
   onUploadGroupLogo: (file: File | undefined) => void
   onLoadHistory: ReturnType<typeof useWorkspaceStore.getState>['listSessionHistory']
   onRestoreSession: (botId: string, tabId: string, paneKey: string) => Promise<boolean>
@@ -152,7 +150,6 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
     botSkillsById,
     compactingTabs,
     syncedMsgIds,
-    favoriteMessageIds,
     expandedToolIds,
     expandedArtifactIds,
     expandedRouteMsgId,
@@ -166,6 +163,9 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
     tabs,
     git,
     browser,
+    artifacts,
+    projectBots,
+    projectGroups,
     composer,
     scroll,
     resolveGroupModel,
@@ -174,7 +174,6 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
     syncDirectReplyToGroup,
     retryGroupBot,
     handleOpenBubbleFile,
-    handleToggleFavorite,
     handleToggleTool,
     handleToggleArtifact,
     handleNoopPinArtifact,
@@ -182,7 +181,6 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
     handleResolveApproval,
     handleRequestCompactContext,
     ensureBotSkillsLoaded,
-    onOpenGroupSettings,
     onUploadGroupLogo,
     onLoadHistory,
     onRestoreSession,
@@ -235,7 +233,6 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
       setSendWarning={composer.setSendWarning}
       compactingTabs={compactingTabs}
       syncedMsgIds={syncedMsgIds}
-      favoriteMessageIds={favoriteMessageIds}
       expandedToolIds={expandedToolIds}
       expandedArtifactIds={expandedArtifactIds}
       emptyArtifacts={emptyArtifacts}
@@ -249,9 +246,25 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
       syncDirectReplyToGroup={syncDirectReplyToGroup}
       openUrlInPreview={browser.openUrlInPreview}
       handleOpenBubbleFile={handleOpenBubbleFile}
-      handleToggleFavorite={handleToggleFavorite}
       handleToggleTool={handleToggleTool}
       handleToggleArtifact={handleToggleArtifact}
+      projectBots={projectBots}
+      projectGroups={projectGroups}
+      onSaveAsArtifact={artifacts.createFromMessage}
+      onOpenArtifact={artifacts.openArtifactItem}
+      onQuoteArtifact={(art) => artifacts.quoteToComposer({ artifact: art })}
+      onShareArtifactWeb={(art) =>
+        artifacts.openWebShareDialog({
+          projectId: art.projectId || effectiveProjectId,
+          artifactId: art.id,
+          title: art.title,
+          subtitle: art.ref,
+          artifact: art,
+        })
+      }
+      activeWebShareTargetKeys={artifacts.activeWebShareTargetKeys}
+      onUpdateArtifactShare={artifacts.updateShare}
+      onDeleteArtifactItem={artifacts.deleteArtifactItem}
       handleNoopPinArtifact={handleNoopPinArtifact}
       handleNoopUnpinArtifact={handleNoopUnpinArtifact}
       handleResolveApproval={handleResolveApproval}
@@ -290,6 +303,8 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               gitDiffOpen={git.visibleGitDiffPane.open}
               gitGraphOpen={git.gitGraphOpen}
               browserOpen={browser.browserState.open}
+              artifactsOpen={artifacts.open}
+              activeWebShareCount={artifacts.webShares.length}
               editingTabId={tabs.editingTabId}
               editingTabTitle={tabs.editingTabTitle}
               onStartRenameTab={(tab) => {
@@ -299,11 +314,22 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               onChangeEditingTitle={tabs.setEditingTabTitle}
               onCommitRenameTab={() => void tabs.commitRenameTab()}
               onCancelRenameTab={() => tabs.setEditingTabId(null)}
-              onToggleGitChanges={() => git.toggleCodeWorkspace()}
-              onToggleGitGraph={git.toggleGitGraph}
+              onToggleGitChanges={() => {
+                artifacts.closePane()
+                git.toggleCodeWorkspace()
+              }}
+              onToggleGitGraph={() => {
+                artifacts.closePane()
+                git.toggleGitGraph()
+              }}
               onToggleBrowser={() => {
+                artifacts.closePane()
                 git.closeCodeWorkspace()
                 browser.toggleBrowserPane()
+              }}
+              onToggleArtifacts={() => {
+                git.closeCodeWorkspace()
+                artifacts.togglePane('conversation')
               }}
             />
           ) : (
@@ -332,6 +358,8 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               gitDiffOpen={git.visibleGitDiffPane.open}
               gitGraphOpen={git.gitGraphOpen}
               browserOpen={browser.browserState.open}
+              artifactsOpen={artifacts.open}
+              activeWebShareCount={artifacts.webShares.length}
               showMembers={showMembers}
               sessionHistoryOpen={tabs.sessionHistoryOpen}
               editingTabId={tabs.editingTabId}
@@ -341,27 +369,34 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
               groupLogoInputRef={groupLogoInputRef}
               onToggleGitChanges={() => {
                 setShowMembers(false)
+                artifacts.closePane()
                 git.toggleCodeWorkspace()
               }}
               onToggleGitGraph={() => {
                 setShowMembers(false)
+                artifacts.closePane()
                 git.toggleGitGraph()
               }}
               onToggleBrowser={() => {
+                artifacts.closePane()
                 git.closeCodeWorkspace()
                 browser.toggleBrowserPane()
+              }}
+              onToggleArtifacts={() => {
+                git.closeCodeWorkspace()
+                artifacts.togglePane(conversation?.kind === 'group' ? 'context' : 'conversation')
               }}
               onToggleMembers={() =>
                 setShowMembers((x) => {
                   const next = !x
                   if (next) {
+                    artifacts.closePane()
                     browser.closeBrowserPane()
                     git.closeCodeWorkspace()
                   }
                   return next
                 })
               }
-              onOpenGroupSettings={onOpenGroupSettings}
               onUploadGroupLogo={onUploadGroupLogo}
               onSelectTab={tabs.selectTab}
               onSetSessionHistoryOpen={tabs.setSessionHistoryOpen}
@@ -473,7 +508,6 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
                 retryError={retryError}
                 setRetryError={setRetryError}
                 retryingGroupBots={retryingGroupBots}
-                favoriteMessageIds={favoriteMessageIds}
                 expandedToolIds={expandedToolIds}
                 expandedArtifactIds={expandedArtifactIds}
                 groupScrollRef={scroll.groupScrollRef}
@@ -483,10 +517,26 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
                 handleLoadOlderForContainer={scroll.handleLoadOlderForContainer}
                 openUrlInPreview={browser.openUrlInPreview}
                 handleOpenBubbleFile={handleOpenBubbleFile}
-                handleToggleFavorite={handleToggleFavorite}
                 retryGroupBot={retryGroupBot}
                 handleToggleTool={handleToggleTool}
                 handleToggleArtifact={handleToggleArtifact}
+                projectBots={projectBots}
+                projectGroups={projectGroups}
+                onSaveAsArtifact={artifacts.createFromMessage}
+                onOpenArtifact={artifacts.openArtifactItem}
+                onQuoteArtifact={(art) => artifacts.quoteToComposer({ artifact: art })}
+                onShareArtifactWeb={(art) =>
+                  artifacts.openWebShareDialog({
+                    projectId: art.projectId || effectiveProjectId,
+                    artifactId: art.id,
+                    title: art.title,
+                    subtitle: art.ref,
+                    artifact: art,
+                  })
+                }
+                activeWebShareTargetKeys={artifacts.activeWebShareTargetKeys}
+                onUpdateArtifactShare={artifacts.updateShare}
+                onDeleteArtifactItem={artifacts.deleteArtifactItem}
                 handlePinCurrentGroupArtifact={composer.handlePinCurrentGroupArtifact}
                 handleUnpinCurrentGroupArtifact={composer.handleUnpinCurrentGroupArtifact}
                 unpinArtifact={composer.unpinArtifact}

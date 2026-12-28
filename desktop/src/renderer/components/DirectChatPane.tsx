@@ -112,7 +112,6 @@ export interface DirectChatPaneProps {
   setSendWarning: Dispatch<SetStateAction<string>>
   compactingTabs: Record<string, boolean>
   syncedMsgIds: Record<string, boolean>
-  favoriteMessageIds: Set<string>
   expandedToolIds: Record<string, boolean>
   expandedArtifactIds: Record<string, boolean>
   emptyArtifacts: ArtifactRef[]
@@ -128,12 +127,27 @@ export interface DirectChatPaneProps {
   syncDirectReplyToGroup: (groupId: string, botName: string, message: Message) => Promise<void>
   openUrlInPreview: (rawUrl: string, opts?: { external?: boolean }) => void
   handleOpenBubbleFile: (href: string, projectId?: string) => void
-  handleToggleFavorite: (
-    message: Message,
-    meta: { projectId: string; botId: string; conversationId: string; tabId?: string },
-  ) => void
   handleToggleTool: (tid: string) => void
   handleToggleArtifact: (aid: string) => void
+  projectBots: Person[]
+  projectGroups: Conversation[]
+  onSaveAsArtifact: (
+    message: Message,
+    meta: { projectId: string; conversationId: string; tabId?: string; producerBotId: string },
+  ) => Promise<void>
+  onOpenArtifact: (artifact: ArtifactRef) => Promise<void>
+  onQuoteArtifact: (artifact: ArtifactRef) => Promise<void>
+  onShareArtifactWeb: (artifact: ArtifactRef) => void
+  activeWebShareTargetKeys: Set<string>
+  onUpdateArtifactShare: (
+    artifact: ArtifactRef,
+    next: {
+      shareScope: import('@shared/types').ArtifactShareScope
+      sharedBotId?: string | null
+      sharedGroupId?: string | null
+    },
+  ) => Promise<void>
+  onDeleteArtifactItem: (artifact: ArtifactRef) => Promise<void>
   handleNoopPinArtifact: () => void
   handleNoopUnpinArtifact: () => void
   handleResolveApproval: (mid: string, dec: 'approved' | 'rejected' | InteractionResolution) => void
@@ -213,7 +227,6 @@ export function DirectChatPane({
   setSendWarning,
   compactingTabs,
   syncedMsgIds,
-  favoriteMessageIds,
   expandedToolIds,
   expandedArtifactIds,
   emptyArtifacts,
@@ -227,9 +240,17 @@ export function DirectChatPane({
   syncDirectReplyToGroup,
   openUrlInPreview,
   handleOpenBubbleFile,
-  handleToggleFavorite,
   handleToggleTool,
   handleToggleArtifact,
+  projectBots,
+  projectGroups,
+  onSaveAsArtifact,
+  onOpenArtifact,
+  onQuoteArtifact,
+  onShareArtifactWeb,
+  activeWebShareTargetKeys,
+  onUpdateArtifactShare,
+  onDeleteArtifactItem,
   handleNoopPinArtifact,
   handleNoopUnpinArtifact,
   handleResolveApproval,
@@ -573,10 +594,9 @@ export function DirectChatPane({
                           projectId={tabProjectId}
                           conversationId={convId}
                           tabId={tab.id}
-                          favoriteBotId={botId}
+                          contextBotId={botId}
                           onOpenFile={handleOpenBubbleFile}
-                          isFavorited={favoriteMessageIds.has(m.id)}
-                          onToggleFavorite={handleToggleFavorite}
+                          onSaveAsArtifact={(msg, meta) => void onSaveAsArtifact(msg, meta)}
                         />
                         <MessageToolTrace
                           message={m}
@@ -586,11 +606,21 @@ export function DirectChatPane({
                         <MessageExtras
                           message={m}
                           conversation={conversation}
+                          simpleMode={simpleMode}
                           expandedToolIds={expandedToolIds}
                           expandedArtifactIds={expandedArtifactIds}
                           pinnedArtifacts={emptyArtifacts}
+                          projectBots={projectBots}
+                          projectGroups={projectGroups}
+                          activeBotId={botId}
                           onToggleTool={handleToggleTool}
                           onToggleArtifact={handleToggleArtifact}
+                          onOpenArtifact={onOpenArtifact}
+                          onQuoteArtifact={onQuoteArtifact}
+                          onShareArtifactWeb={onShareArtifactWeb}
+                          activeWebShareTargetKeys={activeWebShareTargetKeys}
+                          onUpdateArtifactShare={onUpdateArtifactShare}
+                          onDeleteArtifact={onDeleteArtifactItem}
                           onPinArtifact={handleNoopPinArtifact}
                           onUnpinArtifact={handleNoopUnpinArtifact}
                           onResolveApproval={handleResolveApproval}

@@ -3,54 +3,35 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   ChevronDown,
+  Copy,
+  Crop,
+  Download,
   ExternalLink,
   Globe,
+  Home,
+  Link2,
   Loader2,
   PanelRightClose,
+  Paperclip,
   MousePointer2,
   Plus,
   RotateCw,
+  Send,
   X,
 } from 'lucide-react'
 import type { ElectronWebviewElement } from '../env'
-import type { FilePreviewInput } from '@shared/ipc'
 import { isHtmlPreviewUrl } from '@shared/html-preview'
+import type { MessageAttachment } from '@shared/types'
 import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
 import { Tooltip } from './Tooltip'
+import { fallbackTabTitle, normalizeBrowserUrl, type BrowserArtifactOrigin, type BrowserPreviewTab } from './browser-preview-utils'
+import { useWorkspaceStore } from '../store/useWorkspaceStore'
+import { toast } from '../ui'
 
-export interface BrowserPreviewTab {
-  id: string
-  url: string
-  title: string
-  loading?: boolean
-  canGoBack?: boolean
-  canGoForward?: boolean
-  errorText?: string
-  fileInput?: FilePreviewInput
-}
-
-export function normalizeBrowserUrl(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  if (/^https?:\/\//i.test(trimmed) || isHtmlPreviewUrl(trimmed)) return trimmed
-  if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(\/|$)/i.test(trimmed)) {
-    return `http://${trimmed}`
-  }
-  return `https://${trimmed}`
-}
-
-export function fallbackTabTitle(url: string): string {
-  if (!url) return '新标签页'
-  try {
-    const parsed = new URL(url)
-    if (isHtmlPreviewUrl(url)) return decodeURIComponent(parsed.pathname.split('/').pop() || '') || '文件预览'
-    return parsed.host || url
-  } catch {
-    return url
-  }
-}
+export type { BrowserArtifactOrigin, BrowserPreviewTab } from './browser-preview-utils'
 
 const viewportPresets = {
   desktop: { label: '桌面', width: 1920, height: 1080 },
@@ -122,8 +103,22 @@ function PreviewWebview({
 }) {
   const webviewRef = useRef<ElectronWebviewElement | null>(null)
   const initialUrlRef = useRef(tab.url)
+  const appliedNavNonceRef = useRef(tab.navNonce ?? 0)
   const onUpdateRef = useRef(onUpdateTab)
   onUpdateRef.current = onUpdateTab
+
+  useEffect(() => {
+    const nextNonce = tab.navNonce ?? 0
+    if (nextNonce === appliedNavNonceRef.current) return
+    appliedNavNonceRef.current = nextNonce
+    const el = webviewRef.current
+    if (!el || !tab.url) return
+    try {
+      void el.loadURL(tab.url)
+    } catch {
+      el.src = tab.url
+    }
+  }, [tab.navNonce, tab.url])
 
   useEffect(() => {
     const el = webviewRef.current
@@ -133,14 +128,19 @@ function PreviewWebview({
     const syncNav = (url?: string) => {
       let canGoBack = false
       let canGoForward = false
+      let currentUrl = url
       try {
         canGoBack = el.canGoBack()
         canGoForward = el.canGoForward()
+        if (!currentUrl) {
+          const liveUrl = el.getURL()
+          if (liveUrl) currentUrl = liveUrl
+        }
       } catch {
         // webview not attached yet
       }
       onUpdateRef.current(tab.id, {
-        ...(url ? { url } : {}),
+        ...(currentUrl ? { url: currentUrl } : {}),
         canGoBack,
         canGoForward,
       })
@@ -151,6 +151,9 @@ function PreviewWebview({
     }
     const handleStopLoading = () => {
       onUpdateRef.current(tab.id, { loading: false })
+      syncNav()
+    }
+    const handleDomReady = () => {
       syncNav()
     }
     const handleNavigate = (ev: Event) => {
@@ -173,6 +176,7 @@ function PreviewWebview({
       })
     }
 
+    el.addEventListener('dom-ready', handleDomReady)
     el.addEventListener('did-start-loading', handleStartLoading)
     el.addEventListener('did-stop-loading', handleStopLoading)
     el.addEventListener('did-navigate', handleNavigate)
@@ -181,6 +185,7 @@ function PreviewWebview({
     el.addEventListener('did-fail-load', handleFailLoad)
 
     return () => {
+      el.removeEventListener('dom-ready', handleDomReady)
       el.removeEventListener('did-start-loading', handleStartLoading)
       el.removeEventListener('did-stop-loading', handleStopLoading)
       el.removeEventListener('did-navigate', handleNavigate)
@@ -241,6 +246,11 @@ export function BrowserPreviewPane({
   onNavigateTab,
   onClosePane,
   onPickElement,
+  onAttachScreenshot,
+  onOpenArtifacts,
+  onQuoteArtifact,
+  onOpenArtifactWebShare,
+  activeWebShareTargetKeys,
 }: {
   visible: boolean
   tabs: BrowserPreviewTab[]
@@ -255,6 +265,11 @@ export function BrowserPreviewPane({
   onNavigateTab: (tabId: string, url: string) => void
   onClosePane: () => void
   onPickElement: (element: PickedWebElement) => void
+  onAttachScreenshot?: (attachment: MessageAttachment) => void
+  onOpenArtifacts?: () => void
+  onQuoteArtifact?: (origin: BrowserArtifactOrigin) => void | Promise<void>
+  onOpenArtifactWebShare?: (origin: BrowserArtifactOrigin) => void
+  activeWebShareTargetKeys?: Set<string>
 }) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
   const [urlDraft, setUrlDraft] = useState(activeTab?.url ?? '')
@@ -264,6 +279,12 @@ export function BrowserPreviewPane({
   const [widthDraft, setWidthDraft] = useState('393')
   const [heightDraft, setHeightDraft] = useState('852')
   const [pickingTabId, setPickingTabId] = useState<string | null>(null)
+  const [capturing, setCapturing] = useState(false)
+  const [cropMode, setCropMode] = useState(false)
+  const [cropRect, setCropRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
+  const [cropDragging, setCropDragging] = useState(false)
+  const cropStartRef = useRef<{ x: number; y: number } | null>(null)
+  const viewportFrameRef = useRef<HTMLDivElement>(null)
   const dimensions = viewport === 'auto' ? null : viewport === 'custom' ? customSize : viewportPresets[viewport]
 
   const selectViewport = (next: ViewportPreset) => {
@@ -319,6 +340,30 @@ export function BrowserPreviewPane({
   }
 
   const activeWebview = activeTab ? webviewsRef.current[activeTab.id] : null
+  const activeArtifactOrigin = activeTab?.artifactOrigin
+  const showArtifactBar = Boolean(
+    onOpenArtifacts &&
+      activeTab &&
+      (activeArtifactOrigin || (activeTab.url && isHtmlPreviewUrl(activeTab.url))),
+  )
+  const hasNavigatedAwayFromArtifact = Boolean(
+    activeArtifactOrigin &&
+      activeTab?.url &&
+      activeTab.url !== activeArtifactOrigin.entryUrl,
+  )
+  const canArtifactActions = Boolean(
+    activeArtifactOrigin &&
+      (activeArtifactOrigin.artifactId || (activeArtifactOrigin.sourceId && activeArtifactOrigin.relPath)),
+  )
+  const isArtifactWebShared = Boolean(
+    activeArtifactOrigin &&
+      activeWebShareTargetKeys &&
+      (activeArtifactOrigin.artifactId
+        ? activeWebShareTargetKeys.has(`item:${activeArtifactOrigin.artifactId}`)
+        : activeArtifactOrigin.sourceId && activeArtifactOrigin.relPath
+          ? activeWebShareTargetKeys.has(`source:${activeArtifactOrigin.sourceId}:${activeArtifactOrigin.relPath}`)
+          : false),
+  )
   const onPickRef = useRef(onPickElement)
   onPickRef.current = onPickElement
 
@@ -358,6 +403,161 @@ export function BrowserPreviewPane({
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [pickingTabId])
+
+  useEffect(() => {
+    if (cropMode && (!visible || !activeTab?.url || activeTab.loading)) {
+      setCropMode(false)
+      setCropRect(null)
+      setCropDragging(false)
+    }
+  }, [cropMode, visible, activeTab?.id, activeTab?.url, activeTab?.loading])
+
+  useEffect(() => {
+    if (cropMode) {
+      setCropRect(null)
+      setCropDragging(false)
+    }
+  }, [viewport, zoom, customSize.width, customSize.height])
+
+  useEffect(() => {
+    if (!cropMode) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setCropMode(false)
+        setCropRect(null)
+        setCropDragging(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [cropMode])
+
+  const buildScreenshotFileName = () => {
+    const raw = (activeTab?.title || 'page')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/\s+/g, '-')
+      .slice(0, 40)
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+    return `${raw || 'screenshot'}-${stamp}.png`
+  }
+
+  const captureActivePage = async (
+    action: 'chat' | 'clipboard' | 'save',
+    screenCrop?: { x: number; y: number; width: number; height: number } | null,
+  ) => {
+    if (capturing || !activeTab?.url || !activeWebview) return
+    let webContentsId = 0
+    try {
+      webContentsId = activeWebview.getWebContentsId()
+    } catch {
+      toast.error('浏览器页面尚未就绪，请稍后再试')
+      return
+    }
+    if (!webContentsId) {
+      toast.error('无法获取当前浏览器视图')
+      return
+    }
+    const scale = dimensions ? zoom / 100 : 1
+    const rect =
+      screenCrop && screenCrop.width >= 4 && screenCrop.height >= 4
+        ? {
+            x: screenCrop.x / scale,
+            y: screenCrop.y / scale,
+            width: screenCrop.width / scale,
+            height: screenCrop.height / scale,
+          }
+        : undefined
+    const fileName = buildScreenshotFileName()
+    setCapturing(true)
+    try {
+      const res = await window.desktopApi.window.captureWebview({
+        webContentsId,
+        rect,
+        action: action === 'chat' ? 'base64' : action,
+        defaultFileName: fileName,
+      })
+      if (!res.ok) {
+        toast.error(res.error || '截图失败')
+        return
+      }
+      if (action === 'clipboard') {
+        toast.success(`已复制截图到剪贴板（${res.width} × ${res.height}）`)
+      } else if (action === 'save') {
+        if (!res.canceled && res.savedPath) {
+          toast.success(`截图已保存到 ${res.savedPath}`)
+        }
+      } else if (action === 'chat') {
+        if (!res.base64) {
+          toast.error('截图数据为空')
+          return
+        }
+        const att = await useWorkspaceStore.getState().saveAttachment({
+          name: fileName,
+          mimeType: 'image/png',
+          base64: res.base64,
+        })
+        onAttachScreenshot?.(att)
+        toast.success('已将网页截图添加到聊天输入框')
+      }
+      setCropMode(false)
+      setCropRect(null)
+      setCropDragging(false)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '截图失败')
+    } finally {
+      setCapturing(false)
+    }
+  }
+
+  const handleCropPointerDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('.browser-crop-actions')) return
+    const frame = viewportFrameRef.current
+    if (!frame) return
+    e.preventDefault()
+    const box = frame.getBoundingClientRect()
+    const x = Math.max(0, Math.min(box.width, e.clientX - box.left))
+    const y = Math.max(0, Math.min(box.height, e.clientY - box.top))
+    cropStartRef.current = { x, y }
+    setCropDragging(true)
+    setCropRect({ x, y, width: 0, height: 0 })
+  }
+
+  const handleCropPointerMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!cropDragging || !cropStartRef.current) return
+    const frame = viewportFrameRef.current
+    if (!frame) return
+    const box = frame.getBoundingClientRect()
+    const curX = Math.max(0, Math.min(box.width, e.clientX - box.left))
+    const curY = Math.max(0, Math.min(box.height, e.clientY - box.top))
+    const start = cropStartRef.current
+    setCropRect({
+      x: Math.min(start.x, curX),
+      y: Math.min(start.y, curY),
+      width: Math.abs(curX - start.x),
+      height: Math.abs(curY - start.y),
+    })
+  }
+
+  useEffect(() => {
+    if (!cropDragging) return
+    const onWinMouseUp = () => {
+      setCropDragging(false)
+      cropStartRef.current = null
+      setCropRect((curr) => (curr && curr.width >= 8 && curr.height >= 8 ? curr : null))
+    }
+    window.addEventListener('mouseup', onWinMouseUp)
+    return () => window.removeEventListener('mouseup', onWinMouseUp)
+  }, [cropDragging])
+
+  const handleCropPointerUp = () => {
+    if (!cropDragging) return
+    setCropDragging(false)
+    cropStartRef.current = null
+    setCropRect((curr) => (curr && curr.width >= 8 && curr.height >= 8 ? curr : null))
+  }
 
   return (
     <aside
@@ -423,6 +623,66 @@ export function BrowserPreviewPane({
         </button></Tooltip>
       </div>
 
+      {showArtifactBar && onOpenArtifacts && (
+        <div className="browser-artifact-bar" role="region" aria-label="产物导航栏">
+          <button
+            type="button"
+            className="browser-artifact-back-btn"
+            onClick={onOpenArtifacts}
+          >
+            <ArrowLeft size={13} />
+            <span>返回产物</span>
+          </button>
+          <span className="browser-artifact-divider" aria-hidden="true" />
+          <span
+            className="browser-artifact-title"
+            title={activeArtifactOrigin?.title || activeTab?.title || '产物预览'}
+          >
+            {activeArtifactOrigin?.title || activeTab?.title || '产物预览'}
+          </span>
+          <div className="browser-artifact-actions">
+            {hasNavigatedAwayFromArtifact && activeArtifactOrigin && (
+              <Tooltip content="已跳转至其他页面，点击回到当前产物初始页面">
+                <button
+                  type="button"
+                  className="browser-artifact-home-btn"
+                  onClick={() => navigateActive(activeArtifactOrigin.entryUrl)}
+                >
+                  <Home size={12} />
+                  <span>回到产物首页</span>
+                </button>
+              </Tooltip>
+            )}
+            {canArtifactActions && activeArtifactOrigin && onQuoteArtifact && (
+              <Tooltip content="引用到输入框（支持跨 Bot 与远端主机）">
+                <button
+                  type="button"
+                  className="browser-artifact-action-btn"
+                  aria-label="引用到输入框"
+                  onClick={() => void onQuoteArtifact(activeArtifactOrigin)}
+                >
+                  <Paperclip size={12} />
+                  <span>引用</span>
+                </button>
+              </Tooltip>
+            )}
+            {canArtifactActions && activeArtifactOrigin && onOpenArtifactWebShare && (
+              <Tooltip content={isArtifactWebShared ? '网页外链已开启（点击管理链接）' : '生成网页外链供查看或下载'}>
+                <button
+                  type="button"
+                  className={`browser-artifact-action-btn ${isArtifactWebShared ? 'is-web-shared' : ''}`}
+                  aria-label="网页外链"
+                  onClick={() => onOpenArtifactWebShare(activeArtifactOrigin)}
+                >
+                  <Link2 size={12} />
+                  <span>{isArtifactWebShared ? '外链中' : '外链'}</span>
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="browser-toolbar">
         <div className="browser-nav-btns">
           <Tooltip content="后退"><button
@@ -485,10 +745,86 @@ export function BrowserPreviewPane({
           aria-label={pickingTabId ? '取消选取元素' : '选取页面元素到聊天框'}
           aria-pressed={pickingTabId === activeTab?.id}
           disabled={!activeTab?.url || activeTab.loading}
-          onClick={() => setPickingTabId((id) => id === activeTab?.id ? null : activeTab?.id ?? null)}
+          onClick={() => {
+            setCropMode(false)
+            setCropRect(null)
+            setPickingTabId((id) => id === activeTab?.id ? null : activeTab?.id ?? null)
+          }}
         >
           <MousePointer2 size={15} />
         </button></Tooltip>
+        {cropMode ? (
+          <Tooltip content="取消框选截图（Esc）">
+            <button
+              type="button"
+              className="browser-tool-btn is-picking"
+              aria-label="取消框选截图"
+              aria-pressed
+              onClick={() => {
+                setCropMode(false)
+                setCropRect(null)
+                setCropDragging(false)
+              }}
+            >
+              <Camera size={15} />
+            </button>
+          </Tooltip>
+        ) : (
+          <DropdownMenu.Root>
+            <Tooltip content="网页截图">
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className="browser-tool-btn"
+                  aria-label="网页截图"
+                  disabled={!activeTab?.url || activeTab.loading || capturing}
+                >
+                  {capturing ? <Loader2 size={14} className="spin-icon" /> : <Camera size={15} />}
+                </button>
+              </DropdownMenu.Trigger>
+            </Tooltip>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content className="popup browser-capture-menu" sideOffset={6} align="end">
+                {onAttachScreenshot && (
+                  <DropdownMenu.Item
+                    className="popup-item"
+                    onSelect={() => void captureActivePage('chat')}
+                  >
+                    <Send size={13} />
+                    <span>截图发送到聊天框</span>
+                  </DropdownMenu.Item>
+                )}
+                <DropdownMenu.Item
+                  className="popup-item"
+                  onSelect={() => {
+                    setPickingTabId(null)
+                    setCropRect(null)
+                    setCropDragging(false)
+                    setCropMode(true)
+                  }}
+                >
+                  <Crop size={13} />
+                  <span>框选区域截图</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Separator className="popup-sep" />
+                <DropdownMenu.Item
+                  className="popup-item"
+                  onSelect={() => void captureActivePage('clipboard')}
+                >
+                  <Copy size={13} />
+                  <span>复制截图到剪贴板</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className="popup-item"
+                  onSelect={() => void captureActivePage('save')}
+                >
+                  <Download size={13} />
+                  <span>保存截图到本地…</span>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        )}
         <Tooltip content="在系统浏览器中打开"><button
           type="button"
           className="browser-tool-btn"
@@ -556,6 +892,7 @@ export function BrowserPreviewPane({
 
       <div className={`browser-stage ${dimensions ? 'is-device-preview' : ''}`}>
         <div
+          ref={viewportFrameRef}
           className="browser-viewport-frame"
           style={dimensions ? { width: dimensions.width * zoom / 100, height: dimensions.height * zoom / 100 } : undefined}
         >
@@ -575,6 +912,89 @@ export function BrowserPreviewPane({
               />
             )
           })}
+          {cropMode && activeTab?.url && (
+            <div
+              className="browser-crop-overlay"
+              role="region"
+              aria-label="框选截图区域"
+              onMouseDown={handleCropPointerDown}
+              onMouseMove={handleCropPointerMove}
+              onMouseUp={handleCropPointerUp}
+            >
+              {!cropRect && (
+                <div className="browser-crop-hint">
+                  拖拽框选要截取的区域 · 按 Esc 取消
+                </div>
+              )}
+              {cropRect && cropRect.width > 1 && cropRect.height > 1 && (
+                <div
+                  className="browser-crop-box"
+                  style={{
+                    left: cropRect.x,
+                    top: cropRect.y,
+                    width: cropRect.width,
+                    height: cropRect.height,
+                  }}
+                >
+                  <span className={`browser-crop-size ${cropRect.y < 28 ? 'is-inside' : ''}`}>
+                    {Math.round(cropRect.width / (dimensions ? zoom / 100 : 1))} ×{' '}
+                    {Math.round(cropRect.height / (dimensions ? zoom / 100 : 1))}
+                  </span>
+                  {!cropDragging && cropRect.width >= 8 && cropRect.height >= 8 && (
+                    <div
+                      className={`browser-crop-actions ${
+                        viewportFrameRef.current &&
+                        cropRect.y + cropRect.height + 44 > viewportFrameRef.current.clientHeight
+                          ? 'is-above'
+                          : ''
+                      }`}
+                    >
+                      {onAttachScreenshot && (
+                        <button
+                          type="button"
+                          className="browser-crop-action-btn is-primary"
+                          disabled={capturing}
+                          onClick={() => void captureActivePage('chat', cropRect)}
+                        >
+                          <Send size={12} />
+                          <span>发到聊天框</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="browser-crop-action-btn"
+                        disabled={capturing}
+                        onClick={() => void captureActivePage('clipboard', cropRect)}
+                      >
+                        <Copy size={12} />
+                        <span>复制</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="browser-crop-action-btn"
+                        disabled={capturing}
+                        onClick={() => void captureActivePage('save', cropRect)}
+                      >
+                        <Download size={12} />
+                        <span>保存</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="browser-crop-action-btn"
+                        disabled={capturing}
+                        onClick={() => {
+                          setCropMode(false)
+                          setCropRect(null)
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {(!activeTab || (!activeTab.url && !activeTab.fileInput)) && (
             <div className="browser-empty">
               <Globe size={32} />

@@ -17,7 +17,7 @@ function load(relative, customRequire = require) {
   return mod.exports
 }
 const { HtmlPreviewService } = load('../src/main/runtime/html-preview.ts')
-const { normalizeBrowserUrl, fallbackTabTitle } = load('../src/renderer/components/BrowserPreviewPane.tsx')
+const { normalizeBrowserUrl, fallbackTabTitle } = load('../src/renderer/components/browser-preview-utils.ts')
 const { isHtmlFileLink, isBrowserFileLink } = load('../src/shared/file-links.ts')
 const local = { id: 'local', kind: 'local' }
 const request = (url, method = 'GET') => ({ url: String(url), method })
