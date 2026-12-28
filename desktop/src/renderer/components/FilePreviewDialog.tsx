@@ -9,6 +9,7 @@ import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import { DocumentImage } from './DocumentImage'
+import { renderMarkdownPre } from './MarkdownCodeBlock'
 import { detectCodeLanguage } from './code-highlight'
 import { ImageLightbox } from './ImageLightbox'
 import { PanZoomImageViewer } from './PanZoomImageViewer'
@@ -312,7 +313,17 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
             ) : !result.ok ? (
               <div className="file-preview-status" role="alert">
                 <p>{result.error}</p>
-                <button type="button" className="button-secondary" onClick={() => setRevision((value) => value + 1)}>重试</button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="button-primary"
+                    disabled={downloading}
+                    onClick={() => void handleDownload()}
+                  >
+                    {downloading ? '正在下载…' : '下载文件'}
+                  </button>
+                  <button type="button" className="button-secondary" onClick={() => setRevision((value) => value + 1)}>重试</button>
+                </div>
               </div>
             ) : mode === 'source' && pierreFile ? (
               <div
@@ -364,7 +375,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
               <div className="markdown-preview doc-dialog-preview">
                 {result.content.trim() ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl}
-                    components={{ img: ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt}
+                    components={{ pre: renderMarkdownPre, img: ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt}
                       projectId={request.projectId} basePath={result.path} artifactSourceId={request.artifactSourceId} artifactId={request.artifactId} />,
                       a: documentLinkRenderer(onOpenUrl, (href) => {
                       if (isBrowserFileLink(href) && onOpenFile) {

@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm'
 import { Code2, Eye, FileText, X } from 'lucide-react'
 import { WikiPages } from './WikiPages'
 import { Tooltip } from './Tooltip'
+import { renderMarkdownPre } from './MarkdownCodeBlock'
 
 export function BotDocDialog({
   open,
@@ -106,7 +107,7 @@ export function BotDocDialog({
             ) : mode === 'preview' ? (
               <div className="markdown-preview doc-dialog-preview">
                 {value.trim() ? (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>{value}</ReactMarkdown>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={{ pre: renderMarkdownPre }}>{value}</ReactMarkdown>
                 ) : (
                   <span className="markdown-empty">暂无内容，点击右上角 &lt;/&gt; 编辑，或在聊天中让 Bot 写入记忆。</span>
                 )}

@@ -3,6 +3,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import {
   ArrowLeft,
   ArrowRight,
+  BookmarkPlus,
   Camera,
   Check,
   ChevronDown,
@@ -20,6 +21,7 @@ import {
   Plus,
   RotateCw,
   Send,
+  Trash2,
   X,
 } from 'lucide-react'
 import type { ElectronWebviewElement } from '../env'
@@ -27,7 +29,18 @@ import { isHtmlPreviewUrl } from '@shared/html-preview'
 import type { MessageAttachment } from '@shared/types'
 import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
 import { Tooltip } from './Tooltip'
-import { fallbackTabTitle, normalizeBrowserUrl, type BrowserArtifactOrigin, type BrowserPreviewTab } from './browser-preview-utils'
+import {
+  BROWSER_ZOOM_LEVELS,
+  VIEWPORT_DIMENSION_LIMITS,
+  clampViewportDimension,
+  fallbackTabTitle,
+  loadBrowserViewportState,
+  normalizeBrowserUrl,
+  saveBrowserViewportState,
+  type BrowserArtifactOrigin,
+  type BrowserPreviewTab,
+  type SavedViewportPreset,
+} from './browser-preview-utils'
 import { useWorkspaceStore } from '../store/useWorkspaceStore'
 import { toast } from '../ui'
 
@@ -39,16 +52,8 @@ const viewportPresets = {
   mobile: { label: '手机', width: 390, height: 844 },
 } as const
 
-type ViewportPreset = 'auto' | 'custom' | keyof typeof viewportPresets
-const zoomLevels = [50, 75, 100, 125] as const
-const dimensionLimits = { min: 240, max: 3840 }
-
-function clampDimension(value: string, fallback: number): number {
-  const parsed = Number(value)
-  return value.trim() && Number.isFinite(parsed)
-    ? Math.min(dimensionLimits.max, Math.max(dimensionLimits.min, Math.round(parsed)))
-    : fallback
-}
+type BuiltinViewportPreset = 'auto' | 'custom' | keyof typeof viewportPresets
+type ViewportSelection = BuiltinViewportPreset | `saved:${string}`
 
 function PreviewFileTab({ tab, onUpdateTab, ...props }: Parameters<typeof PreviewWebview>[0]) {
   const [retry, setRetry] = useState(0)
@@ -273,11 +278,18 @@ export function BrowserPreviewPane({
 }) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
   const [urlDraft, setUrlDraft] = useState(activeTab?.url ?? '')
-  const [viewport, setViewport] = useState<ViewportPreset>('auto')
-  const [zoom, setZoom] = useState(75)
-  const [customSize, setCustomSize] = useState({ width: 393, height: 852 })
-  const [widthDraft, setWidthDraft] = useState('393')
-  const [heightDraft, setHeightDraft] = useState('852')
+  const initialViewportRef = useRef<ReturnType<typeof loadBrowserViewportState> | null>(null)
+  if (!initialViewportRef.current) {
+    initialViewportRef.current = loadBrowserViewportState()
+  }
+  const [viewport, setViewport] = useState<ViewportSelection>(initialViewportRef.current.viewport as ViewportSelection)
+  const [zoom, setZoom] = useState(initialViewportRef.current.zoom)
+  const [customSize, setCustomSize] = useState(initialViewportRef.current.customSize)
+  const [savedPresets, setSavedPresets] = useState<SavedViewportPreset[]>(initialViewportRef.current.savedPresets)
+  const [widthDraft, setWidthDraft] = useState(String(initialViewportRef.current.customSize.width))
+  const [heightDraft, setHeightDraft] = useState(String(initialViewportRef.current.customSize.height))
+  const [savingPreset, setSavingPreset] = useState(false)
+  const [presetNameDraft, setPresetNameDraft] = useState('')
   const [pickingTabId, setPickingTabId] = useState<string | null>(null)
   const [capturing, setCapturing] = useState(false)
   const [cropMode, setCropMode] = useState(false)
@@ -285,22 +297,76 @@ export function BrowserPreviewPane({
   const [cropDragging, setCropDragging] = useState(false)
   const cropStartRef = useRef<{ x: number; y: number } | null>(null)
   const viewportFrameRef = useRef<HTMLDivElement>(null)
-  const dimensions = viewport === 'auto' ? null : viewport === 'custom' ? customSize : viewportPresets[viewport]
+  const activeSavedPreset = viewport.startsWith('saved:')
+    ? savedPresets.find((p) => `saved:${p.id}` === viewport) ?? null
+    : null
+  const dimensions =
+    viewport === 'auto'
+      ? null
+      : viewport === 'custom'
+        ? customSize
+        : activeSavedPreset
+          ? { width: activeSavedPreset.width, height: activeSavedPreset.height }
+          : viewport in viewportPresets
+            ? viewportPresets[viewport as keyof typeof viewportPresets]
+            : null
 
-  const selectViewport = (next: ViewportPreset) => {
+  useEffect(() => {
+    saveBrowserViewportState({ viewport, zoom, customSize, savedPresets })
+  }, [viewport, zoom, customSize, savedPresets])
+
+  const selectViewport = (next: ViewportSelection) => {
     if (next === 'custom' && viewport !== 'custom') {
       const size = dimensions ?? customSize
       setCustomSize({ width: size.width, height: size.height })
       setWidthDraft(String(size.width))
       setHeightDraft(String(size.height))
     }
+    setSavingPreset(false)
+    setPresetNameDraft('')
     setViewport(next)
   }
   const commitDimension = (axis: 'width' | 'height') => {
-    const next = clampDimension(axis === 'width' ? widthDraft : heightDraft, customSize[axis])
+    const next = clampViewportDimension(axis === 'width' ? widthDraft : heightDraft, customSize[axis])
     setCustomSize((size) => ({ ...size, [axis]: next }))
     if (axis === 'width') setWidthDraft(String(next))
     else setHeightDraft(String(next))
+    return next
+  }
+  const handleSaveCustomPreset = () => {
+    const width = commitDimension('width')
+    const height = commitDimension('height')
+    const defaultLabel = `${width} × ${height}`
+    const label = presetNameDraft.trim() || defaultLabel
+    const existing = savedPresets.find((p) => p.label === label && p.width === width && p.height === height)
+    if (existing) {
+      setViewport(`saved:${existing.id}`)
+      setSavingPreset(false)
+      setPresetNameDraft('')
+      toast.info(`已切换到预设「${existing.label}」`)
+      return
+    }
+    const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : `${Date.now().toString(36)}`
+    const nextPreset: SavedViewportPreset = { id, label, width, height }
+    setSavedPresets((prev) => [...prev, nextPreset])
+    setViewport(`saved:${id}`)
+    setSavingPreset(false)
+    setPresetNameDraft('')
+    toast.success(`已固化尺寸预设「${label}」`)
+  }
+  const handleDeleteSavedPreset = (presetId: string) => {
+    const target = savedPresets.find((p) => p.id === presetId)
+    setSavedPresets((prev) => prev.filter((p) => p.id !== presetId))
+    if (viewport === `saved:${presetId}`) {
+      if (target) {
+        setCustomSize({ width: target.width, height: target.height })
+        setWidthDraft(String(target.width))
+        setHeightDraft(String(target.height))
+      }
+      setViewport('custom')
+    }
   }
   const urlInputRef = useRef<HTMLInputElement>(null)
   const webviewsRef = useRef<Record<string, ElectronWebviewElement | null>>({})
@@ -844,33 +910,152 @@ export function BrowserPreviewPane({
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button type="button" className="browser-viewport-trigger" aria-label="选择预览设备">
-              {viewport === 'auto' ? '自适应' : viewport === 'custom' ? '自定义' : viewportPresets[viewport].label}
+              {viewport === 'auto'
+                ? '自适应'
+                : viewport === 'custom'
+                  ? '自定义'
+                  : activeSavedPreset
+                    ? activeSavedPreset.label
+                    : viewport in viewportPresets
+                      ? viewportPresets[viewport as keyof typeof viewportPresets].label
+                      : '自适应'}
               <ChevronDown size={12} />
             </button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content className="popup browser-viewport-menu" sideOffset={6} align="start">
-              {(['auto', 'desktop', 'tablet', 'mobile', 'custom'] as ViewportPreset[]).map((option) => (
+              {(['auto', 'desktop', 'tablet', 'mobile'] as BuiltinViewportPreset[]).map((option) => (
                 <DropdownMenu.Item key={option} className="popup-item browser-viewport-option" onSelect={() => selectViewport(option)}>
-                  <span>{option === 'auto' ? '自适应' : option === 'custom' ? '自定义尺寸' : viewportPresets[option].label}</span>
+                  <span className="browser-viewport-option-main">
+                    <span>{option === 'auto' ? '自适应' : viewportPresets[option as keyof typeof viewportPresets].label}</span>
+                    {option !== 'auto' && (
+                      <span className="browser-viewport-option-dim">
+                        {viewportPresets[option as keyof typeof viewportPresets].width}×{viewportPresets[option as keyof typeof viewportPresets].height}
+                      </span>
+                    )}
+                  </span>
                   {viewport === option && <Check size={13} />}
                 </DropdownMenu.Item>
               ))}
+              {savedPresets.length > 0 && (
+                <>
+                  <DropdownMenu.Separator className="popup-sep" />
+                  {savedPresets.map((preset) => {
+                    const key: ViewportSelection = `saved:${preset.id}`
+                    const dimText = `${preset.width}×${preset.height}`
+                    const showDim = preset.label.replace(/\s+/g, '') !== dimText
+                    return (
+                      <DropdownMenu.Item
+                        key={key}
+                        className="popup-item browser-viewport-option browser-viewport-saved-option"
+                        onSelect={() => selectViewport(key)}
+                      >
+                        <span className="browser-viewport-option-main">
+                          <span className="browser-viewport-option-label">{preset.label}</span>
+                          {showDim && <span className="browser-viewport-option-dim">{dimText}</span>}
+                        </span>
+                        <span className="browser-viewport-option-end">
+                          {viewport === key && <Check size={13} />}
+                          <button
+                            type="button"
+                            className="browser-viewport-delete-btn"
+                            title="删除此预设"
+                            aria-label={`删除预设 ${preset.label}`}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              handleDeleteSavedPreset(preset.id)
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </span>
+                      </DropdownMenu.Item>
+                    )
+                  })}
+                </>
+              )}
+              <DropdownMenu.Separator className="popup-sep" />
+              <DropdownMenu.Item className="popup-item browser-viewport-option" onSelect={() => selectViewport('custom')}>
+                <span>自定义尺寸</span>
+                {viewport === 'custom' && <Check size={13} />}
+              </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
         {viewport === 'custom' ? (
-          <div className="browser-viewport-dimensions">
-            <Tooltip content="宽度（像素）"><input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={widthDraft}
-              aria-label="预览宽度（像素）"  onChange={(e) => setWidthDraft(e.target.value)}
-              onBlur={() => commitDimension('width')}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></Tooltip>
-            <span>×</span>
-            <Tooltip content="高度（像素）"><input type="number" min={dimensionLimits.min} max={dimensionLimits.max} value={heightDraft}
-              aria-label="预览高度（像素）"  onChange={(e) => setHeightDraft(e.target.value)}
-              onBlur={() => commitDimension('height')}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></Tooltip>
-          </div>
+          savingPreset ? (
+            <form
+              className="browser-viewport-save-form"
+              onSubmit={(e) => {
+                e.preventDefault()
+                handleSaveCustomPreset()
+              }}
+            >
+              <input
+                type="text"
+                className="browser-viewport-preset-input"
+                value={presetNameDraft}
+                placeholder={`预设名（默认 ${customSize.width}×${customSize.height}）`}
+                aria-label="自定义尺寸预设名称"
+                autoFocus
+                maxLength={24}
+                onChange={(e) => setPresetNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setSavingPreset(false)
+                    setPresetNameDraft('')
+                  }
+                }}
+              />
+              <Tooltip content="保存预设">
+                <button type="submit" className="browser-viewport-save-btn is-confirm" aria-label="保存预设">
+                  <Check size={13} />
+                </button>
+              </Tooltip>
+              <Tooltip content="取消">
+                <button
+                  type="button"
+                  className="browser-viewport-save-btn"
+                  aria-label="取消保存预设"
+                  onClick={() => {
+                    setSavingPreset(false)
+                    setPresetNameDraft('')
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </Tooltip>
+            </form>
+          ) : (
+            <div className="browser-viewport-dimensions">
+              <Tooltip content="宽度（像素）"><input type="number" min={VIEWPORT_DIMENSION_LIMITS.min} max={VIEWPORT_DIMENSION_LIMITS.max} value={widthDraft}
+                aria-label="预览宽度（像素）" onChange={(e) => setWidthDraft(e.target.value)}
+                onBlur={() => commitDimension('width')}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></Tooltip>
+              <span>×</span>
+              <Tooltip content="高度（像素）"><input type="number" min={VIEWPORT_DIMENSION_LIMITS.min} max={VIEWPORT_DIMENSION_LIMITS.max} value={heightDraft}
+                aria-label="预览高度（像素）" onChange={(e) => setHeightDraft(e.target.value)}
+                onBlur={() => commitDimension('height')}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} /></Tooltip>
+              <Tooltip content="固化为常用尺寸预设">
+                <button
+                  type="button"
+                  className="browser-viewport-save-btn"
+                  aria-label="固化为常用尺寸预设"
+                  onClick={() => {
+                    commitDimension('width')
+                    commitDimension('height')
+                    setPresetNameDraft('')
+                    setSavingPreset(true)
+                  }}
+                >
+                  <BookmarkPlus size={14} />
+                </button>
+              </Tooltip>
+            </div>
+          )
         ) : <span className="browser-viewport-size">{dimensions ? `${dimensions.width} × ${dimensions.height}` : '跟随面板'}</span>}
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
@@ -880,7 +1065,7 @@ export function BrowserPreviewPane({
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content className="popup browser-viewport-menu browser-zoom-menu" sideOffset={6} align="end">
-              {zoomLevels.map((level) => (
+              {BROWSER_ZOOM_LEVELS.map((level) => (
                 <DropdownMenu.Item key={level} className="popup-item browser-viewport-option" onSelect={() => setZoom(level)}>
                   <span>{level}%</span>{zoom === level && <Check size={13} />}
                 </DropdownMenu.Item>

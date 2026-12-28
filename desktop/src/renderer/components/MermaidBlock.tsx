@@ -1,0 +1,246 @@
+import { useEffect, useId, useMemo, useState } from 'react'
+import { AlertCircle, Check, Code2, Copy, Eye, Maximize2 } from 'lucide-react'
+import { useCopy } from '../hooks/useCopy'
+import { Tooltip } from './Tooltip'
+import { ImageLightbox } from './ImageLightbox'
+import { getMermaidDiagramLabel, normalizeMermaidSvgForImage } from './mermaid-utils'
+
+type MermaidTheme = 'default' | 'dark'
+
+const MAX_CACHE_ENTRIES = 120
+const svgCache = new Map<string, string>()
+
+let mermaidModulePromise: Promise<typeof import('mermaid').default> | null = null
+let renderQueue: Promise<unknown> = Promise.resolve()
+let renderCounter = 0
+
+function readDocumentTheme(): MermaidTheme {
+  if (typeof document === 'undefined') return 'default'
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+}
+
+function getMermaidModule(): Promise<typeof import('mermaid').default> {
+  if (!mermaidModulePromise) {
+    mermaidModulePromise = import('mermaid').then((mod) => mod.default)
+  }
+  return mermaidModulePromise
+}
+
+function setCachedSvg(key: string, svg: string): void {
+  if (svgCache.has(key)) {
+    svgCache.delete(key)
+  } else if (svgCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = svgCache.keys().next().value
+    if (oldest !== undefined) svgCache.delete(oldest)
+  }
+  svgCache.set(key, svg)
+}
+
+function renderMermaidSvg(code: string, theme: MermaidTheme): Promise<string> {
+  const cacheKey = `${theme}\0${code}`
+  const cached = svgCache.get(cacheKey)
+  if (cached) return Promise.resolve(cached)
+
+  const task = renderQueue.then(async () => {
+    const hit = svgCache.get(cacheKey)
+    if (hit) return hit
+
+    const mermaid = await getMermaidModule()
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      suppressErrorRendering: true,
+      theme,
+      fontFamily: 'inherit',
+      er: {
+        useMaxWidth: true,
+      },
+      flowchart: {
+        useMaxWidth: true,
+      },
+      sequence: {
+        useMaxWidth: true,
+      },
+    })
+
+    const id = `botchat-mermaid-${++renderCounter}`
+    try {
+      const { svg } = await mermaid.render(id, code)
+      setCachedSvg(cacheKey, svg)
+      return svg
+    } finally {
+      // Clean up any stray temporary container Mermaid might leave on parse errors
+      if (typeof document !== 'undefined') {
+        document.getElementById(`d${id}`)?.remove()
+      }
+    }
+  })
+
+  renderQueue = task.catch(() => {})
+  return task
+}
+
+export function MermaidBlock({ code }: { code: string }) {
+  const trimmedCode = code.trim()
+  const { copied, copy } = useCopy()
+  const [theme, setTheme] = useState<MermaidTheme>(readDocumentTheme)
+  const [viewMode, setViewMode] = useState<'diagram' | 'source'>('diagram')
+  const [svg, setSvg] = useState<string>(() => svgCache.get(`${readDocumentTheme()}\0${trimmedCode}`) ?? '')
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState<boolean>(() => !svgCache.has(`${readDocumentTheme()}\0${trimmedCode}`))
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
+  const headingId = useId()
+
+  const diagramLabel = useMemo(() => getMermaidDiagramLabel(trimmedCode), [trimmedCode])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+    const root = document.documentElement
+    const observer = new MutationObserver(() => {
+      setTheme(readDocumentTheme())
+    })
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!trimmedCode) {
+      setSvg('')
+      setError(null)
+      setLoading(false)
+      return
+    }
+
+    const cacheKey = `${theme}\0${trimmedCode}`
+    const cached = svgCache.get(cacheKey)
+    if (cached) {
+      setSvg(cached)
+      setError(null)
+      setLoading(false)
+      return
+    }
+
+    let cancelled = false
+    setLoading(true)
+    const timer = window.setTimeout(() => {
+      void renderMermaidSvg(trimmedCode, theme)
+        .then((rendered) => {
+          if (cancelled) return
+          setSvg(rendered)
+          setError(null)
+          setLoading(false)
+        })
+        .catch((err) => {
+          if (cancelled) return
+          const msg = err instanceof Error ? err.message : String(err)
+          setError(msg || 'Mermaid 语法解析失败')
+          setLoading(false)
+        })
+    }, 160)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [trimmedCode, theme])
+
+  useEffect(() => {
+    if (!lightboxOpen || !svg) {
+      setLightboxUrl(null)
+      return
+    }
+    const normalized = normalizeMermaidSvgForImage(svg)
+    const blob = new Blob([normalized], { type: 'image/svg+xml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    setLightboxUrl(url)
+    return () => {
+      URL.revokeObjectURL(url)
+    }
+  }, [lightboxOpen, svg])
+
+  const showSource = viewMode === 'source' || (!svg && Boolean(error))
+
+  return (
+    <div className="md-mermaid-block" role="region" aria-labelledby={headingId}>
+      <div className="md-mermaid-toolbar">
+        <span id={headingId} className="md-mermaid-label">
+          {diagramLabel}
+        </span>
+        <div className="md-mermaid-actions">
+          {svg && (
+            <Tooltip content={viewMode === 'source' ? '查看图表' : '查看源码'}>
+              <button
+                type="button"
+                className={`md-mermaid-btn ${viewMode === 'source' ? 'is-active' : ''}`}
+                aria-label={viewMode === 'source' ? '查看图表' : '查看源码'}
+                onClick={() => setViewMode((prev) => (prev === 'source' ? 'diagram' : 'source'))}
+              >
+                {viewMode === 'source' ? <Eye size={12} /> : <Code2 size={12} />}
+                <span>{viewMode === 'source' ? '图表' : '源码'}</span>
+              </button>
+            </Tooltip>
+          )}
+          {svg && (
+            <Tooltip content="放大查看">
+              <button
+                type="button"
+                className="md-mermaid-btn"
+                aria-label="放大查看"
+                onClick={() => setLightboxOpen(true)}
+              >
+                <Maximize2 size={12} />
+                <span>放大</span>
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip content={copied ? '已复制代码' : '复制代码'}>
+            <button
+              type="button"
+              className={`md-mermaid-btn ${copied ? 'is-copied' : ''}`}
+              aria-label={copied ? '已复制代码' : '复制代码'}
+              onClick={() => void copy(trimmedCode)}
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copied ? '已复制' : '复制'}</span>
+            </button>
+          </Tooltip>
+        </div>
+      </div>
+
+      {showSource ? (
+        <div className="md-mermaid-source-wrap">
+          {error && (
+            <div className="md-mermaid-error" role="status">
+              <AlertCircle size={13} />
+              <span>图表渲染失败，已回退显示源码：{error.split('\n')[0]}</span>
+            </div>
+          )}
+          <pre className="md-mermaid-source">
+            <code>{trimmedCode}</code>
+          </pre>
+        </div>
+      ) : svg ? (
+        <div
+          className="md-mermaid-canvas"
+          title="双击放大查看"
+          onDoubleClick={() => setLightboxOpen(true)}
+          // Mermaid runs with securityLevel: 'strict'
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      ) : (
+        <div className="md-mermaid-loading">
+          {loading ? '正在渲染图表…' : '暂无可渲染内容'}
+        </div>
+      )}
+
+      {lightboxOpen && lightboxUrl && (
+        <ImageLightbox
+          src={lightboxUrl}
+          name={`${diagramLabel}.svg`}
+          onClose={() => setLightboxOpen(false)}
+        />
+      )}
+    </div>
+  )
+}

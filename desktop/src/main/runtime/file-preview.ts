@@ -9,7 +9,6 @@ import type { SshPool } from './ssh-pool'
 
 export const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 export const MAX_IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024
-export const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 
 export async function resolveFilePreviewTarget(
   input: FilePreviewInput,
@@ -51,8 +50,7 @@ export async function downloadPreviewFile(
 ): Promise<{ ok: true; savedPath: string } | { ok: false; error: string }> {
   try {
     if (remote) {
-      const buffer = await sshPool.readFile(host.id, absolutePath, MAX_DOWNLOAD_BYTES)
-      await fs.writeFile(destPath, buffer)
+      await sshPool.downloadFile(host.id, absolutePath, destPath)
     } else {
       const stat = await fs.stat(absolutePath)
       if (!stat.isFile()) throw new Error('目标不是普通文件')

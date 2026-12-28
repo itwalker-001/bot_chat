@@ -492,6 +492,120 @@
   overflow-x: auto;
 }
 .bubble-md pre code { background: transparent; color: inherit; border: 0; padding: 0; }
+.md-mermaid-block {
+  margin: 8px 0;
+  border: 1px solid var(--border-subtle, #e4e4e7);
+  border-radius: 10px;
+  background: var(--bg-panel, #ffffff);
+  overflow: hidden;
+}
+.md-mermaid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle, #e4e4e7);
+  background: var(--bg-subtle, #f8fafc);
+}
+.md-mermaid-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary, #52525b);
+}
+.md-mermaid-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.md-mermaid-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle, #e4e4e7);
+  background: var(--bg-panel, #ffffff);
+  color: var(--text-secondary, #52525b);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.md-mermaid-btn:hover {
+  background: var(--bg-hover, #f4f4f5);
+  color: var(--text-primary, #18181b);
+  border-color: var(--border-strong, #d4d4d8);
+}
+.md-mermaid-btn.is-active {
+  background: var(--accent-soft, rgba(79, 70, 229, 0.1));
+  border-color: var(--accent, #4f46e5);
+  color: var(--accent, #4f46e5);
+}
+.md-mermaid-btn.is-copied {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #16a34a;
+}
+.md-mermaid-canvas {
+  padding: 14px 12px;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  cursor: zoom-in;
+}
+.md-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+}
+.md-mermaid-loading {
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--text-muted, #71717a);
+  text-align: center;
+}
+.md-mermaid-source-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.md-mermaid-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.25);
+}
+.md-mermaid-block .md-mermaid-source {
+  margin: 0;
+  border-radius: 0;
+}
+:root[data-theme="dark"] .md-mermaid-block {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: #14161f;
+}
+:root[data-theme="dark"] .md-mermaid-toolbar {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+  background: #1b1e2b;
+}
+:root[data-theme="dark"] .md-mermaid-btn {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: #232738;
+  color: #d4d4d8;
+}
+:root[data-theme="dark"] .md-mermaid-btn:hover {
+  background: #2d3247;
+  color: #ffffff;
+}
+:root[data-theme="dark"] .md-mermaid-btn.is-copied {
+  color: #86efac;
+}
+:root[data-theme="dark"] .md-mermaid-error {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+}
 .mine .bubble-md h1,
 .mine .bubble-md h2,
 .mine .bubble-md h3,

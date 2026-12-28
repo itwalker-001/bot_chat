@@ -3,6 +3,7 @@ import { File as PierreFile, Virtualizer, WorkerPoolContextProvider, type FileCo
 import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { renderMarkdownPre } from './MarkdownCodeBlock'
 import {
   ArrowLeft,
   Check,
@@ -523,6 +524,7 @@ export function ArtifactFileViewer({
                 skipHtml
                 urlTransform={transformDocumentUrl}
                 components={{
+                  pre: renderMarkdownPre,
                   img: ({ src, alt }) => (
                     <DocumentImage
                       src={typeof src === 'string' ? src : ''}

@@ -363,10 +363,37 @@
   border-color: var(--border); background: var(--bg-hover);
 }
 .browser-viewport-trigger:disabled { opacity: 0.4; cursor: default; }
-.browser-viewport-menu { min-width: 126px; }
+.browser-viewport-menu { min-width: 168px; }
 .browser-zoom-menu { min-width: 92px; }
-.browser-viewport-option { justify-content: space-between; gap: 18px; }
-.browser-viewport-option svg { color: var(--accent); }
+.browser-viewport-option { justify-content: space-between; gap: 14px; }
+.browser-viewport-option > svg,
+.browser-viewport-option-end > svg { color: var(--accent); flex: none; }
+.browser-viewport-option-main {
+  display: inline-flex; align-items: baseline; gap: 6px; min-width: 0;
+}
+.browser-viewport-option-label {
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.browser-viewport-option-dim {
+  font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums;
+}
+.browser-viewport-option-end {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+}
+.browser-viewport-delete-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px;
+  background: transparent; color: var(--text-faint); cursor: pointer;
+  opacity: 0; transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.browser-viewport-saved-option:hover .browser-viewport-delete-btn,
+.browser-viewport-saved-option:focus-within .browser-viewport-delete-btn {
+  opacity: 1;
+}
+.browser-viewport-delete-btn:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
 .browser-viewport-dimensions { display: inline-flex; align-items: center; gap: 3px; color: var(--text-faint); }
 .browser-viewport-dimensions input {
   width: 54px; height: 26px; padding: 2px 4px;
@@ -377,6 +404,27 @@
 .browser-viewport-dimensions input::-webkit-inner-spin-button,
 .browser-viewport-dimensions input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .browser-viewport-dimensions input:focus { border-color: var(--accent); outline: none; }
+.browser-viewport-save-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0; margin-left: 2px;
+  border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text-secondary); cursor: pointer;
+}
+.browser-viewport-save-btn:hover {
+  border-color: var(--border); background: var(--bg-hover); color: var(--text-primary);
+}
+.browser-viewport-save-btn.is-confirm {
+  color: var(--accent);
+}
+.browser-viewport-save-form {
+  display: inline-flex; align-items: center; gap: 2px;
+}
+.browser-viewport-preset-input {
+  width: 146px; height: 26px; padding: 2px 8px;
+  border: 1px solid var(--accent); border-radius: 6px;
+  background: var(--bg-surface); color: var(--text-primary); font: inherit; font-size: 12px;
+  outline: none;
+}
 
 .browser-stage {
   position: relative;

@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { FileText, Plus, Trash2 } from 'lucide-react'
 import { confirmAction } from '../ui'
 import { Tooltip } from './Tooltip'
+import { renderMarkdownPre } from './MarkdownCodeBlock'
 
 export function WikiPages({
   open, scope, id, mode, onIndexChange,
@@ -145,6 +146,7 @@ export function WikiPages({
         ) : (
           <div className="markdown-preview wiki-pages-preview">
             <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={{
+              pre: renderMarkdownPre,
               a: ({ href, children }) => {
                 const name = href?.replace(/^\.\//, '')
                 return name && pages.includes(name) ? (

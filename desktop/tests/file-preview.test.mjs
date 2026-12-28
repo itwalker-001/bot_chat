@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, truncate, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, truncate, rm, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -21,7 +21,7 @@ function load(relativePath) {
   return module.exports
 }
 const { isFileLink, parseFileLink } = load('../src/shared/file-links.ts')
-const { readFilePreview, MAX_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES } = load('../src/main/runtime/file-preview.ts')
+const { downloadPreviewFile, readFilePreview, MAX_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES } = load('../src/main/runtime/file-preview.ts')
 const { SshPool } = load('../src/main/runtime/ssh-pool.ts')
 const { documentLinkRenderer, transformDocumentUrl } = load('../src/renderer/components/DocumentLink.tsx')
 const { MessageBubble } = load('../src/renderer/components/MessageCards.tsx')
@@ -250,4 +250,49 @@ test('code preview highlighter detects languages, escapes HTML, and balances mul
     '<span class="hljs-comment">b</span>',
     '<span class="hljs-comment">c</span>',
   ])
+})
+
+test('remote file download streams directly to disk without a 100 MB cap and cleans up temp files on error', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-sftp-download-'))
+  try {
+    const dest = path.join(root, 'Bot Chat-Setup.exe')
+    const pool = Object.create(SshPool.prototype)
+    let closed = false
+    pool.openSftp = async () => ({
+      stat(_path, callback) { callback(null, { isFile: () => true, size: 250 * 1024 * 1024 }) },
+      createReadStream() {
+        const stream = new PassThrough()
+        queueMicrotask(() => {
+          stream.write(Buffer.from('chunk-1-'))
+          stream.end(Buffer.from('chunk-2'))
+        })
+        return stream
+      },
+      end() { closed = true },
+    })
+    const res = await downloadPreviewFile('/remote/Bot Chat-Setup.exe', true, { id: 'remote', kind: 'remote' }, pool, dest)
+    assert.deepEqual(res, { ok: true, savedPath: dest })
+    assert.equal(await readFile(dest, 'utf8'), 'chunk-1-chunk-2')
+    assert.equal(closed, true)
+
+    // Failure during streaming must clean up the temporary .part file
+    const failDest = path.join(root, 'broken.bin')
+    let failClosed = false
+    pool.openSftp = async () => ({
+      stat(_path, callback) { callback(null, { isFile: () => true, size: 250 * 1024 * 1024 }) },
+      createReadStream() {
+        const stream = new PassThrough()
+        queueMicrotask(() => stream.destroy(new Error('network reset')))
+        return stream
+      },
+      end() { failClosed = true },
+    })
+    const failRes = await downloadPreviewFile('/remote/broken.bin', true, { id: 'remote', kind: 'remote' }, pool, failDest)
+    assert.equal(failRes.ok, false)
+    assert.match(failRes.error, /network reset/)
+    assert.equal(failClosed, true)
+    assert.deepEqual(await readdir(root), ['Bot Chat-Setup.exe'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

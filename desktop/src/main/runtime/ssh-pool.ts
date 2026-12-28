@@ -6,6 +6,7 @@ import type { HostConfig, HostStatus } from '../../shared/types'
 import { expandTilde } from './path-resolver'
 import type { HostsRegistry } from '../storage/hosts-registry'
 import {
+  sftpDownloadFile,
   sftpPublishHistorySnapshot,
   sftpPublishWikiPage,
   sftpPullDirectory,
@@ -461,6 +462,11 @@ export class SshPool {
   /** Read a bounded regular file through SFTP without executing its contents. */
   async readFile(hostId: string, remotePath: string, maxBytes: number): Promise<Buffer> {
     return sftpReadFile(this.sftpContext(), hostId, remotePath, maxBytes)
+  }
+
+  /** Stream a regular file from the remote host directly to a local destination path. */
+  async downloadFile(hostId: string, remotePath: string, localDestPath: string): Promise<void> {
+    return sftpDownloadFile(this.sftpContext(), hostId, remotePath, localDestPath)
   }
 
   /**

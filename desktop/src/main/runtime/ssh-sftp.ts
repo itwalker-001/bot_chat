@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import { pipeline } from 'stream/promises'
 import type { SFTPWrapper, Stats } from 'ssh2'
 
 export interface SshSftpContext {
@@ -136,6 +137,34 @@ export async function sftpReadFile(
     if (!stat.isFile()) throw new Error('目标不是普通文件')
     if (stat.size > maxBytes) throw new Error(`文件超过 ${maxBytes / (1024 * 1024)} MB，暂不支持预览`)
     return await readSftpBuffer(sftp, remotePath, maxBytes)
+  } finally {
+    sftp.end()
+  }
+}
+
+/** Stream a regular remote file directly to a local destination path without size caps or buffering in RAM. */
+export async function sftpDownloadFile(
+  ctx: SshSftpContext,
+  hostId: string,
+  remotePath: string,
+  localDestPath: string,
+): Promise<void> {
+  const sftp = await ctx.openSftp(hostId)
+  const destDir = path.dirname(localDestPath)
+  await fs.promises.mkdir(destDir, { recursive: true })
+  const tmpPath = `${localDestPath}.${crypto.randomUUID()}.part`
+  try {
+    const stat = await new Promise<Stats>((resolve, reject) => {
+      sftp.stat(remotePath, (err, attrs) => (err ? reject(err) : resolve(attrs)))
+    })
+    if (!stat.isFile()) throw new Error('目标不是普通文件')
+    const rs = sftp.createReadStream(remotePath)
+    const ws = fs.createWriteStream(tmpPath)
+    await pipeline(rs, ws)
+    await fs.promises.rename(tmpPath, localDestPath)
+  } catch (err) {
+    await fs.promises.unlink(tmpPath).catch(() => {})
+    throw err
   } finally {
     sftp.end()
   }

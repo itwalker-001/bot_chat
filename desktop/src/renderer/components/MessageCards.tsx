@@ -7,7 +7,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentPropsWithoutRef,
   type ReactNode,
 } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
@@ -33,7 +32,8 @@ import type {
   Person,
 } from '@shared/types'
 import { Tooltip } from './Tooltip'
-import { copyText, useCopy } from '../hooks/useCopy'
+import { copyText } from '../hooks/useCopy'
+import { renderMarkdownPre } from './MarkdownCodeBlock'
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -127,42 +127,6 @@ function highlightMentionsInNode(node: ReactNode, people: Record<string, Person>
     }
   }
   return node
-}
-
-function extractTextContent(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(extractTextContent).join('')
-  if (isValidElement<{ children?: ReactNode }>(node)) {
-    return extractTextContent(node.props.children)
-  }
-  return ''
-}
-
-function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
-  const { copied, copy } = useCopy()
-  return (
-    <div className="md-code-block">
-      <Tooltip content={copied ? '已复制代码' : '复制代码'}><button
-        type="button"
-        className={`md-code-copy-btn ${copied ? 'is-copied' : ''}`}
-        aria-label={copied ? '已复制代码' : '复制代码'}
-        onClick={() => void copy(extractTextContent(children).replace(/\n$/, ''))}
-      >
-        {copied ? (
-          <>
-            <Check size={12} />
-            <span>已复制</span>
-          </>
-        ) : (
-          <>
-            <Copy size={12} />
-            <span>复制</span>
-          </>
-        )}
-      </button></Tooltip>
-      <pre {...props}>{children}</pre>
-    </div>
-  )
 }
 
 function MessageCopyButton({ text, attachments }: { text: string; attachments?: MessageAttachment[] }) {
@@ -294,8 +258,6 @@ function StreamThinkingIndicator({ hasRunningTool }: { hasRunningTool: boolean }
     </div>
   )
 }
-
-const renderMarkdownPre: Components['pre'] = ({ node: _node, ...props }) => <MarkdownCodeBlock {...props} />
 
 export const MessageBubble = memo(function MessageBubble({
   message,

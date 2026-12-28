@@ -25,6 +25,98 @@ export interface BrowserPreviewTab {
   navNonce?: number
 }
 
+export interface SavedViewportPreset {
+  id: string
+  label: string
+  width: number
+  height: number
+}
+
+export interface BrowserViewportStorageState {
+  viewport: string
+  zoom: number
+  customSize: { width: number; height: number }
+  savedPresets: SavedViewportPreset[]
+}
+
+export const BROWSER_VIEWPORT_STORAGE_KEY = 'bot-chat:browser-viewport:v1'
+export const VIEWPORT_DIMENSION_LIMITS = { min: 240, max: 3840 } as const
+export const BROWSER_ZOOM_LEVELS = [50, 75, 100, 125] as const
+
+export function clampViewportDimension(value: string | number, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : value.trim() ? Number(value) : Number.NaN
+  return Number.isFinite(parsed)
+    ? Math.min(VIEWPORT_DIMENSION_LIMITS.max, Math.max(VIEWPORT_DIMENSION_LIMITS.min, Math.round(parsed)))
+    : fallback
+}
+
+export function loadBrowserViewportState(storage?: Pick<Storage, 'getItem'> | null): BrowserViewportStorageState {
+  const fallback: BrowserViewportStorageState = {
+    viewport: 'auto',
+    zoom: 75,
+    customSize: { width: 393, height: 852 },
+    savedPresets: [],
+  }
+  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null)
+  if (!store) return fallback
+  try {
+    const raw = store.getItem(BROWSER_VIEWPORT_STORAGE_KEY)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw) as Partial<BrowserViewportStorageState>
+    const savedPresets: SavedViewportPreset[] = Array.isArray(parsed.savedPresets)
+      ? parsed.savedPresets
+          .filter((item): item is SavedViewportPreset => (
+            Boolean(item) &&
+            typeof item.id === 'string' &&
+            item.id.trim().length > 0 &&
+            typeof item.label === 'string' &&
+            typeof item.width === 'number' &&
+            typeof item.height === 'number'
+          ))
+          .map((item) => ({
+            id: item.id.trim(),
+            label: item.label.trim() || `${clampViewportDimension(item.width, 1280)} × ${clampViewportDimension(item.height, 800)}`,
+            width: clampViewportDimension(item.width, 1280),
+            height: clampViewportDimension(item.height, 800),
+          }))
+      : []
+    const validPresetIds = new Set(savedPresets.map((p) => `saved:${p.id}`))
+    const rawViewport = typeof parsed.viewport === 'string' ? parsed.viewport : 'auto'
+    const viewport =
+      rawViewport === 'auto' ||
+      rawViewport === 'desktop' ||
+      rawViewport === 'tablet' ||
+      rawViewport === 'mobile' ||
+      rawViewport === 'custom' ||
+      validPresetIds.has(rawViewport)
+        ? rawViewport
+        : 'auto'
+    const zoom = typeof parsed.zoom === 'number' && (BROWSER_ZOOM_LEVELS as readonly number[]).includes(parsed.zoom)
+      ? parsed.zoom
+      : fallback.zoom
+    const customSize = {
+      width: clampViewportDimension(parsed.customSize?.width ?? Number.NaN, fallback.customSize.width),
+      height: clampViewportDimension(parsed.customSize?.height ?? Number.NaN, fallback.customSize.height),
+    }
+    return { viewport, zoom, customSize, savedPresets }
+  } catch {
+    return fallback
+  }
+}
+
+export function saveBrowserViewportState(
+  state: BrowserViewportStorageState,
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null)
+  if (!store) return
+  try {
+    store.setItem(BROWSER_VIEWPORT_STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function normalizeBrowserUrl(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
