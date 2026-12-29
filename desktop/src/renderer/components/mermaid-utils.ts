@@ -72,10 +72,89 @@ export function getMermaidDiagramLabel(code: string): string {
   return matched ? matched.label : 'Mermaid 图表'
 }
 
-export function normalizeMermaidSvgForImage(svg: string): string {
+export type MermaidDocTheme = 'light' | 'dark'
+
+export interface MermaidRenderConfig {
+  theme: 'default' | 'dark'
+  background: string
+}
+
+export function resolveMermaidRenderConfig(docTheme: MermaidDocTheme): MermaidRenderConfig {
+  if (docTheme === 'dark') {
+    return {
+      theme: 'dark',
+      background: '#141820',
+    }
+  }
+  return {
+    theme: 'default',
+    background: '#ffffff',
+  }
+}
+
+export interface MermaidSvgImageOptions {
+  background?: string
+  padding?: number
+}
+
+export function normalizeMermaidSvgForImage(svg: string, options: MermaidSvgImageOptions = {}): string {
   const trimmed = svg.trim()
   if (!trimmed) return ''
-  if (!/<svg\b/i.test(trimmed)) return trimmed
-  if (/\bxmlns=/.test(trimmed)) return trimmed
-  return trimmed.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+  const openTagMatch = trimmed.match(/<svg\b[^>]*>/i)
+  if (!openTagMatch) return trimmed
+
+  const background = options.background ?? '#ffffff'
+  const padding = Math.max(0, options.padding ?? 24)
+
+  let openTag = openTagMatch[0]
+  if (!/\bxmlns=/.test(openTag)) {
+    openTag = openTag.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+  }
+
+  let bgRect = `<rect width="100%" height="100%" fill="${background}" />`
+  const viewBoxMatch = openTag.match(/\bviewBox\s*=\s*["']\s*([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)\s*["']/i)
+  if (viewBoxMatch) {
+    const minX = Number(viewBoxMatch[1])
+    const minY = Number(viewBoxMatch[2])
+    const width = Number(viewBoxMatch[3])
+    const height = Number(viewBoxMatch[4])
+    if (Number.isFinite(minX) && Number.isFinite(minY) && width > 0 && height > 0) {
+      const nextMinX = minX - padding
+      const nextMinY = minY - padding
+      const nextWidth = Math.ceil(width + padding * 2)
+      const nextHeight = Math.ceil(height + padding * 2)
+      openTag = openTag.replace(
+        viewBoxMatch[0],
+        `viewBox="${nextMinX} ${nextMinY} ${nextWidth} ${nextHeight}"`,
+      )
+      if (/\bwidth\s*=\s*["'][^"']*["']/i.test(openTag)) {
+        openTag = openTag.replace(/\bwidth\s*=\s*["'][^"']*["']/i, `width="${nextWidth}"`)
+      } else {
+        openTag = openTag.replace(/>$/, ` width="${nextWidth}">`)
+      }
+      if (/\bheight\s*=\s*["'][^"']*["']/i.test(openTag)) {
+        openTag = openTag.replace(/\bheight\s*=\s*["'][^"']*["']/i, `height="${nextHeight}"`)
+      } else {
+        openTag = openTag.replace(/>$/, ` height="${nextHeight}">`)
+      }
+      bgRect = `<rect x="${nextMinX}" y="${nextMinY}" width="${nextWidth}" height="${nextHeight}" rx="12" fill="${background}" />`
+    }
+  }
+
+  // Ensure background is also applied on the SVG root style and strip restrictive max-width
+  if (/\bstyle\s*=\s*["']([^"']*)["']/i.test(openTag)) {
+    openTag = openTag.replace(/\bstyle\s*=\s*["']([^"']*)["']/i, (_full, styleVal: string) => {
+      const cleaned = styleVal
+        .split(';')
+        .map((part) => part.trim())
+        .filter((part) => part && !/^max-width\s*:/i.test(part) && !/^background(?:-color)?\s*:/i.test(part))
+      cleaned.push(`background-color: ${background}`)
+      return `style="${cleaned.join('; ')}"`
+    })
+  } else {
+    openTag = openTag.replace(/>$/, ` style="background-color: ${background}">`)
+  }
+
+  const afterOpenIdx = (openTagMatch.index ?? 0) + openTagMatch[0].length
+  return `${trimmed.slice(0, openTagMatch.index ?? 0)}${openTag}${bgRect}${trimmed.slice(afterOpenIdx)}`
 }

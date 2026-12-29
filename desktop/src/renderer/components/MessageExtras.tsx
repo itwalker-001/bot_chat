@@ -226,7 +226,7 @@ export const MessageExtras = memo(function MessageExtras({
                                 className="popup-item"
                                 onSelect={() => onShareArtifactWeb(art)}
                               >
-                                <Link2 size={13} />
+                                <Link2 size={14} />
                                 <span>{isWebShared ? '管理网页外链' : '生成网页外链'}</span>
                               </DropdownMenu.Item>
                             )}
@@ -235,7 +235,7 @@ export const MessageExtras = memo(function MessageExtras({
                                 className="popup-item"
                                 onSelect={() => (isPinned ? onUnpinArtifact(art.id) : onPinArtifact(art))}
                               >
-                                <Pin size={13} />
+                                <Pin size={14} />
                                 <span>{isPinned ? '取消群交接' : '添加到群交接'}</span>
                               </DropdownMenu.Item>
                             )}
@@ -255,7 +255,7 @@ export const MessageExtras = memo(function MessageExtras({
                                     })
                                   }}
                                 >
-                                  <Trash2 size={13} />
+                                  <Trash2 size={14} />
                                   <span>删除产物</span>
                                 </DropdownMenu.Item>
                               </>

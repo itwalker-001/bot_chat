@@ -856,7 +856,7 @@ export function BrowserPreviewPane({
                     className="popup-item"
                     onSelect={() => void captureActivePage('chat')}
                   >
-                    <Send size={13} />
+                    <Send size={14} />
                     <span>截图发送到聊天框</span>
                   </DropdownMenu.Item>
                 )}
@@ -869,22 +869,22 @@ export function BrowserPreviewPane({
                     setCropMode(true)
                   }}
                 >
-                  <Crop size={13} />
+                  <Crop size={14} />
                   <span>框选区域截图</span>
                 </DropdownMenu.Item>
-                <DropdownMenu.Separator className="popup-sep" />
+                <DropdownMenu.Separator className="popup-separator" />
                 <DropdownMenu.Item
                   className="popup-item"
                   onSelect={() => void captureActivePage('clipboard')}
                 >
-                  <Copy size={13} />
+                  <Copy size={14} />
                   <span>复制截图到剪贴板</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
                   className="popup-item"
                   onSelect={() => void captureActivePage('save')}
                 >
-                  <Download size={13} />
+                  <Download size={14} />
                   <span>保存截图到本地…</span>
                 </DropdownMenu.Item>
               </DropdownMenu.Content>
@@ -939,7 +939,7 @@ export function BrowserPreviewPane({
               ))}
               {savedPresets.length > 0 && (
                 <>
-                  <DropdownMenu.Separator className="popup-sep" />
+                  <DropdownMenu.Separator className="popup-separator" />
                   {savedPresets.map((preset) => {
                     const key: ViewportSelection = `saved:${preset.id}`
                     const dimText = `${preset.width}×${preset.height}`
@@ -975,7 +975,7 @@ export function BrowserPreviewPane({
                   })}
                 </>
               )}
-              <DropdownMenu.Separator className="popup-sep" />
+              <DropdownMenu.Separator className="popup-separator" />
               <DropdownMenu.Item className="popup-item browser-viewport-option" onSelect={() => selectViewport('custom')}>
                 <span>自定义尺寸</span>
                 {viewport === 'custom' && <Check size={13} />}

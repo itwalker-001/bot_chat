@@ -14,6 +14,7 @@ import {
   Laptop,
   Layers,
   MessageCircle,
+  Pencil,
   Plug,
   Plus,
   Server,
@@ -455,6 +456,7 @@ export function ChatHeaderBar({
         (() => {
           const menuIndex = currentBotTabs.findIndex((t) => t.id === tabMenu.tabId)
           if (menuIndex < 0) return null
+          const menuTab = currentBotTabs[menuIndex]
           const leftCount = menuIndex
           const rightCount = currentBotTabs.length - menuIndex - 1
           const otherCount = currentBotTabs.length - 1
@@ -470,8 +472,8 @@ export function ChatHeaderBar({
               role="menu"
               aria-label="标签页操作"
               style={{
-                left: Math.min(tabMenu.x, Math.max(8, window.innerWidth - 172)),
-                top: Math.min(tabMenu.y, Math.max(8, window.innerHeight - 112)),
+                left: Math.min(tabMenu.x + 2, Math.max(8, window.innerWidth - 196)),
+                top: Math.min(tabMenu.y + 4, Math.max(8, window.innerHeight - 164)),
               }}
               onContextMenu={(e) => e.preventDefault()}
             >
@@ -479,12 +481,26 @@ export function ChatHeaderBar({
                 type="button"
                 role="menuitem"
                 className="popup-item tab-context-item"
+                onClick={() => {
+                  onSetTabMenu(null)
+                  onSetEditingTabId(menuTab.id)
+                  onSetEditingTabTitle(menuTab.title)
+                }}
+              >
+                <Pencil size={14} />
+                <span className="tab-context-label">重命名标签页</span>
+              </button>
+              <div className="popup-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="popup-item tab-context-item"
                 disabled={leftCount === 0}
                 onClick={() => run('left')}
               >
-                <ChevronsLeft size={12} />
-                <span>关闭左侧标签页</span>
-                <span className="tab-context-count">{leftCount}</span>
+                <ChevronsLeft size={14} />
+                <span className="tab-context-label">关闭左侧标签页</span>
+                <span className={`tab-context-count ${leftCount === 0 ? 'is-zero' : ''}`}>{leftCount}</span>
               </button>
               <button
                 type="button"
@@ -493,21 +509,21 @@ export function ChatHeaderBar({
                 disabled={rightCount === 0}
                 onClick={() => run('right')}
               >
-                <ChevronsRight size={12} />
-                <span>关闭右侧标签页</span>
-                <span className="tab-context-count">{rightCount}</span>
+                <ChevronsRight size={14} />
+                <span className="tab-context-label">关闭右侧标签页</span>
+                <span className={`tab-context-count ${rightCount === 0 ? 'is-zero' : ''}`}>{rightCount}</span>
               </button>
               <div className="popup-separator" />
               <button
                 type="button"
                 role="menuitem"
-                className="popup-item tab-context-item"
+                className={`popup-item tab-context-item ${otherCount > 0 ? 'is-danger' : ''}`}
                 disabled={otherCount === 0}
                 onClick={() => run('others')}
               >
-                <X size={12} />
-                <span>关闭其他标签页</span>
-                <span className="tab-context-count">{otherCount}</span>
+                <X size={14} />
+                <span className="tab-context-label">关闭其他标签页</span>
+                <span className={`tab-context-count ${otherCount === 0 ? 'is-zero' : ''}`}>{otherCount}</span>
               </button>
             </div>,
             document.body,

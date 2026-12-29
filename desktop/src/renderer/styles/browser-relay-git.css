@@ -366,7 +366,9 @@
 .browser-viewport-menu { min-width: 168px; }
 .browser-zoom-menu { min-width: 92px; }
 .browser-viewport-option { justify-content: space-between; gap: 14px; }
-.browser-viewport-option > svg,
+.popup-item.browser-viewport-option > svg,
+.popup-item.browser-viewport-option:hover > svg,
+.popup-item.browser-viewport-option[data-highlighted] > svg,
 .browser-viewport-option-end > svg { color: var(--accent); flex: none; }
 .browser-viewport-option-main {
   display: inline-flex; align-items: baseline; gap: 6px; min-width: 0;

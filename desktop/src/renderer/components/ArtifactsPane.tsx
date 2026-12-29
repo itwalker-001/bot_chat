@@ -607,7 +607,7 @@ export function ArtifactsPane({
                       })
                     }
                   >
-                    <Link2 size={13} />
+                    <Link2 size={14} />
                     <span>{isWebShared ? '管理网页外链' : '生成网页外链'}</span>
                   </DropdownMenu.Item>
                 )}
@@ -616,7 +616,7 @@ export function ArtifactsPane({
                     className="popup-item"
                     onSelect={() => void onQuoteToComposer({ artifact })}
                   >
-                    <Paperclip size={13} />
+                    <Paperclip size={14} />
                     <span>引用到输入框</span>
                   </DropdownMenu.Item>
                 )}
@@ -625,7 +625,7 @@ export function ArtifactsPane({
                     className="popup-item"
                     onSelect={() => void handleInsertArtifactText(artifact)}
                   >
-                    <CornerDownLeft size={13} />
+                    <CornerDownLeft size={14} />
                     <span>插入正文到输入框</span>
                   </DropdownMenu.Item>
                 )}
@@ -634,7 +634,7 @@ export function ArtifactsPane({
                     className="popup-item"
                     onSelect={() => (isPinned ? onUnpinArtifact(artifact.id) : onPinArtifact(artifact))}
                   >
-                    <Pin size={13} />
+                    <Pin size={14} />
                     <span>{isPinned ? '取消群交接' : '添加到群交接'}</span>
                   </DropdownMenu.Item>
                 )}
@@ -642,7 +642,7 @@ export function ArtifactsPane({
                   className="popup-item"
                   onSelect={() => startRenameArtifact(artifact)}
                 >
-                  <Pencil size={13} />
+                  <Pencil size={14} />
                   <span>重命名</span>
                 </DropdownMenu.Item>
                 {canLocate && (
@@ -650,7 +650,7 @@ export function ArtifactsPane({
                     className="popup-item"
                     onSelect={() => onLocateMessage?.(artifact.conversationId!, artifact.messageId!, artifact.tabId)}
                   >
-                    <CornerUpLeft size={13} />
+                    <CornerUpLeft size={14} />
                     <span>定位到原消息</span>
                   </DropdownMenu.Item>
                 )}
@@ -669,7 +669,7 @@ export function ArtifactsPane({
                     })
                   }}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={14} />
                   <span>删除产物</span>
                 </DropdownMenu.Item>
               </DropdownMenu.Content>

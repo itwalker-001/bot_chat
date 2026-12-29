@@ -1,8 +1,23 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from 'react'
 import { createPortal } from 'react-dom'
-import { MessageCircle, TerminalSquare, X } from 'lucide-react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, MessageCircle, TerminalSquare, X } from 'lucide-react'
 import type { DirectTab } from '@shared/types'
 import { ActivityWave } from './Avatars'
+import {
+  computeRevealTabScrollLeft,
+  computeStepScrollLeft,
+  getTabOverflowState,
+  type TabOverflowState,
+} from './direct-tab-utils'
 import { Tooltip } from './Tooltip'
 
 interface DirectTabListProps {
@@ -56,10 +71,30 @@ export function DirectTabList({
   onReorderTabs,
 }: DirectTabListProps) {
   const [dragState, setDragState] = useState<TabDragState | null>(null)
+  const [overflow, setOverflow] = useState<TabOverflowState>({
+    canScrollLeft: false,
+    canScrollRight: false,
+    isOverflowing: false,
+  })
   const containerRef = useRef<HTMLDivElement | null>(null)
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const suppressClickRef = useRef(false)
   const cleanupRef = useRef<(() => void) | null>(null)
+
+  const focusedTabId = isSplit && focusedPane === 'secondary' ? secondaryTabId ?? primaryTabId : primaryTabId
+
+  const updateOverflow = useCallback(() => {
+    const scroller = containerRef.current
+    if (!scroller) return
+    const next = getTabOverflowState(scroller.scrollLeft, scroller.clientWidth, scroller.scrollWidth)
+    setOverflow((prev) =>
+      prev.canScrollLeft === next.canScrollLeft &&
+      prev.canScrollRight === next.canScrollRight &&
+      prev.isOverflowing === next.isOverflowing
+        ? prev
+        : next,
+    )
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -73,6 +108,65 @@ export function DirectTabList({
       cleanupRef.current?.()
     }
   }, [editingTabId, tabs.length])
+
+  // Track horizontal overflow on resize and tab changes.
+  useEffect(() => {
+    const scroller = containerRef.current
+    if (!scroller) return
+    updateOverflow()
+    const rafId = window.requestAnimationFrame(updateOverflow)
+    const ro = new ResizeObserver(() => {
+      updateOverflow()
+    })
+    ro.observe(scroller)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+    }
+  }, [tabs, updateOverflow])
+
+  // Auto-scroll the currently focused tab into view when switching or adding tabs.
+  useEffect(() => {
+    if (!focusedTabId) return
+    const scroller = containerRef.current
+    const tabEl = tabRefs.current.get(focusedTabId)
+    if (!scroller || !tabEl) return
+
+    const rafId = window.requestAnimationFrame(() => {
+      const scrollerRect = scroller.getBoundingClientRect()
+      const tabRect = tabEl.getBoundingClientRect()
+      const tabLeftInScroll = tabRect.left - scrollerRect.left + scroller.scrollLeft
+      const target = computeRevealTabScrollLeft(
+        scroller.scrollLeft,
+        scroller.clientWidth,
+        scroller.scrollWidth,
+        tabLeftInScroll,
+        tabRect.width,
+      )
+      if (target !== null) {
+        scroller.scrollTo({ left: target, behavior: 'smooth' })
+      }
+      updateOverflow()
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [focusedTabId, tabs.length, updateOverflow])
+
+  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    const scroller = containerRef.current
+    if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault()
+      scroller.scrollLeft += e.deltaY
+      updateOverflow()
+    }
+  }
+
+  const scrollTabsBy = (direction: 'left' | 'right') => {
+    const scroller = containerRef.current
+    if (!scroller) return
+    const target = computeStepScrollLeft(scroller.scrollLeft, scroller.clientWidth, scroller.scrollWidth, direction)
+    scroller.scrollTo({ left: target, behavior: 'smooth' })
+  }
 
   const computeDropIndex = (clientX: number, currentTabs: DirectTab[]): number => {
     for (let i = 0; i < currentTabs.length; i += 1) {
@@ -218,8 +312,36 @@ export function DirectTabList({
   const draggingTab = dragState ? tabs.find((t) => t.id === dragState.tabId) : null
   const draggingBusy = draggingTab ? streamingTabIds.has(draggingTab.id) : false
 
+  const fadeClass =
+    overflow.canScrollLeft && overflow.canScrollRight
+      ? 'fade-both'
+      : overflow.canScrollLeft
+        ? 'fade-left'
+        : overflow.canScrollRight
+          ? 'fade-right'
+          : ''
+
   return (
-    <div ref={containerRef} className={`direct-tabs ${dragState ? 'is-reordering' : ''}`}>
+    <div className={`direct-tabs-viewport ${overflow.isOverflowing ? 'is-overflowing' : ''}`}>
+      {overflow.isOverflowing && (
+        <Tooltip content="向左滚动标签页">
+          <button
+            type="button"
+            className="direct-tab-nav-btn"
+            aria-label="向左滚动标签页"
+            disabled={!overflow.canScrollLeft}
+            onClick={() => scrollTabsBy('left')}
+          >
+            <ChevronLeft size={14} />
+          </button>
+        </Tooltip>
+      )}
+      <div
+        ref={containerRef}
+        className={`direct-tabs ${dragState ? 'is-reordering' : ''} ${fadeClass}`}
+        onScroll={updateOverflow}
+        onWheel={handleWheel}
+      >
       {tabs.map((tab, index) => {
         const isPrimary = primaryTabId === tab.id
         const isSecondary = secondaryTabId === tab.id
@@ -308,6 +430,88 @@ export function DirectTabList({
           </div>
         )
       })}
+
+      </div>
+
+      {overflow.isOverflowing && (
+        <div className="direct-tab-nav-end">
+          <Tooltip content="向右滚动标签页">
+            <button
+              type="button"
+              className="direct-tab-nav-btn"
+              aria-label="向右滚动标签页"
+              disabled={!overflow.canScrollRight}
+              onClick={() => scrollTabsBy('right')}
+            >
+              <ChevronRight size={14} />
+            </button>
+          </Tooltip>
+          <DropdownMenu.Root>
+            <Tooltip content={`全部已打开标签页 (${tabs.length})`}>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className="direct-tab-nav-btn direct-tab-all-btn"
+                  aria-label={`全部已打开标签页 (${tabs.length})`}
+                >
+                  <ChevronDown size={13} />
+                </button>
+              </DropdownMenu.Trigger>
+            </Tooltip>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content className="popup direct-tab-overflow-menu" sideOffset={6} align="end">
+                <div className="direct-tab-overflow-header">
+                  <span>已打开标签页</span>
+                  <span className="direct-tab-overflow-count">{tabs.length}</span>
+                </div>
+                <div className="direct-tab-overflow-list">
+                  {tabs.map((tab) => {
+                    const isPrimary = primaryTabId === tab.id
+                    const isSecondary = secondaryTabId === tab.id
+                    const isCurrent =
+                      (isPrimary && (!isSplit || focusedPane === 'primary')) ||
+                      (isSecondary && focusedPane === 'secondary')
+                    const isTabBusy = streamingTabIds.has(tab.id)
+                    return (
+                      <DropdownMenu.Item
+                        key={tab.id}
+                        className={`popup-item direct-tab-overflow-item ${isCurrent ? 'is-active' : ''}`}
+                        onSelect={() => onSelectTab(tab.id)}
+                      >
+                        <span className="direct-tab-overflow-icon">
+                          {isTabBusy ? (
+                            <ActivityWave size={11} className="tab-stream-wave" />
+                          ) : tab.kind === 'terminal' ? (
+                            <TerminalSquare size={13} />
+                          ) : (
+                            <MessageCircle size={13} />
+                          )}
+                        </span>
+                        <span className="direct-tab-overflow-title">{tab.title}</span>
+                        {isCurrent && <Check size={13} className="direct-tab-overflow-check" />}
+                        {tabs.length > 1 && (
+                          <button
+                            type="button"
+                            className="direct-tab-overflow-close"
+                            aria-label={`关闭标签页 ${tab.title}`}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              onCloseTab(tab.id)
+                            }}
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </DropdownMenu.Item>
+                    )
+                  })}
+                </div>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      )}
 
       {dragState &&
         draggingTab &&

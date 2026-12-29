@@ -5,6 +5,7 @@ import {
   getMermaidDiagramLabel,
   isMermaidCodeBlock,
   normalizeMermaidSvgForImage,
+  resolveMermaidRenderConfig,
 } from '../src/renderer/components/mermaid-utils.ts'
 
 test('detects mermaid blocks by explicit language or erDiagram/flowchart header', () => {
@@ -41,10 +42,29 @@ sequenceDiagram
   assert.equal(isMermaidCodeBlock('', 'const x = 1;\nconsole.log(x);'), false)
 })
 
-test('normalizes rendered SVG with xmlns for lightbox image preview', () => {
-  const withoutXmlns = '<svg id="m1" viewBox="0 0 100 100"><g /></svg>'
-  assert.match(normalizeMermaidSvgForImage(withoutXmlns), /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
+test('normalizes rendered SVG with xmlns, opaque background, padding, and explicit pixel dimensions', () => {
+  const mermaidSvg = '<svg id="m1" width="100%" style="max-width: 1200px;" viewBox="0 0 1200 600"><g /></svg>'
+  const lightOut = normalizeMermaidSvgForImage(mermaidSvg, { background: '#ffffff', padding: 24 })
+  assert.match(lightOut, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/)
+  assert.match(lightOut, /viewBox="-24 -24 1248 648"/)
+  assert.match(lightOut, /width="1248"/)
+  assert.match(lightOut, /height="648"/)
+  assert.match(lightOut, /<rect x="-24" y="-24" width="1248" height="648" rx="12" fill="#ffffff" \/>/)
+  assert.doesNotMatch(lightOut, /max-width/)
 
-  const withXmlns = '<svg xmlns="http://www.w3.org/2000/svg" id="m2"></svg>'
-  assert.equal(normalizeMermaidSvgForImage(withXmlns), withXmlns)
+  const darkOut = normalizeMermaidSvgForImage(
+    '<svg xmlns="http://www.w3.org/2000/svg" id="m2"></svg>',
+    { background: '#141820' },
+  )
+  assert.match(darkOut, /<rect width="100%" height="100%" fill="#141820" \/>/)
+})
+
+test('resolves built-in mermaid default/dark theme config', () => {
+  const lightCfg = resolveMermaidRenderConfig('light')
+  assert.equal(lightCfg.theme, 'default')
+  assert.equal(lightCfg.background, '#ffffff')
+
+  const darkCfg = resolveMermaidRenderConfig('dark')
+  assert.equal(darkCfg.theme, 'dark')
+  assert.equal(darkCfg.background, '#141820')
 })

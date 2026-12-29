@@ -133,16 +133,16 @@ export function ConversationSidebar({
               <DropdownMenu.Portal>
                 <DropdownMenu.Content className="popup" sideOffset={6} align="end">
                   <DropdownMenu.Item className="popup-item" onSelect={onOpenCreateGroup}>
-                    <Users size={16} /> 新建群聊
+                    <Users size={14} /> 新建群聊
                   </DropdownMenu.Item>
                   {activeProject?.kind === 'project' && (
                     <DropdownMenu.Item className="popup-item" onSelect={onOpenProjectSettings}>
-                      <Copy size={16} /> 从模板复制 Bot
+                      <Copy size={14} /> 从模板复制 Bot
                     </DropdownMenu.Item>
                   )}
                   <DropdownMenu.Separator className="popup-separator" />
                   <DropdownMenu.Item className="popup-item" onSelect={onOpenCreateBot}>
-                    <Bot size={16} /> 创建 Bot
+                    <Bot size={14} /> 创建 Bot
                   </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>

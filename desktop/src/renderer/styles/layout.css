@@ -1692,6 +1692,14 @@ body.is-dragging-project * {
   flex: none;
 }
 
+.direct-tabs-viewport {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
 .direct-tabs {
   display: flex;
   align-items: center;
@@ -1699,7 +1707,139 @@ body.is-dragging-project * {
   min-width: 0;
   flex: 1;
   overflow-x: auto;
-  padding: 4px 2px;
+  overflow-y: hidden;
+  padding: 4px 4px;
+  scrollbar-width: none;
+}
+
+.direct-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.direct-tabs.fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%);
+}
+
+.direct-tabs.fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 18px), transparent 100%);
+}
+
+.direct-tabs.fade-both {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+}
+
+.direct-tab-nav-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.direct-tab-nav-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: none;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.direct-tab-nav-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.direct-tab-nav-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.direct-tab-overflow-menu {
+  width: 240px;
+}
+
+.direct-tab-overflow-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 2px;
+}
+
+.direct-tab-overflow-count {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.direct-tab-overflow-list {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.direct-tab-overflow-item.is-active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.direct-tab-overflow-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex: none;
+}
+
+.direct-tab-overflow-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup-item > .direct-tab-overflow-check,
+.popup-item:hover > .direct-tab-overflow-check,
+.popup-item[data-highlighted] > .direct-tab-overflow-check {
+  color: var(--accent);
+  flex: none;
+}
+
+.direct-tab-overflow-close {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  flex: none;
+}
+
+.direct-tab-overflow-close:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
 }
 
 .direct-tab-slot {
@@ -1846,6 +1986,8 @@ body.is-dragging-tab * {
   align-items: center;
   gap: 6px;
   flex: none;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
 }
 
 .tab-add-btn {

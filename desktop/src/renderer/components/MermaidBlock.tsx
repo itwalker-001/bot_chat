@@ -3,9 +3,12 @@ import { AlertCircle, Check, Code2, Copy, Eye, Maximize2 } from 'lucide-react'
 import { useCopy } from '../hooks/useCopy'
 import { Tooltip } from './Tooltip'
 import { ImageLightbox } from './ImageLightbox'
-import { getMermaidDiagramLabel, normalizeMermaidSvgForImage } from './mermaid-utils'
-
-type MermaidTheme = 'default' | 'dark'
+import {
+  getMermaidDiagramLabel,
+  normalizeMermaidSvgForImage,
+  resolveMermaidRenderConfig,
+  type MermaidDocTheme,
+} from './mermaid-utils'
 
 const MAX_CACHE_ENTRIES = 120
 const svgCache = new Map<string, string>()
@@ -14,9 +17,9 @@ let mermaidModulePromise: Promise<typeof import('mermaid').default> | null = nul
 let renderQueue: Promise<unknown> = Promise.resolve()
 let renderCounter = 0
 
-function readDocumentTheme(): MermaidTheme {
-  if (typeof document === 'undefined') return 'default'
-  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+function readDocumentTheme(): MermaidDocTheme {
+  if (typeof document === 'undefined') return 'light'
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
 }
 
 function getMermaidModule(): Promise<typeof import('mermaid').default> {
@@ -36,8 +39,8 @@ function setCachedSvg(key: string, svg: string): void {
   svgCache.set(key, svg)
 }
 
-function renderMermaidSvg(code: string, theme: MermaidTheme): Promise<string> {
-  const cacheKey = `${theme}\0${code}`
+function renderMermaidSvg(code: string, docTheme: MermaidDocTheme): Promise<string> {
+  const cacheKey = `${docTheme}\0${code}`
   const cached = svgCache.get(cacheKey)
   if (cached) return Promise.resolve(cached)
 
@@ -45,22 +48,13 @@ function renderMermaidSvg(code: string, theme: MermaidTheme): Promise<string> {
     const hit = svgCache.get(cacheKey)
     if (hit) return hit
 
+    const config = resolveMermaidRenderConfig(docTheme)
     const mermaid = await getMermaidModule()
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
       suppressErrorRendering: true,
-      theme,
-      fontFamily: 'inherit',
-      er: {
-        useMaxWidth: true,
-      },
-      flowchart: {
-        useMaxWidth: true,
-      },
-      sequence: {
-        useMaxWidth: true,
-      },
+      theme: config.theme,
     })
 
     const id = `botchat-mermaid-${++renderCounter}`
@@ -83,7 +77,7 @@ function renderMermaidSvg(code: string, theme: MermaidTheme): Promise<string> {
 export function MermaidBlock({ code }: { code: string }) {
   const trimmedCode = code.trim()
   const { copied, copy } = useCopy()
-  const [theme, setTheme] = useState<MermaidTheme>(readDocumentTheme)
+  const [docTheme, setDocTheme] = useState<MermaidDocTheme>(readDocumentTheme)
   const [viewMode, setViewMode] = useState<'diagram' | 'source'>('diagram')
   const [svg, setSvg] = useState<string>(() => svgCache.get(`${readDocumentTheme()}\0${trimmedCode}`) ?? '')
   const [error, setError] = useState<string | null>(null)
@@ -93,12 +87,13 @@ export function MermaidBlock({ code }: { code: string }) {
   const headingId = useId()
 
   const diagramLabel = useMemo(() => getMermaidDiagramLabel(trimmedCode), [trimmedCode])
+  const renderConfig = useMemo(() => resolveMermaidRenderConfig(docTheme), [docTheme])
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
     const root = document.documentElement
     const observer = new MutationObserver(() => {
-      setTheme(readDocumentTheme())
+      setDocTheme(readDocumentTheme())
     })
     observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
     return () => observer.disconnect()
@@ -112,7 +107,7 @@ export function MermaidBlock({ code }: { code: string }) {
       return
     }
 
-    const cacheKey = `${theme}\0${trimmedCode}`
+    const cacheKey = `${docTheme}\0${trimmedCode}`
     const cached = svgCache.get(cacheKey)
     if (cached) {
       setSvg(cached)
@@ -124,7 +119,7 @@ export function MermaidBlock({ code }: { code: string }) {
     let cancelled = false
     setLoading(true)
     const timer = window.setTimeout(() => {
-      void renderMermaidSvg(trimmedCode, theme)
+      void renderMermaidSvg(trimmedCode, docTheme)
         .then((rendered) => {
           if (cancelled) return
           setSvg(rendered)
@@ -143,21 +138,24 @@ export function MermaidBlock({ code }: { code: string }) {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [trimmedCode, theme])
+  }, [trimmedCode, docTheme])
 
   useEffect(() => {
     if (!lightboxOpen || !svg) {
       setLightboxUrl(null)
       return
     }
-    const normalized = normalizeMermaidSvgForImage(svg)
+    const normalized = normalizeMermaidSvgForImage(svg, {
+      background: renderConfig.background,
+      padding: 24,
+    })
     const blob = new Blob([normalized], { type: 'image/svg+xml;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     setLightboxUrl(url)
     return () => {
       URL.revokeObjectURL(url)
     }
-  }, [lightboxOpen, svg])
+  }, [lightboxOpen, svg, renderConfig.background])
 
   const showSource = viewMode === 'source' || (!svg && Boolean(error))
 
