@@ -3,12 +3,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  CNB_RELEASES_API_URL,
   GITHUB_RELEASE_OWNER,
   GITHUB_RELEASE_REPO,
-  GITHUB_RELEASES_API_URL,
   GITHUB_RELEASES_LATEST_WEB_URL,
   isNewerVersion,
   normalizeSemver,
+  parseCnbRelease,
   parseExpandedAssetsHtml,
   parseGitHubRelease,
   sanitizeUpdateFilename,
@@ -272,11 +273,13 @@ export class AppUpdaterService {
     timeoutMs: number,
     controller: AbortController,
   ): Promise<AppUpdateReleaseInfo | null> {
-    const apiUrl = this.opts.apiUrl ?? GITHUB_RELEASES_API_URL
+    const apiUrl = this.opts.apiUrl ?? CNB_RELEASES_API_URL
+    const isGitHubApi = /api\.github\.com/i.test(apiUrl)
     const deadlineAt = Date.now() + timeoutMs
-    const timeoutMessage = '连接 GitHub 检查更新超时，请检查网络或代理设置'
+    const providerName = isGitHubApi ? 'GitHub' : 'CNB'
+    const timeoutMessage = `连接 ${providerName} 检查更新超时，请检查网络或代理设置`
     const headers: Record<string, string> = {
-      Accept: 'application/vnd.github+json',
+      Accept: isGitHubApi ? 'application/vnd.github+json' : 'application/vnd.cnb.api+json',
       'User-Agent': `BotChat/${this.state.currentVersion}`,
     }
 
@@ -289,7 +292,10 @@ export class AppUpdaterService {
       async (res) => {
         if (res.ok) {
           const json: unknown = await res.json()
-          return { kind: 'ok' as const, release: parseGitHubRelease(json, this.platform, this.arch) }
+          const release = isGitHubApi
+            ? parseGitHubRelease(json, this.platform, this.arch)
+            : parseCnbRelease(json, this.platform, this.arch)
+          return { kind: 'ok' as const, release }
         }
         return { kind: 'http_error' as const, status: res.status }
       },
@@ -305,11 +311,11 @@ export class AppUpdaterService {
 
     // Shared proxy IPs frequently hit GitHub's 60 req/hr unauthenticated API limit (403).
     // Fall back to the web redirect + expanded_assets endpoint within the same deadline budget.
-    if (apiResult.status === 403 || apiResult.status === 429) {
+    if (isGitHubApi && (apiResult.status === 403 || apiResult.status === 429)) {
       return this.fetchLatestReleaseViaWebFallback(deadlineAt, controller, timeoutMessage)
     }
 
-    throw new Error(`GitHub Release 检查失败 (HTTP ${apiResult.status})`)
+    throw new Error(`${providerName} Release 检查失败 (HTTP ${apiResult.status})`)
   }
 
   private async fetchLatestReleaseViaWebFallback(

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  GITHUB_RELEASES_PAGE_URL,
+  CNB_RELEASES_PAGE_URL,
+  GITHUB_PROJECT_URL,
   type AppUpdateInstallResult,
   type AppUpdateState,
 } from '@shared/app-updater'
@@ -21,6 +22,7 @@ export interface UseAppUpdaterReturn {
   dismissBanner: () => void
   openDownloadedFolder: () => Promise<void>
   openReleasePage: () => Promise<void>
+  openProjectPage: () => Promise<void>
 }
 
 export function useAppUpdater(): UseAppUpdaterReturn {
@@ -130,9 +132,13 @@ export function useAppUpdater(): UseAppUpdaterReturn {
   }, [])
 
   const openReleasePage = useCallback(async () => {
-    const url = state?.release?.htmlUrl || GITHUB_RELEASES_PAGE_URL
+    const url = state?.release?.htmlUrl || CNB_RELEASES_PAGE_URL
     await window.desktopApi.window.openExternal(url)
   }, [state?.release?.htmlUrl])
+
+  const openProjectPage = useCallback(async () => {
+    await window.desktopApi.window.openExternal(GITHUB_PROJECT_URL)
+  }, [])
 
   return {
     state,
@@ -150,5 +156,6 @@ export function useAppUpdater(): UseAppUpdaterReturn {
     dismissBanner,
     openDownloadedFolder,
     openReleasePage,
+    openProjectPage,
   }
 }

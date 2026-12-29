@@ -26,9 +26,12 @@ function loadTsModule(relPath) {
 }
 
 const {
+  CNB_RELEASES_API_URL,
+  GITHUB_RELEASES_API_URL,
   compareSemver,
   extractSha256FromReleaseBody,
   isNewerVersion,
+  parseCnbRelease,
   parseExpandedAssetsHtml,
   parseGitHubRelease,
   sanitizeUpdateFilename,
@@ -53,6 +56,48 @@ test('compareSemver & isNewerVersion handle numeric, v-prefix, and prerelease ve
   assert.equal(isNewerVersion('v0.10.7', '0.10.6'), true)
   assert.equal(isNewerVersion('v0.10.6', '0.10.6'), false)
   assert.equal(isNewerVersion('v0.10.5', '0.10.6'), false)
+})
+
+test('parseCnbRelease selects platform asset, parses hash_value sha256, and defaults htmlUrl to CNB', () => {
+  const exeSha = 'c'.repeat(64)
+  const debSha = 'd'.repeat(64)
+  const raw = {
+    tag_name: 'v0.11.4',
+    name: 'v0.11.4',
+    body: '# Bot Chat v0.11.4',
+    published_at: '2026-12-29T09:42:49Z',
+    draft: false,
+    assets: [
+      {
+        name: 'Bot.Chat-Setup-0.11.4-x64.exe',
+        browser_download_url:
+          'https://cnb.cool/walker.you/bot-chat/-/releases/download/v0.11.4/Bot.Chat-Setup-0.11.4-x64.exe',
+        size: 112035853,
+        hash_algo: 'sha256',
+        hash_value: exeSha,
+      },
+      {
+        name: 'bot-chat-desktop_0.11.4_amd64.deb',
+        path: '/walker.you/bot-chat/-/releases/download/v0.11.4/bot-chat-desktop_0.11.4_amd64.deb',
+        size: 107138680,
+        hash_algo: 'sha256',
+        hash_value: debSha,
+      },
+    ],
+  }
+
+  const winRelease = parseCnbRelease(raw, 'win32', 'x64')
+  assert.equal(winRelease.version, '0.11.4')
+  assert.equal(winRelease.htmlUrl, 'https://cnb.cool/walker.you/bot-chat/-/releases/tag/v0.11.4')
+  assert.equal(winRelease.asset.name, 'Bot.Chat-Setup-0.11.4-x64.exe')
+  assert.equal(winRelease.asset.sha256, exeSha)
+
+  const linuxRelease = parseCnbRelease(raw, 'linux', 'x64')
+  assert.equal(
+    linuxRelease.asset.downloadUrl,
+    'https://cnb.cool/walker.you/bot-chat/-/releases/download/v0.11.4/bot-chat-desktop_0.11.4_amd64.deb',
+  )
+  assert.equal(linuxRelease.asset.sha256, debSha)
 })
 
 test('parseGitHubRelease selects matching platform asset and extracts sha256 from digest or body', () => {
@@ -158,6 +203,7 @@ test('AppUpdaterService: falls back on HTTP 403 API rate limit', async () => {
       platform: 'linux',
       arch: 'x64',
       updatesDir: dir,
+      apiUrl: GITHUB_RELEASES_API_URL,
       fetchImpl: async (url) => {
         if (url.includes('api.github.com')) {
           return new Response('rate limited', { status: 403 })
@@ -212,21 +258,21 @@ test('AppUpdaterService: downloads, verifies sha256, rejects tampered payload, a
       arch: 'x64',
       updatesDir: dir,
       fetchImpl: async (url) => {
-        if (url.includes('api.github.com')) {
+        if (url === CNB_RELEASES_API_URL) {
           return new Response(
             JSON.stringify({
               tag_name: 'v0.10.7',
               name: 'v0.10.7',
               body: '## v0.10.7\n- Auto update test',
               published_at: '2026-12-25T10:00:00Z',
-              html_url: 'https://github.com/itwalker-001/bot_chat/releases/tag/v0.10.7',
               assets: [
                 {
                   name: 'Bot.Chat-Setup-0.10.7-x64.exe',
                   browser_download_url:
-                    'https://github.com/itwalker-001/bot_chat/releases/download/v0.10.7/Bot.Chat-Setup-0.10.7-x64.exe',
+                    'https://cnb.cool/walker.you/bot-chat/-/releases/download/v0.10.7/Bot.Chat-Setup-0.10.7-x64.exe',
                   size: payload.byteLength,
-                  digest: `sha256:${expectedSha}`,
+                  hash_algo: 'sha256',
+                  hash_value: expectedSha,
                 },
               ],
             }),
@@ -351,19 +397,18 @@ test('AppUpdaterService: download connect timeout, mid-stream stall timeout, and
       downloadIdleTimeoutMs: 70,
       downloadTimeoutMs: 5_000,
       fetchImpl: async (url, init) => {
-        if (url.includes('api.github.com')) {
+        if (url === CNB_RELEASES_API_URL) {
           return new Response(
             JSON.stringify({
               tag_name: 'v0.10.7',
               name: 'v0.10.7',
               body: '',
               published_at: '2026-12-25T10:00:00Z',
-              html_url: 'https://github.com/itwalker-001/bot_chat/releases/tag/v0.10.7',
               assets: [
                 {
                   name: 'bot-chat-desktop_0.10.7_amd64.deb',
                   browser_download_url:
-                    'https://github.com/itwalker-001/bot_chat/releases/download/v0.10.7/bot-chat-desktop_0.10.7_amd64.deb',
+                    'https://cnb.cool/walker.you/bot-chat/-/releases/download/v0.10.7/bot-chat-desktop_0.10.7_amd64.deb',
                   size: 1024,
                 },
               ],

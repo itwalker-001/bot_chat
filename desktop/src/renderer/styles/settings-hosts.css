@@ -1391,6 +1391,12 @@
   gap: 3px;
   min-width: 0;
 }
+.update-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
 .update-summary-title {
   display: flex;
   align-items: center;

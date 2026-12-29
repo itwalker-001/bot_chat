@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
-import { formatBytes } from '@shared/app-updater'
+import { CNB_RELEASE_REPO, formatBytes } from '@shared/app-updater'
 import type { UseAppUpdaterReturn } from '../hooks/useAppUpdater'
 
 export interface AppUpdatePanelProps {
@@ -87,19 +87,29 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
             )}
           </div>
           <small className="update-summary-sub">
-            来源：GitHub Releases（<code>itwalker-001/bot_chat</code>）· 上次检查：
+            更新源：CNB Releases（<code>{CNB_RELEASE_REPO}</code>）· 上次检查：
             {formatCheckedTime(state?.lastCheckedAt)}
           </small>
         </div>
-        <button
-          type="button"
-          className="button-secondary"
-          disabled={isChecking || isDownloading || isInstalling}
-          onClick={() => void updater.checkForUpdates()}
-        >
-          {isChecking ? <Loader2 size={14} className="spin-icon" /> : <RefreshCw size={14} />}
-          {isChecking ? '检查中…' : '检查更新'}
-        </button>
+        <div className="update-summary-actions">
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={() => void updater.openProjectPage()}
+          >
+            <ExternalLink size={14} />
+            前往发布页
+          </button>
+          <button
+            type="button"
+            className="button-secondary"
+            disabled={isChecking || isDownloading || isInstalling}
+            onClick={() => void updater.checkForUpdates()}
+          >
+            {isChecking ? <Loader2 size={14} className="spin-icon" /> : <RefreshCw size={14} />}
+            {isChecking ? '检查中…' : '检查更新'}
+          </button>
+        </div>
       </div>
 
       {status === 'up-to-date' && (
@@ -119,7 +129,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
               className="text-button"
               onClick={() => void updater.openReleasePage()}
             >
-              前往 GitHub Releases 手动下载
+              前往 CNB Releases 手动下载
             </button>
           </div>
         </div>
@@ -143,7 +153,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
               className="text-button update-release-link"
               onClick={() => void updater.openReleasePage()}
             >
-              GitHub 查看 <ExternalLink size={12} />
+              CNB 查看 <ExternalLink size={12} />
             </button>
           </div>
 
@@ -152,7 +162,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
               <ReactMarkdown remarkPlugins={[remarkGfm]}>{release.body}</ReactMarkdown>
             </div>
           ) : (
-            <p className="update-release-empty">该版本暂无附加更新说明，可前往 GitHub 查看完整变更记录。</p>
+            <p className="update-release-empty">该版本暂无附加更新说明，可前往 CNB 或 GitHub 发布页查看完整变更记录。</p>
           )}
 
           {asset ? (
@@ -171,7 +181,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
           ) : (
             <div className="update-status-box is-warning">
               <AlertCircle size={15} />
-              <span>该 Release 未包含适配当前平台的安装包，请点击右上角前往 GitHub 下载。</span>
+              <span>该 Release 未包含适配当前平台的安装包，请点击右上角前往 CNB 下载。</span>
             </div>
           )}
 
@@ -282,7 +292,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
                   className="button-primary"
                   onClick={() => void updater.openReleasePage()}
                 >
-                  <ExternalLink size={14} /> 前往 GitHub 下载
+                  <ExternalLink size={14} /> 前往 CNB 下载
                 </button>
               )}
             </div>
@@ -292,7 +302,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
 
       {!updater.hasNewVersion && status !== 'up-to-date' && status !== 'error' && (
         <p className="host-panel-desc">
-          启动后会自动静默检查 GitHub Releases；如检测到新版本，顶部将弹出更新横幅并在左侧设置图标显示红点提醒。
+          启动后会自动静默检查 CNB Releases；如检测到新版本，顶部将弹出更新横幅并在左侧设置图标显示红点提醒。
         </p>
       )}
     </div>

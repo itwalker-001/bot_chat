@@ -1,8 +1,13 @@
 export const GITHUB_RELEASE_OWNER = 'itwalker-001'
 export const GITHUB_RELEASE_REPO = 'bot_chat'
+export const GITHUB_PROJECT_URL = `https://github.com/${GITHUB_RELEASE_OWNER}/${GITHUB_RELEASE_REPO}`
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_RELEASE_OWNER}/${GITHUB_RELEASE_REPO}/releases/latest`
 export const GITHUB_RELEASES_LATEST_WEB_URL = `https://github.com/${GITHUB_RELEASE_OWNER}/${GITHUB_RELEASE_REPO}/releases/latest`
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_RELEASE_OWNER}/${GITHUB_RELEASE_REPO}/releases`
+
+export const CNB_RELEASE_REPO = 'walker.you/bot-chat'
+export const CNB_RELEASES_API_URL = `https://cnb.cool/${CNB_RELEASE_REPO}/-/releases/latest`
+export const CNB_RELEASES_PAGE_URL = `https://cnb.cool/${CNB_RELEASE_REPO}/-/releases`
 
 export type AppUpdateStatus =
   | 'idle'
@@ -60,8 +65,11 @@ export interface AppUpdateInstallResult {
 export interface RawGitHubReleaseAsset {
   name?: unknown
   browser_download_url?: unknown
+  path?: unknown
   size?: unknown
   digest?: unknown
+  hash_algo?: unknown
+  hash_value?: unknown
 }
 
 export interface RawGitHubRelease {
@@ -194,12 +202,23 @@ export function selectPlatformAsset(
 ): AppUpdateAsset | null {
   const normalized: AppUpdateAsset[] = []
   for (const item of rawAssets) {
-    if (!item || typeof item.name !== 'string' || typeof item.browser_download_url !== 'string') continue
+    if (!item || typeof item.name !== 'string') continue
     const name = item.name.trim()
-    const downloadUrl = item.browser_download_url.trim()
+    const rawUrl =
+      typeof item.browser_download_url === 'string' && item.browser_download_url.trim()
+        ? item.browser_download_url.trim()
+        : typeof item.path === 'string' && item.path.trim().startsWith('/')
+          ? `https://cnb.cool${item.path.trim()}`
+          : ''
+    const downloadUrl = rawUrl
     if (!name || !downloadUrl.startsWith('https://')) continue
     if (name.toLowerCase().endsWith('.blockmap')) continue
-    const sha256 = parseSha256Digest(item.digest) ?? extractSha256FromReleaseBody(releaseBody, name)
+    const cnbSha256 =
+      typeof item.hash_algo === 'string' && item.hash_algo.trim().toLowerCase() === 'sha256'
+        ? parseSha256Digest(item.hash_value)
+        : undefined
+    const sha256 =
+      parseSha256Digest(item.digest) ?? cnbSha256 ?? extractSha256FromReleaseBody(releaseBody, name)
     normalized.push({
       name,
       downloadUrl,
@@ -233,10 +252,11 @@ export function selectPlatformAsset(
   return null
 }
 
-export function parseGitHubRelease(
+function parseReleaseWithDefaultPage(
   raw: unknown,
   platform: string,
   arch: string,
+  defaultReleasesPageUrl: string,
 ): AppUpdateReleaseInfo | null {
   if (!raw || typeof raw !== 'object') return null
   const obj = raw as RawGitHubRelease
@@ -250,7 +270,7 @@ export function parseGitHubRelease(
   const htmlUrl =
     typeof obj.html_url === 'string' && obj.html_url.startsWith('https://')
       ? obj.html_url
-      : `${GITHUB_RELEASES_PAGE_URL}/tag/${encodeURIComponent(tagName)}`
+      : `${defaultReleasesPageUrl}/tag/${encodeURIComponent(tagName)}`
   const rawAssets = Array.isArray(obj.assets) ? (obj.assets as RawGitHubReleaseAsset[]) : []
   const asset = selectPlatformAsset(rawAssets, platform, arch, body)
 
@@ -263,6 +283,22 @@ export function parseGitHubRelease(
     htmlUrl,
     asset,
   }
+}
+
+export function parseCnbRelease(
+  raw: unknown,
+  platform: string,
+  arch: string,
+): AppUpdateReleaseInfo | null {
+  return parseReleaseWithDefaultPage(raw, platform, arch, CNB_RELEASES_PAGE_URL)
+}
+
+export function parseGitHubRelease(
+  raw: unknown,
+  platform: string,
+  arch: string,
+): AppUpdateReleaseInfo | null {
+  return parseReleaseWithDefaultPage(raw, platform, arch, GITHUB_RELEASES_PAGE_URL)
 }
 
 export function parseExpandedAssetsHtml(
