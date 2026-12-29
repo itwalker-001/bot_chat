@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { Tooltip } from './Tooltip'
+import { computeFitDimensions, computeScaledDimensions, type Dimensions } from './pan-zoom-utils'
 
 const MIN_SCALE = 0.25
-const MAX_SCALE = 5
+const MAX_SCALE = 8
 const ZOOM_STEP = 1.25
 
 function clampScale(value: number): number {
@@ -28,7 +29,9 @@ export function PanZoomImageViewer({
   const [scale, setScale] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
+  const [naturalSize, setNaturalSize] = useState<Dimensions | null>(null)
+  const [stageSize, setStageSize] = useState<Dimensions | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const dragOriginRef = useRef<{ x: number; y: number; ox: number; oy: number; moved: boolean } | null>(null)
 
   useEffect(() => {
@@ -36,6 +39,29 @@ export function PanZoomImageViewer({
     setOffset({ x: 0, y: 0 })
     setNaturalSize(null)
   }, [src])
+
+  useLayoutEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const measure = () => {
+      const style = window.getComputedStyle(el)
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+      const w = Math.max(0, el.clientWidth - padX)
+      const h = Math.max(0, el.clientHeight - padY)
+      setStageSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const displaySize = useMemo(() => {
+    const base = computeFitDimensions(naturalSize, stageSize)
+    return computeScaledDimensions(base, scale)
+  }, [naturalSize, stageSize, scale])
 
   const resetView = useCallback(() => {
     setScale(1)
@@ -184,6 +210,7 @@ export function PanZoomImageViewer({
     <div className={`pan-zoom-viewer${isLightbox ? ' is-lightbox' : ''}`}>
       {!isLightbox && toolbar}
       <div
+        ref={stageRef}
         className={`pan-zoom-stage${isLightbox ? ' is-lightbox' : ''}${dragging ? ' is-dragging' : ''}`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
@@ -197,9 +224,19 @@ export function PanZoomImageViewer({
           alt={alt}
           draggable={false}
           className={isLightbox ? 'image-lightbox-img' : 'pan-zoom-img'}
-          style={{
-            transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-          }}
+          style={
+            displaySize
+              ? {
+                  width: `${displaySize.w}px`,
+                  height: `${displaySize.h}px`,
+                  maxWidth: 'none',
+                  maxHeight: 'none',
+                  transform: offset.x !== 0 || offset.y !== 0 ? `translate(${offset.x}px, ${offset.y}px)` : undefined,
+                }
+              : {
+                  transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+                }
+          }
           onLoad={(e) => {
             const img = e.currentTarget
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
