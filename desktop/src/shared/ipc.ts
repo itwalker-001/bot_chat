@@ -43,6 +43,7 @@ import type {
   ArtifactSourceActionResult,
   ArtifactWebShareActionResult,
   ArtifactWebShareInfo,
+  CreateArtifactFromFileInput,
   CreateArtifactFromMessageInput,
   CreateArtifactWebShareInput,
   ImportArtifactFilesInput,
@@ -541,6 +542,7 @@ export const IPC_CHANNELS = {
   ARTIFACTS_OPEN_FOLDER: 'artifacts:openFolder',
   ARTIFACTS_LIST_ITEMS: 'artifacts:listItems',
   ARTIFACTS_CREATE_FROM_MESSAGE: 'artifacts:createFromMessage',
+  ARTIFACTS_CREATE_FROM_FILE: 'artifacts:createFromFile',
   ARTIFACTS_UPDATE_SHARE: 'artifacts:updateShare',
   ARTIFACTS_RENAME_ITEM: 'artifacts:renameItem',
   ARTIFACTS_DELETE_ITEM: 'artifacts:deleteItem',
@@ -769,6 +771,7 @@ export interface DesktopApi {
     openFolder(projectId: string, sourceId: string): Promise<{ ok: boolean; error?: string }>
     listItems(input: ListScopedArtifactsInput): Promise<ArtifactRef[]>
     createFromMessage(input: CreateArtifactFromMessageInput): Promise<ArtifactItemActionResult>
+    createFromFile(input: CreateArtifactFromFileInput): Promise<ArtifactItemActionResult>
     updateShare(input: UpdateArtifactShareInput): Promise<ArtifactItemActionResult>
     renameItem(input: RenameArtifactItemInput): Promise<ArtifactItemActionResult>
     deleteItem(projectId: string, artifactId: string): Promise<{ ok: boolean; error?: string }>

@@ -16,6 +16,7 @@ import type {
 } from '@shared/project-artifacts'
 import {
   defaultTabId,
+  type ArtifactFormat,
   type ArtifactRef,
   type ArtifactShareScope,
   type Conversation,
@@ -399,6 +400,157 @@ export function useArtifactsWorkspace({
     [conversation, setShowMembers, closeBrowserPane, refresh],
   )
 
+  const createFromFile = useCallback(
+    async (fileInput: FilePreviewInput & { title?: string; forceLocal?: boolean }): Promise<boolean> => {
+      const targetProjectId = fileInput.projectId || projectId
+      if (!targetProjectId) {
+        toast.error('当前未绑定项目，无法保存为产物')
+        return false
+      }
+      const isGroupEntry = conversation?.kind === 'group'
+      const hasConversation = Boolean(conversation?.id)
+      const initialScope: ArtifactShareScope = isGroupEntry
+        ? 'group'
+        : hasConversation
+          ? 'message'
+          : 'project'
+      const producerBotId = directBotId || activeBotId || 'me'
+      const resolvedTabId =
+        conversation?.kind === 'direct'
+          ? (activeTabId ?? defaultTabId(conversation.id))
+          : undefined
+      setBusyId(`file:${fileInput.href}`)
+      try {
+        const res = await window.desktopApi.artifacts.createFromFile({
+          projectId: targetProjectId,
+          href: fileInput.href,
+          basePath: fileInput.basePath,
+          artifactId: fileInput.artifactId,
+          artifactSourceId: fileInput.artifactSourceId,
+          forceLocal: fileInput.forceLocal,
+          title: fileInput.title,
+          conversationId: conversation?.id ?? '',
+          tabId: resolvedTabId,
+          producerBotId,
+          shareScope: initialScope,
+          sharedGroupId: isGroupEntry && conversation ? conversation.id : null,
+        })
+        if (!res.ok) {
+          toast.error(res.error || '存为产物失败')
+          return false
+        }
+        useWorkspaceStore.getState().upsertLocalArtifact(res.artifact)
+        setShowMembers(false)
+        closeBrowserPane()
+        setActiveDoc(null)
+        setActiveTab(
+          isGroupEntry ? 'context' : hasConversation ? 'conversation' : 'project',
+        )
+        setOpen(true)
+        setRecentlyCreatedId(res.artifact.id)
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current)
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          setRecentlyCreatedId((curr) => (curr === res.artifact.id ? null : curr))
+        }, 2600)
+        await refresh()
+        toast.success(
+          isGroupEntry
+            ? `已存为群产物「${res.artifact.title}」（本群共享）`
+            : hasConversation
+              ? `已存为产物「${res.artifact.title}」（仅本对话）`
+              : `已存为项目产物「${res.artifact.title}」（全项目共享）`,
+        )
+        return true
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+        return false
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [projectId, conversation, directBotId, activeBotId, activeTabId, setShowMembers, closeBrowserPane, refresh],
+  )
+
+  const createFromContent = useCallback(
+    async (input: {
+      content: string
+      title?: string
+      format?: ArtifactFormat
+      fileName?: string
+      messageId?: string | null
+      producerBotId?: string
+    }): Promise<boolean> => {
+      if (!projectId) {
+        toast.error('当前未绑定项目，无法保存为产物')
+        return false
+      }
+      const isGroupEntry = conversation?.kind === 'group'
+      const hasConversation = Boolean(conversation?.id)
+      const initialScope: ArtifactShareScope = isGroupEntry
+        ? 'group'
+        : hasConversation
+          ? 'message'
+          : 'project'
+      const producerBotId = input.producerBotId || directBotId || activeBotId || 'me'
+      const resolvedTabId =
+        conversation?.kind === 'direct'
+          ? (activeTabId ?? defaultTabId(conversation.id))
+          : undefined
+      setBusyId(`content:${input.fileName || input.title || 'artifact'}`)
+      try {
+        const res = await window.desktopApi.artifacts.createFromMessage({
+          projectId,
+          conversationId: conversation?.id ?? '',
+          tabId: resolvedTabId,
+          messageId: input.messageId ?? null,
+          producerBotId,
+          title: input.title,
+          content: input.content,
+          format: input.format,
+          fileName: input.fileName,
+          shareScope: initialScope,
+          sharedGroupId: isGroupEntry && conversation ? conversation.id : null,
+        })
+        if (!res.ok) {
+          toast.error(res.error || '存为产物失败')
+          return false
+        }
+        useWorkspaceStore.getState().upsertLocalArtifact(res.artifact)
+        setShowMembers(false)
+        closeBrowserPane()
+        setActiveDoc(null)
+        setActiveTab(
+          isGroupEntry ? 'context' : hasConversation ? 'conversation' : 'project',
+        )
+        setOpen(true)
+        setRecentlyCreatedId(res.artifact.id)
+        if (highlightTimerRef.current !== null) {
+          window.clearTimeout(highlightTimerRef.current)
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          setRecentlyCreatedId((curr) => (curr === res.artifact.id ? null : curr))
+        }, 2600)
+        await refresh()
+        toast.success(
+          isGroupEntry
+            ? `已存为群产物「${res.artifact.title}」（本群共享）`
+            : hasConversation
+              ? `已存为产物「${res.artifact.title}」（仅本对话）`
+              : `已存为项目产物「${res.artifact.title}」（全项目共享）`,
+        )
+        return true
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err))
+        return false
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [projectId, conversation, directBotId, activeBotId, activeTabId, setShowMembers, closeBrowserPane, refresh],
+  )
+
   const updateShare = useCallback(
     async (
       artifact: ArtifactRef,
@@ -660,6 +812,8 @@ export function useArtifactsWorkspace({
     openArtifactItem,
     openSourceEntry,
     createFromMessage,
+    createFromFile,
+    createFromContent,
     updateShare,
     renameArtifactItem,
     deleteArtifactItem,

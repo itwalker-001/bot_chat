@@ -251,6 +251,8 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
       projectBots={projectBots}
       projectGroups={projectGroups}
       onSaveAsArtifact={artifacts.createFromMessage}
+      onSaveFileAsArtifact={artifacts.createFromFile}
+      onSaveContentAsArtifact={artifacts.createFromContent}
       onOpenArtifact={artifacts.openArtifactItem}
       onQuoteArtifact={(art) => artifacts.quoteToComposer({ artifact: art })}
       onShareArtifactWeb={(art) =>
@@ -523,6 +525,8 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
                 projectBots={projectBots}
                 projectGroups={projectGroups}
                 onSaveAsArtifact={artifacts.createFromMessage}
+                onSaveFileAsArtifact={artifacts.createFromFile}
+                onSaveContentAsArtifact={artifacts.createFromContent}
                 onOpenArtifact={artifacts.openArtifactItem}
                 onQuoteArtifact={(art) => artifacts.quoteToComposer({ artifact: art })}
                 onShareArtifactWeb={(art) =>

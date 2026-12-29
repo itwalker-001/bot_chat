@@ -827,6 +827,8 @@ export default function App() {
             setFilePreview={dialogs.setFilePreview}
             openFileInPreview={browser.openFileInPreview}
             openUrlInPreview={browser.openUrlInPreview}
+            onSaveFileAsArtifact={artifacts.createFromFile}
+            onSaveContentAsArtifact={artifacts.createFromContent}
             docModalOpen={dialogs.docModalOpen}
             setDocModalOpen={dialogs.setDocModalOpen}
             docModalKind={dialogs.docModalKind}

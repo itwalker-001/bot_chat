@@ -630,6 +630,15 @@
   color: var(--text-muted);
 }
 
+.browser-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 /* CLI Adapter Official + Custom Relay Settings */
 .pi-relay-adapter-pill {
   gap: 6px;

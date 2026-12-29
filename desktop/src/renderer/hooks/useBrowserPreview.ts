@@ -23,7 +23,7 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
   const [isResizingBrowser, setIsResizingBrowser] = useState(false)
 
   const openUrlInPreview = useCallback(
-    (rawUrl: string, opts?: { external?: boolean; title?: string; artifactOrigin?: BrowserArtifactOrigin }) => {
+    (rawUrl: string, opts?: { external?: boolean; title?: string; artifactOrigin?: BrowserArtifactOrigin; fileInput?: FilePreviewInput }) => {
       const url = normalizeBrowserUrl(rawUrl)
       if (!url) return
       if (opts?.external) {
@@ -49,6 +49,7 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
                     url,
                     ...(opts?.title ? { title: nextTitle } : {}),
                     ...(opts?.artifactOrigin ? { artifactOrigin: opts.artifactOrigin } : {}),
+                    ...(opts?.fileInput ? { fileInput: opts.fileInput } : {}),
                     ...(needsNavigateBack
                       ? { loading: true, errorText: '', navNonce: (t.navNonce ?? 0) + 1 }
                       : {}),
@@ -74,6 +75,7 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
                     loading: true,
                     errorText: '',
                     artifactOrigin: opts?.artifactOrigin,
+                    fileInput: opts?.fileInput,
                   }
                 : t,
             ),
@@ -85,7 +87,7 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
           activeTabId: id,
           tabs: [
             ...prev.tabs,
-            { id, url, title: nextTitle, loading: true, artifactOrigin: opts?.artifactOrigin },
+            { id, url, title: nextTitle, loading: true, artifactOrigin: opts?.artifactOrigin, fileInput: opts?.fileInput },
           ],
         }
       })
@@ -116,6 +118,13 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
       })
     },
     [setFilePreview, setShowMembers],
+  )
+
+  const openFileSourceInPreview = useCallback(
+    (input: FilePreviewInput) => {
+      setFilePreview(input)
+    },
+    [setFilePreview],
   )
 
   const toggleBrowserPane = useCallback(() => {
@@ -231,6 +240,7 @@ export function useBrowserPreview({ setShowMembers, setFilePreview }: UseBrowser
     isResizingBrowser,
     openUrlInPreview,
     openFileInPreview,
+    openFileSourceInPreview,
     toggleBrowserPane,
     closeBrowserPane,
     selectBrowserTab,

@@ -147,6 +147,7 @@ export function WorkspaceSidePanels({
           onUpdateTab={browser.handleUpdateBrowserTab}
           onNavigateTab={browser.handleNavigateBrowserTab}
           onClosePane={browser.closeBrowserPane}
+          onViewFileSource={browser.openFileSourceInPreview}
           onPickElement={composer.handlePickBrowserElement}
           onAttachScreenshot={composer.appendPendingAttachment}
           onOpenArtifacts={

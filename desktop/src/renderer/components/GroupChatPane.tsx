@@ -122,6 +122,17 @@ export interface GroupChatPaneProps {
     message: Message,
     meta: { projectId: string; conversationId: string; tabId?: string; producerBotId: string },
   ) => Promise<void>
+  onSaveFileAsArtifact?: (
+    input: import('@shared/ipc').FilePreviewInput & { title?: string; forceLocal?: boolean },
+  ) => Promise<boolean>
+  onSaveContentAsArtifact?: (input: {
+    content: string
+    title?: string
+    format?: import('@shared/types').ArtifactFormat
+    fileName?: string
+    messageId?: string | null
+    producerBotId?: string
+  }) => Promise<boolean>
   onOpenArtifact: (artifact: ArtifactRef) => Promise<void>
   onQuoteArtifact: (artifact: ArtifactRef) => Promise<void>
   onShareArtifactWeb: (artifact: ArtifactRef) => void
@@ -225,6 +236,8 @@ export function GroupChatPane({
   projectBots,
   projectGroups,
   onSaveAsArtifact,
+  onSaveFileAsArtifact,
+  onSaveContentAsArtifact,
   onOpenArtifact,
   onQuoteArtifact,
   onShareArtifactWeb,
@@ -461,6 +474,8 @@ export function GroupChatPane({
                     contextBotId={m.sender === 'me' ? activeBotId : m.sender}
                     onOpenFile={handleOpenBubbleFile}
                     onSaveAsArtifact={(msg, meta) => void onSaveAsArtifact(msg, meta)}
+                    onSaveFileAsArtifact={onSaveFileAsArtifact}
+                    onSaveContentAsArtifact={onSaveContentAsArtifact}
                   />
                   {m.sender !== 'me' &&
                     !m.streaming &&

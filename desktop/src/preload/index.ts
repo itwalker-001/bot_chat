@@ -181,6 +181,7 @@ const desktopApi: DesktopApi = {
     openFolder: (projectId, sourceId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_OPEN_FOLDER, projectId, sourceId),
     listItems: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_LIST_ITEMS, input),
     createFromMessage: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_CREATE_FROM_MESSAGE, input),
+    createFromFile: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_CREATE_FROM_FILE, input),
     updateShare: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_UPDATE_SHARE, input),
     renameItem: (input) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_RENAME_ITEM, input),
     deleteItem: (projectId, artifactId) => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_DELETE_ITEM, projectId, artifactId),

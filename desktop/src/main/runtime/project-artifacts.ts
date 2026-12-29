@@ -11,6 +11,7 @@ import {
   type ArtifactSourceActionResult,
   type ArtifactWebShareActionResult,
   type ArtifactWebShareInfo,
+  type CreateArtifactFromFileInput,
   type CreateArtifactFromMessageInput,
   type CreateArtifactWebShareInput,
   type ImportArtifactFilesInput,
@@ -32,6 +33,7 @@ import type { ArtifactFormat, ArtifactRef, ArtifactShareScope, HostConfig, Messa
 import type { BotFileStore } from '../storage/file-store'
 import type { HostStore } from '../storage/host-store'
 import { ArtifactWebShareService, type ResolvedWebShareTarget } from './artifact-web-share'
+import { downloadPreviewFile, resolveFilePreviewTarget } from './file-preview'
 import type { HtmlPreviewService } from './html-preview'
 import { expandTilde, resolveLoginShellPath } from './path-resolver'
 import type { SshPool } from './ssh-pool'
@@ -576,6 +578,35 @@ export function inferArtifactFromText(
   return { format, content, title, ext, summary }
 }
 
+const CODE_FILE_EXTS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.jsonc',
+  '.py', '.go', '.rs', '.java', '.kt', '.swift', '.c', '.cc', '.cpp', '.h', '.hpp', '.cs', '.rb', '.php',
+  '.css', '.scss', '.less', '.xml', '.yml', '.yaml', '.toml', '.ini', '.conf', '.env',
+  '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd', '.sql', '.graphql', '.dockerfile', '.txt', '.log', '.csv',
+])
+
+export function inferFormatFromFileExt(ext: string): ArtifactFormat {
+  const normalized = ext.trim().toLowerCase()
+  if (normalized === '.md' || normalized === '.markdown' || normalized === '.mdx') return 'markdown'
+  if (normalized === '.html' || normalized === '.htm') return 'html'
+  if (normalized === '.pdf') return 'pdf'
+  if (normalized === '.svg') return 'svg'
+  if (CODE_FILE_EXTS.has(normalized)) return 'code'
+  return 'file'
+}
+
+function formatFileSizeSummary(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let idx = 0
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024
+    idx += 1
+  }
+  return `${value >= 10 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`
+}
+
 export interface ProjectArtifactsServiceDeps {
   hostStore: HostStore
   fileStore: BotFileStore
@@ -1100,7 +1131,7 @@ export class ProjectArtifactsService {
       projectId: input.projectId,
       conversationId: input.conversationId,
       tabId: input.tabId ?? null,
-      messageId: input.messageId,
+      messageId: input.messageId?.trim() || null,
       producerBotId: input.producerBotId || 'me',
       kind: inferred.format === 'markdown' ? 'doc' : 'file',
       format: inferred.format,
@@ -1116,6 +1147,156 @@ export class ProjectArtifactsService {
       sharedGroupId,
     })
     return { ok: true, artifact: saved }
+  }
+
+  async createFromFile(input: CreateArtifactFromFileInput): Promise<ArtifactItemActionResult> {
+    if (!input?.projectId || !input.href?.trim()) {
+      return { ok: false, error: '文件路径无效，无法保存为产物' }
+    }
+    const conversationId = input.conversationId?.trim()
+    if (!conversationId) {
+      return { ok: false, error: '请先进入对话后再保存为产物' }
+    }
+
+    const storageHost = this.deps.getStorageHost()
+    const project = await this.deps.hostStore.getProject(storageHost, input.projectId)
+    if (!project) return { ok: false, error: '项目不存在' }
+
+    let execHost: HostConfig | undefined
+    let rootPath: string | undefined
+    if (input.forceLocal) {
+      execHost = storageHost
+      rootPath = undefined
+    } else if (input.artifactId) {
+      const item = await this.deps.hostStore.getArtifactItem(storageHost, input.artifactId, project.id)
+      if (!item || !item.filePath) return { ok: false, error: '产物不存在或未绑定文件' }
+      execHost = item.hostId ? this.deps.resolveHost(item.hostId) : storageHost
+      if (!execHost) return { ok: false, error: '产物所在主机不存在' }
+      rootPath = execHost.kind === 'remote' ? path.posix.dirname(item.filePath) : path.dirname(item.filePath)
+    } else if (input.artifactSourceId) {
+      const source = await this.deps.hostStore.getArtifactSource(storageHost, input.artifactSourceId, project.id)
+      if (!source) return { ok: false, error: '产物来源不存在' }
+      execHost = source.hostId ? this.deps.resolveHost(source.hostId) : storageHost
+      if (!execHost) return { ok: false, error: '产物所在主机不存在' }
+      rootPath = source.localPath
+    } else {
+      execHost = project.hostId ? this.deps.resolveHost(project.hostId) : storageHost
+      if (!execHost) return { ok: false, error: '项目绑定的主机不存在' }
+      rootPath = project.rootPath
+    }
+
+    let resolved: { absolutePath: string; remote: boolean }
+    try {
+      resolved = await resolveFilePreviewTarget(
+        {
+          projectId: input.projectId,
+          href: input.href,
+          basePath: input.basePath,
+          artifactId: input.artifactId,
+          artifactSourceId: input.artifactSourceId,
+        },
+        rootPath,
+        execHost,
+        this.deps.sshPool,
+      )
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+
+    const rawName = resolved.absolutePath.split(/[\\/]/).pop()?.trim() || 'artifact-file'
+    const safeFileName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'artifact-file'
+    const artifactId = `art-item-${randomUUID().slice(0, 8)}`
+    const itemsRoot = path.join(
+      this.deps.fileStore.getProjectArtifactsDir(storageHost.id, input.projectId),
+      'items',
+    )
+    const itemDir = path.join(itemsRoot, artifactId)
+    const destPath = path.join(itemDir, safeFileName)
+
+    try {
+      await fs.mkdir(itemDir, { recursive: true })
+      const transferred = await downloadPreviewFile(
+        resolved.absolutePath,
+        resolved.remote,
+        execHost,
+        this.deps.sshPool,
+        destPath,
+      )
+      if (!transferred.ok) {
+        await fs.rm(itemDir, { recursive: true, force: true }).catch(() => {})
+        return { ok: false, error: transferred.error || '复制文件到产物目录失败' }
+      }
+    } catch (err) {
+      await fs.rm(itemDir, { recursive: true, force: true }).catch(() => {})
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+
+    const ext = path.extname(safeFileName).toLowerCase()
+    const format = inferFormatFromFileExt(ext)
+    const kind = format === 'markdown' ? 'doc' : 'file'
+
+    let preview: string | undefined
+    let fileSummary = ''
+    try {
+      const stat = await fs.stat(destPath)
+      const sizeLabel = formatFileSizeSummary(stat.size)
+      if ((format === 'markdown' || format === 'code') && stat.size <= 256 * 1024) {
+        const text = await fs.readFile(destPath, 'utf-8')
+        preview = text.slice(0, 1200)
+        fileSummary = text
+          .replace(/```[\s\S]*?```/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 140)
+      }
+      if (!fileSummary) {
+        const extLabel = ext ? ext.slice(1).toUpperCase() : '文件'
+        fileSummary = `${sizeLabel} · ${extLabel}`
+      }
+    } catch {
+      // ignore optional preview/summary stat failures
+    }
+
+    const requestedScope = input.shareScope ?? 'message'
+    let shareScope: ArtifactShareScope = 'message'
+    let sharedBotId: string | null = null
+    let sharedGroupId: string | null = null
+    if (requestedScope === 'group' && input.sharedGroupId?.trim()) {
+      shareScope = 'group'
+      sharedGroupId = input.sharedGroupId.trim()
+    } else if (requestedScope === 'bot') {
+      shareScope = 'bot'
+      sharedBotId = input.sharedBotId?.trim() || input.producerBotId || 'me'
+    } else if (requestedScope === 'project') {
+      shareScope = 'project'
+    }
+
+    try {
+      const saved = await this.deps.hostStore.insertArtifactItem(storageHost, {
+        id: artifactId,
+        projectId: input.projectId,
+        conversationId,
+        tabId: input.tabId ?? null,
+        messageId: null,
+        producerBotId: input.producerBotId || 'me',
+        kind,
+        format,
+        title: input.title?.trim() || safeFileName,
+        ref: safeFileName,
+        summary: input.summary?.trim() || fileSummary,
+        access: 'read-only',
+        preview,
+        filePath: destPath,
+        hostId: 'local',
+        shareScope,
+        sharedBotId,
+        sharedGroupId,
+      })
+      return { ok: true, artifact: saved }
+    } catch (err) {
+      await fs.rm(itemDir, { recursive: true, force: true }).catch(() => {})
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   }
 
   async updateShare(input: UpdateArtifactShareInput): Promise<ArtifactItemActionResult> {

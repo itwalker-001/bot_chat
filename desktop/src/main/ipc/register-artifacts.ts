@@ -3,6 +3,7 @@ import { IPC_CHANNELS } from '../../shared/ipc'
 import type {
   AddGitArtifactSourceInput,
   AddLinkedArtifactSourceInput,
+  CreateArtifactFromFileInput,
   CreateArtifactFromMessageInput,
   CreateArtifactWebShareInput,
   ImportArtifactFilesInput,
@@ -105,6 +106,14 @@ export function registerArtifactsIpcHandlers(ctx: IpcRegisterContext): void {
     async (_ev, input: CreateArtifactFromMessageInput) => {
       if (!projectArtifacts) return { ok: false, error: '产物服务未初始化' }
       return projectArtifacts.createFromMessage(input)
+    },
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.ARTIFACTS_CREATE_FROM_FILE,
+    async (_ev, input: CreateArtifactFromFileInput) => {
+      if (!projectArtifacts) return { ok: false, error: '产物服务未初始化' }
+      return projectArtifacts.createFromFile(input)
     },
   )
 

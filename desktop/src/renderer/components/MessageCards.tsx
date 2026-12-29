@@ -26,6 +26,7 @@ import {
   Loader2,
   Server,
 } from 'lucide-react'
+import type { FilePreviewInput } from '@shared/ipc'
 import type {
   Message,
   MessageAttachment,
@@ -33,7 +34,7 @@ import type {
 } from '@shared/types'
 import { Tooltip } from './Tooltip'
 import { copyText } from '../hooks/useCopy'
-import { renderMarkdownPre } from './MarkdownCodeBlock'
+import { createMarkdownPreRenderer } from './MarkdownCodeBlock'
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -41,9 +42,52 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachment[] }) {
-  const [lightboxItem, setLightboxItem] = useState<{ src: string; name: string } | null>(null)
+type SaveFileAsArtifactFn = (
+  input: FilePreviewInput & { title?: string; forceLocal?: boolean },
+) => Promise<boolean>
+
+function MessageAttachmentsView({
+  attachments,
+  projectId,
+  onSaveFileAsArtifact,
+}: {
+  attachments?: MessageAttachment[]
+  projectId?: string
+  onSaveFileAsArtifact?: SaveFileAsArtifactFn
+}) {
+  const [lightboxItem, setLightboxItem] = useState<{ src: string; name: string; att: MessageAttachment } | null>(null)
+  const [savingArtifact, setSavingArtifact] = useState(false)
+  const [savedArtifact, setSavedArtifact] = useState(false)
   if (!attachments?.length) return null
+
+  const canSaveLightboxAttachment = Boolean(
+    lightboxItem &&
+      onSaveFileAsArtifact &&
+      projectId &&
+      (lightboxItem.att.path || lightboxItem.att.remotePath),
+  )
+
+  async function handleSaveLightboxAttachment() {
+    if (!lightboxItem || !onSaveFileAsArtifact || !projectId || savingArtifact) return
+    const href = lightboxItem.att.path || lightboxItem.att.remotePath
+    if (!href) return
+    setSavingArtifact(true)
+    try {
+      const ok = await onSaveFileAsArtifact({
+        projectId,
+        href,
+        title: lightboxItem.att.name,
+        forceLocal: Boolean(lightboxItem.att.path),
+      })
+      if (ok) {
+        setSavedArtifact(true)
+        window.setTimeout(() => setSavedArtifact(false), 2000)
+      }
+    } finally {
+      setSavingArtifact(false)
+    }
+  }
+
   return (
     <>
       <div className="msg-attachments">
@@ -52,7 +96,10 @@ function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachme
             <Tooltip key={att.id} content={`点击查看大图：${att.name}`}><button
               type="button"
               className="msg-attach-img-btn"
-              onClick={() => setLightboxItem({ src: att.previewDataUrl!, name: att.name })}
+              onClick={() => {
+                setSavedArtifact(false)
+                setLightboxItem({ src: att.previewDataUrl!, name: att.name, att })
+              }}
             >
               <img className="msg-attach-img" src={att.previewDataUrl} alt={att.name} loading="lazy" decoding="async" />
             </button></Tooltip>
@@ -69,6 +116,10 @@ function MessageAttachmentsView({ attachments }: { attachments?: MessageAttachme
         <ImageLightbox
           src={lightboxItem.src}
           name={lightboxItem.name}
+          filePath={lightboxItem.att.path || lightboxItem.att.remotePath}
+          savingArtifact={savingArtifact}
+          savedArtifact={savedArtifact}
+          onSaveAsArtifact={canSaveLightboxAttachment ? () => void handleSaveLightboxAttachment() : undefined}
           onClose={() => setLightboxItem(null)}
         />
       )}
@@ -271,6 +322,8 @@ export const MessageBubble = memo(function MessageBubble({
   isGroupConversation,
   contextBotId,
   onSaveAsArtifact,
+  onSaveFileAsArtifact,
+  onSaveContentAsArtifact,
 }: {
   message: Message
   people: Record<string, Person>
@@ -286,6 +339,15 @@ export const MessageBubble = memo(function MessageBubble({
     message: Message,
     meta: { projectId: string; conversationId: string; tabId?: string; producerBotId: string },
   ) => void
+  onSaveFileAsArtifact?: SaveFileAsArtifactFn
+  onSaveContentAsArtifact?: (input: {
+    content: string
+    title?: string
+    format?: import('@shared/types').ArtifactFormat
+    fileName?: string
+    messageId?: string | null
+    producerBotId?: string
+  }) => Promise<boolean>
 }) {
   const isMine = message.sender === 'me'
   const handleSaveArtifact = useMemo(() => {
@@ -296,16 +358,37 @@ export const MessageBubble = memo(function MessageBubble({
   const markdownComponents = useMemo<Components>(() => {
     const handleFile = onOpenFile ? (href: string) => onOpenFile(href, projectId) : undefined
     const renderLink = documentLinkRenderer(onOpenUrl, handleFile)
-    const renderImage: Components['img'] = ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt} projectId={projectId} />
+    const producerBotId = message.sender === 'me' ? (contextBotId || 'me') : message.sender
+    const renderPre = createMarkdownPreRenderer(
+      onSaveContentAsArtifact && projectId
+        ? ({ svg, title, fileName }) =>
+            onSaveContentAsArtifact({
+              content: svg,
+              title,
+              format: 'svg',
+              fileName,
+              messageId: message.id,
+              producerBotId,
+            })
+        : undefined,
+    )
+    const renderImage: Components['img'] = ({ src, alt }) => (
+      <DocumentImage
+        src={typeof src === 'string' ? src : ''}
+        alt={alt}
+        projectId={projectId}
+        onSaveAsArtifact={onSaveFileAsArtifact}
+      />
+    )
     if (!isMine) {
       return {
-        pre: renderMarkdownPre,
+        pre: renderPre,
         a: renderLink,
         img: renderImage,
       }
     }
     return {
-      pre: renderMarkdownPre,
+      pre: renderPre,
       a: renderLink,
       img: renderImage,
       p: ({ node: _node, children, ...props }) => <p {...props}>{highlightMentionsInNode(children, people)}</p>,
@@ -320,7 +403,7 @@ export const MessageBubble = memo(function MessageBubble({
       td: ({ node: _node, children, ...props }) => <td {...props}>{highlightMentionsInNode(children, people)}</td>,
       th: ({ node: _node, children, ...props }) => <th {...props}>{highlightMentionsInNode(children, people)}</th>,
     }
-  }, [isMine, people, onOpenUrl, onOpenFile, projectId])
+  }, [isMine, people, onOpenUrl, onOpenFile, projectId, onSaveFileAsArtifact, onSaveContentAsArtifact, message.id, message.sender, contextBotId])
 
   if (isMine) {
     const hasText = Boolean(message.text.trim())
@@ -337,7 +420,11 @@ export const MessageBubble = memo(function MessageBubble({
               ))}
             </div>
           ) : null}
-          <MessageAttachmentsView attachments={message.attachments} />
+          <MessageAttachmentsView
+            attachments={message.attachments}
+            projectId={projectId}
+            onSaveFileAsArtifact={onSaveFileAsArtifact}
+          />
           {hasText ? (
             <ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml urlTransform={transformDocumentUrl} components={markdownComponents}>
               {message.text}

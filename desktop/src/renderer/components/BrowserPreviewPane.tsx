@@ -7,6 +7,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  Code2,
   Copy,
   Crop,
   Download,
@@ -25,7 +26,10 @@ import {
   X,
 } from 'lucide-react'
 import type { ElectronWebviewElement } from '../env'
+import { parseFileLink } from '@shared/file-links'
 import { isHtmlPreviewUrl } from '@shared/html-preview'
+import { isDownloadablePreviewError } from '@shared/image-preview'
+import type { FilePreviewInput } from '@shared/ipc'
 import type { MessageAttachment } from '@shared/types'
 import { buildElementPickerScript, cancelElementPickerScript, isPickedWebElement, type PickedWebElement } from './browser-element-picker'
 import { Tooltip } from './Tooltip'
@@ -55,12 +59,29 @@ const viewportPresets = {
 type BuiltinViewportPreset = 'auto' | 'custom' | keyof typeof viewportPresets
 type ViewportSelection = BuiltinViewportPreset | `saved:${string}`
 
-function PreviewFileTab({ tab, onUpdateTab, ...props }: Parameters<typeof PreviewWebview>[0]) {
+function isHtmlFileInput(fileInput?: FilePreviewInput): boolean {
+  if (!fileInput) return false
+  try {
+    return /\.html?$/i.test(parseFileLink(fileInput.href).path)
+  } catch {
+    return false
+  }
+}
+
+function PreviewFileTab({
+  tab,
+  onUpdateTab,
+  onViewFileSource,
+  ...props
+}: Parameters<typeof PreviewWebview>[0] & {
+  onViewFileSource?: (input: FilePreviewInput) => void
+}) {
   const [retry, setRetry] = useState(0)
+  const [downloading, setDownloading] = useState(false)
   const updateRef = useRef(onUpdateTab)
   updateRef.current = onUpdateTab
   useEffect(() => {
-    if (!tab.fileInput) return
+    if (!tab.fileInput || (tab.url && retry === 0)) return
     let cancelled = false
     updateRef.current(tab.id, { loading: true, errorText: '' })
     void window.desktopApi.files.readPreview(tab.fileInput).then((result) => {
@@ -75,15 +96,55 @@ function PreviewFileTab({ tab, onUpdateTab, ...props }: Parameters<typeof Previe
         errorText: error instanceof Error ? error.message : String(error) })
     })
     return () => { cancelled = true }
-  }, [tab.id, tab.fileInput, retry])
+  }, [tab.id, tab.fileInput, tab.url, retry])
+
+  async function handleDownload() {
+    if (!tab.fileInput || downloading) return
+    setDownloading(true)
+    try {
+      const res = await window.desktopApi.files.download(tab.fileInput)
+      if (!res.ok) {
+        toast.error(res.error || '下载文件失败')
+      } else if (!res.canceled) {
+        toast.success(`已保存到 ${res.savedPath}`)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   if (tab.url) return <PreviewWebview {...props} tab={tab} onUpdateTab={onUpdateTab} />
   if (!props.active) return null
+  const canDownload = isDownloadablePreviewError(tab.errorText)
+  const canViewSource = Boolean(tab.fileInput && isHtmlFileInput(tab.fileInput) && onViewFileSource && canDownload)
   return (
     <div className="browser-empty" role={tab.errorText ? 'alert' : 'status'}>
       {tab.loading ? <><Loader2 size={24} className="spin-icon" /><p>正在读取文件…</p></> : <>
         <p>{tab.errorText}</p>
-        <button type="button" className="button-secondary" onClick={() => setRetry((value) => value + 1)}>重试</button>
+        <div className="browser-empty-actions">
+          {canDownload && (
+            <button
+              type="button"
+              className="button-primary"
+              disabled={downloading}
+              onClick={() => void handleDownload()}
+            >
+              {downloading ? '正在下载…' : '下载文件'}
+            </button>
+          )}
+          {canViewSource && tab.fileInput && (
+            <button
+              type="button"
+              className="button-secondary"
+              onClick={() => onViewFileSource?.(tab.fileInput!)}
+            >
+              查看源码
+            </button>
+          )}
+          <button type="button" className="button-secondary" onClick={() => setRetry((value) => value + 1)}>重试</button>
+        </div>
       </>}
     </div>
   )
@@ -256,6 +317,7 @@ export function BrowserPreviewPane({
   onQuoteArtifact,
   onOpenArtifactWebShare,
   activeWebShareTargetKeys,
+  onViewFileSource,
 }: {
   visible: boolean
   tabs: BrowserPreviewTab[]
@@ -275,6 +337,7 @@ export function BrowserPreviewPane({
   onQuoteArtifact?: (origin: BrowserArtifactOrigin) => void | Promise<void>
   onOpenArtifactWebShare?: (origin: BrowserArtifactOrigin) => void
   activeWebShareTargetKeys?: Set<string>
+  onViewFileSource?: (input: FilePreviewInput) => void
 }) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
   const [urlDraft, setUrlDraft] = useState(activeTab?.url ?? '')
@@ -891,6 +954,18 @@ export function BrowserPreviewPane({
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
         )}
+        {activeTab?.fileInput && isHtmlFileInput(activeTab.fileInput) && onViewFileSource && (
+          <Tooltip content="查看 HTML 源码">
+            <button
+              type="button"
+              className="browser-tool-btn"
+              aria-label="查看 HTML 源码"
+              onClick={() => onViewFileSource(activeTab.fileInput!)}
+            >
+              <Code2 size={15} />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content="在系统浏览器中打开"><button
           type="button"
           className="browser-tool-btn"
@@ -1083,9 +1158,23 @@ export function BrowserPreviewPane({
         >
           {tabs.map((tab) => {
             if (!tab.url && !tab.fileInput) return null
-            const Preview = tab.fileInput ? PreviewFileTab : PreviewWebview
+            if (tab.fileInput) {
+              return (
+                <PreviewFileTab
+                  key={tab.id}
+                  tab={tab}
+                  active={tab.id === activeTab?.id}
+                  isResizing={isResizing}
+                  dimensions={dimensions}
+                  zoom={zoom}
+                  registerRef={registerRef}
+                  onUpdateTab={onUpdateTab}
+                  onViewFileSource={onViewFileSource}
+                />
+              )
+            }
             return (
-              <Preview
+              <PreviewWebview
                 key={tab.id}
                 tab={tab}
                 active={tab.id === activeTab?.id}

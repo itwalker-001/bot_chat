@@ -3,7 +3,7 @@ import { Check, Copy } from 'lucide-react'
 import type { Components } from 'react-markdown'
 import { useCopy } from '../hooks/useCopy'
 import { Tooltip } from './Tooltip'
-import { MermaidBlock } from './MermaidBlock'
+import { MermaidBlock, type SaveMermaidAsArtifactFn } from './MermaidBlock'
 import { extractLanguageFromClassName, isMermaidCodeBlock } from './mermaid-utils'
 
 function extractTextContent(node: ReactNode): string {
@@ -28,12 +28,16 @@ function extractCodeElementInfo(children: ReactNode): { language: string; code: 
   }
 }
 
-export function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutRef<'pre'>) {
+export function MarkdownCodeBlock({
+  children,
+  onSaveMermaidAsArtifact,
+  ...props
+}: ComponentPropsWithoutRef<'pre'> & { onSaveMermaidAsArtifact?: SaveMermaidAsArtifactFn }) {
   const { copied, copy } = useCopy()
   const { language, code } = extractCodeElementInfo(children)
 
   if (isMermaidCodeBlock(language, code)) {
-    return <MermaidBlock code={code} />
+    return <MermaidBlock code={code} onSaveAsArtifact={onSaveMermaidAsArtifact} />
   }
 
   return (
@@ -66,3 +70,10 @@ export function MarkdownCodeBlock({ children, ...props }: ComponentPropsWithoutR
 export const renderMarkdownPre: Components['pre'] = ({ node: _node, ...props }) => (
   <MarkdownCodeBlock {...props} />
 )
+
+export function createMarkdownPreRenderer(onSaveMermaidAsArtifact?: SaveMermaidAsArtifactFn): Components['pre'] {
+  if (!onSaveMermaidAsArtifact) return renderMarkdownPre
+  return ({ node: _node, ...props }) => (
+    <MarkdownCodeBlock {...props} onSaveMermaidAsArtifact={onSaveMermaidAsArtifact} />
+  )
+}

@@ -699,6 +699,83 @@
   font-weight: 600;
   letter-spacing: 0.01em;
 }
+.file-preview-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.file-preview-mode-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 9px;
+}
+.file-preview-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.file-preview-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex: none;
+}
+.file-preview-tool-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+.file-preview-tool-btn.is-labeled {
+  padding: 0 10px;
+}
+.file-preview-tool-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong, var(--border));
+  color: var(--text-primary);
+}
+.file-preview-tool-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+.file-preview-tool-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+.file-preview-tool-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.file-preview-tool-btn.is-copied,
+.file-preview-tool-btn.is-copied:hover:not(:disabled) {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+}
+.file-preview-tool-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
 
 /* Syntax-highlighted IDE-style Code Viewer in FilePreviewDialog */
 .code-viewer {

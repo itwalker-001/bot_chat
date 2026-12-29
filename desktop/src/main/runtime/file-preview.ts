@@ -104,11 +104,22 @@ export async function readFilePreview(
       }
     }
     if (imageType) {
+      let content = ''
+      if (imageType === 'image/svg+xml') {
+        try {
+          const decoded = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+          if (!decoded.includes('\0')) content = decoded
+        } catch {
+          // Keep empty content if SVG is not valid UTF-8; imageDataUrl still renders.
+        }
+      }
       return {
         ok: true,
         path: absolutePath,
-        content: '',
+        content,
         markdown: false,
+        line: imageType === 'image/svg+xml' ? line : undefined,
+        column: imageType === 'image/svg+xml' ? column : undefined,
         imageDataUrl: `data:${imageType};base64,${buffer.toString('base64')}`,
       }
     }

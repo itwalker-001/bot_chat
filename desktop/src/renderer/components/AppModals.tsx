@@ -52,7 +52,14 @@ export interface AppModalsProps {
   filePreview: FilePreviewInput | null
   setFilePreview: Dispatch<SetStateAction<FilePreviewInput | null>>
   openFileInPreview: (input: FilePreviewInput) => void
-  openUrlInPreview: (rawUrl: string, opts?: { external?: boolean; title?: string }) => void
+  openUrlInPreview: (rawUrl: string, opts?: { external?: boolean; title?: string; fileInput?: FilePreviewInput }) => void
+  onSaveFileAsArtifact: (input: FilePreviewInput) => Promise<boolean>
+  onSaveContentAsArtifact: (input: {
+    content: string
+    title?: string
+    format?: import('@shared/types').ArtifactFormat
+    fileName?: string
+  }) => Promise<boolean>
 
   // Bot Doc / Skills / Tool Policy
   docModalOpen: boolean
@@ -136,6 +143,8 @@ export function AppModals({
   setFilePreview,
   openFileInPreview,
   openUrlInPreview,
+  onSaveFileAsArtifact,
+  onSaveContentAsArtifact,
   docModalOpen,
   setDocModalOpen,
   docModalKind,
@@ -195,6 +204,8 @@ export function AppModals({
           key={`${filePreview.projectId}:${filePreview.href}`}
           input={filePreview}
           onOpenFile={openFileInPreview}
+          onSaveAsArtifact={onSaveFileAsArtifact}
+          onSaveContentAsArtifact={onSaveContentAsArtifact}
           onClose={() => setFilePreview(null)}
           onOpenUrl={(url, opts) => {
             openUrlInPreview(url, opts)

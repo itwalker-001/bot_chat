@@ -123,12 +123,29 @@ export interface CreateArtifactFromMessageInput {
   projectId: string
   conversationId: string
   tabId?: string
-  messageId: string
+  messageId?: string | null
   producerBotId: string
   title?: string
   content: string
   format?: ArtifactFormat
   fileName?: string
+  summary?: string
+  shareScope?: ArtifactShareScope
+  sharedBotId?: string | null
+  sharedGroupId?: string | null
+}
+
+export interface CreateArtifactFromFileInput {
+  projectId: string
+  href: string
+  basePath?: string
+  artifactId?: string
+  artifactSourceId?: string
+  forceLocal?: boolean
+  conversationId: string
+  tabId?: string
+  producerBotId: string
+  title?: string
   summary?: string
   shareScope?: ArtifactShareScope
   sharedBotId?: string | null

@@ -4,12 +4,13 @@ import { File as PierreFile, Virtualizer, WorkerPoolContextProvider, type FileCo
 import DiffWorker from '@pierre/diffs/worker/worker.js?worker'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Code2, Copy, Download, ExternalLink, Eye, FileCode2, FileText, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
+import { Check, Code2, Copy, Download, ExternalLink, Eye, FileCode2, FileText, Layers, Loader2, Maximize2, Minimize2, RotateCw, WrapText, X } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink, parseFileLink } from '@shared/file-links'
+import { isDownloadablePreviewError, isRasterImagePath, isSvgPath } from '@shared/image-preview'
 import { documentLinkRenderer, transformDocumentUrl } from './DocumentLink'
 import { DocumentImage } from './DocumentImage'
-import { renderMarkdownPre } from './MarkdownCodeBlock'
+import { createMarkdownPreRenderer } from './MarkdownCodeBlock'
 import { detectCodeLanguage } from './code-highlight'
 import { ImageLightbox } from './ImageLightbox'
 import { PanZoomImageViewer } from './PanZoomImageViewer'
@@ -34,11 +35,18 @@ function readDocumentThemeMode(): 'light' | 'dark' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 }
 
-export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
+export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile, onSaveAsArtifact, onSaveContentAsArtifact }: {
   input: FilePreviewInput
   onClose: () => void
-  onOpenUrl: (url: string, opts?: { external?: boolean }) => void
+  onOpenUrl: (url: string, opts?: { external?: boolean; title?: string; fileInput?: FilePreviewInput }) => void
   onOpenFile?: (input: FilePreviewInput) => void
+  onSaveAsArtifact?: (input: FilePreviewInput) => Promise<boolean>
+  onSaveContentAsArtifact?: (input: {
+    content: string
+    title?: string
+    format?: import('@shared/types').ArtifactFormat
+    fileName?: string
+  }) => Promise<boolean>
 }) {
   const [request, setRequest] = useState(input)
   const [result, setResult] = useState<FilePreviewResult | null>(null)
@@ -47,6 +55,8 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   const [wordWrap, setWordWrap] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [savingArtifact, setSavingArtifact] = useState(false)
+  const [savedArtifact, setSavedArtifact] = useState(false)
   const { copied, copy } = useCopy()
   const [selectedLines, setSelectedLines] = useState<SelectedLineRange | null>(null)
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(readDocumentThemeMode)
@@ -78,11 +88,8 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
         onCloseRef.current()
         return
       }
-      const isRichPreviewable = next.ok && !next.imageDataUrl && (
-        next.markdown ||
-        /\.html?$/i.test(next.path) ||
-        /\.svg$/i.test(next.path)
-      )
+      const nextIsSvg = next.ok && isSvgPath(next.path)
+      const isRichPreviewable = next.ok && ((!next.imageDataUrl && next.markdown) || (nextIsSvg && Boolean(next.imageDataUrl)))
       setMode(isRichPreviewable && !next.line ? 'preview' : 'source')
       setSelectedLines(next.ok && next.line ? { start: next.line, end: next.line } : null)
       setResult(next)
@@ -100,37 +107,30 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   }
   const filePath = doc?.path ?? pendingPath
   const fileName = filePath.split(/[\\/]/).pop() || filePath
+  const isSvgDoc = Boolean(doc && isSvgPath(doc.path))
+  const isRasterImage = Boolean(doc && doc.imageDataUrl && !isSvgDoc)
+  const isPendingRasterImage = Boolean(!result && isRasterImagePath(pendingPath))
   const isHtmlDoc = Boolean(doc && !doc.imageDataUrl && /\.html?$/i.test(doc.path))
-  const isSvgDoc = Boolean(doc && !doc.imageDataUrl && /\.svg$/i.test(doc.path))
-  const supportsPreviewToggle = Boolean(doc && !doc.imageDataUrl && (doc.markdown || isHtmlDoc || isSvgDoc))
-
-  const [svgBlobUrl, setSvgBlobUrl] = useState<string | null>(null)
-  useEffect(() => {
-    if (!isSvgDoc || !doc) {
-      setSvgBlobUrl(null)
-      return
-    }
-    const url = URL.createObjectURL(new Blob([doc.content], { type: 'image/svg+xml' }))
-    setSvgBlobUrl(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [isSvgDoc, doc])
+  const supportsPreviewToggle = Boolean(
+    doc && ((!doc.imageDataUrl && doc.markdown) || (isSvgDoc && doc.imageDataUrl && doc.content.length > 0)),
+  )
+  const canDownloadFile = Boolean(doc || (result && !result.ok && isDownloadablePreviewError(result.error)))
+  const canCopyText = Boolean(doc && !isRasterImage && (!isSvgDoc || doc.content.length > 0))
 
   const langLabel = useMemo(() => detectCodeLanguage(filePath).label, [filePath])
   const lineCount = useMemo(() => {
-    if (!doc || doc.imageDataUrl || mode !== 'source') return 0
+    if (!doc || isRasterImage || mode !== 'source') return 0
     if (doc.content.length === 0) return 0
     return doc.content.replace(/\r\n/g, '\n').split('\n').length
-  }, [doc, mode])
+  }, [doc, isRasterImage, mode])
 
   const pierreFile: FileContents | null = useMemo(() => {
-    if (!doc || doc.imageDataUrl || mode !== 'source') return null
+    if (!doc || isRasterImage || mode !== 'source') return null
     return {
       name: filePath,
       contents: doc.content,
     }
-  }, [doc, filePath, mode])
+  }, [doc, isRasterImage, filePath, mode])
 
   const handlePostRender = useCallback(
     (node: HTMLElement) => {
@@ -167,7 +167,7 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
   )
 
   async function handleCopy() {
-    if (!doc || doc.imageDataUrl) return
+    if (!doc || isRasterImage) return
     await copy(doc.content)
   }
 
@@ -188,14 +188,41 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
     }
   }
 
-  const isCodeView = Boolean(doc && !doc.imageDataUrl && mode === 'source')
+  const canSaveAsArtifact = Boolean(onSaveAsArtifact && !request.artifactId && !request.artifactSourceId)
+
+  async function handleSaveAsArtifact() {
+    if (!onSaveAsArtifact || savingArtifact) return
+    setSavingArtifact(true)
+    try {
+      const ok = await onSaveAsArtifact(request)
+      if (ok) {
+        setSavedArtifact(true)
+        window.setTimeout(() => setSavedArtifact(false), 2000)
+      }
+    } finally {
+      setSavingArtifact(false)
+    }
+  }
+
+  const isCodeView = Boolean(doc && !isRasterImage && mode === 'source')
   const selectedLineSummary = selectedLines
     ? selectedLines.start === selectedLines.end
       ? ` · 第 ${selectedLines.start} 行`
       : ` · 第 ${Math.min(selectedLines.start, selectedLines.end)}–${Math.max(selectedLines.start, selectedLines.end)} 行`
     : ''
 
-  if (result?.ok && result.imageDataUrl) {
+  if (isPendingRasterImage) {
+    return (
+      <ImageLightbox
+        loading
+        name={fileName}
+        filePath={filePath}
+        onClose={onClose}
+      />
+    )
+  }
+
+  if (isRasterImage && result?.ok && result.imageDataUrl) {
     return (
       <ImageLightbox
         src={result.imageDataUrl}
@@ -203,6 +230,9 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
         filePath={filePath}
         downloading={downloading}
         onDownload={() => void handleDownload()}
+        savingArtifact={savingArtifact}
+        savedArtifact={savedArtifact}
+        onSaveAsArtifact={canSaveAsArtifact ? () => void handleSaveAsArtifact() : undefined}
         onClose={onClose}
       />
     )
@@ -245,66 +275,159 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                     {lineCount} 行{selectedLineSummary}
                   </span>
                 </>
+              ) : isSvgDoc ? (
+                <>
+                  <span className="file-preview-lang-badge">SVG</span>
+                  <span className="file-preview-label">矢量预览</span>
+                </>
+              ) : doc?.markdown ? (
+                <>
+                  <span className="file-preview-lang-badge">Markdown</span>
+                  <span className="file-preview-label">文档预览{doc.line ? ` · 第 ${doc.line} 行` : ''}</span>
+                </>
               ) : (
                 <span className="file-preview-label">文件预览{doc?.line ? ` · 第 ${doc.line} 行` : ''}</span>
               )}
             </div>
-            <div className="markdown-modes" role="group" aria-label="文件视图">
-              <Tooltip content="重新读取"><button type="button" className="icon-btn"  aria-label="重新读取文件"
-                disabled={!result} onClick={() => setRevision((value) => value + 1)}><RotateCw size={15} /></button></Tooltip>
-              <Tooltip content={downloading ? '正在下载…' : '下载文件'}><button
-                type="button"
-                className="icon-btn"
-                aria-label="下载文件"
-                disabled={downloading}
-                onClick={() => void handleDownload()}
-              >
-                {downloading ? <Loader2 size={15} className="spin-icon" /> : <Download size={15} />}
-              </button></Tooltip>
-              {isCodeView && (
-                <>
-                  <Tooltip content={wordWrap ? '取消自动换行' : '自动换行'}><button
-                    type="button"
-                    className={wordWrap ? 'selected-tool' : ''}
-                    aria-label="切换自动换行"
-                    aria-pressed={wordWrap}
-                    onClick={() => setWordWrap((prev) => !prev)}
-                  >
-                    <WrapText size={15} />
-                  </button></Tooltip>
-                  <Tooltip content={copied ? '已复制全文' : '复制全文'}><button
-                    type="button"
-                    className={copied ? 'selected-tool' : ''}
-                    aria-label="复制全文"
-                    onClick={() => void handleCopy()}
-                  >
-                    {copied ? <Check size={15} /> : <Copy size={15} />}
-                  </button></Tooltip>
-                </>
-              )}
-              {isHtmlDoc && doc?.previewUrl && (
-                <Tooltip content="在右侧内置浏览器打开">
+            <div className="file-preview-toolbar-actions">
+              {supportsPreviewToggle && (
+                <div className="doc-kind-tabs file-preview-mode-tabs" role="group" aria-label="视图切换">
                   <button
                     type="button"
-                    className="icon-btn"
-                    aria-label="在右侧内置浏览器打开"
-                    onClick={() => {
-                      onOpenUrl(doc.previewUrl!)
-                      onClose()
-                    }}
+                    className={mode === 'preview' ? 'active' : ''}
+                    aria-label="预览"
+                    aria-pressed={mode === 'preview'}
+                    onClick={() => setMode('preview')}
                   >
-                    <ExternalLink size={15} />
+                    <Eye size={13} />
+                    <span>预览</span>
                   </button>
-                </Tooltip>
+                  <button
+                    type="button"
+                    className={mode === 'source' ? 'active' : ''}
+                    aria-label="查看源码"
+                    aria-pressed={mode === 'source'}
+                    onClick={() => setMode('source')}
+                  >
+                    <Code2 size={13} />
+                    <span>源码</span>
+                  </button>
+                </div>
               )}
-              {supportsPreviewToggle && (
+
+              {(isCodeView || canCopyText || (isHtmlDoc && doc?.previewUrl)) && (
                 <>
-                  <Tooltip content="预览"><button type="button" className={mode === 'preview' ? 'selected-tool' : ''}
-                     aria-label="预览" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}><Eye size={15} /></button></Tooltip>
-                  <Tooltip content="源码"><button type="button" className={mode === 'source' ? 'selected-tool' : ''}
-                     aria-label="查看源码" aria-pressed={mode === 'source'} onClick={() => setMode('source')}><Code2 size={15} /></button></Tooltip>
+                  {supportsPreviewToggle && <span className="file-preview-toolbar-sep" aria-hidden="true" />}
+                  <div className="file-preview-action-group" role="group" aria-label="内容操作">
+                    {isCodeView && (
+                      <Tooltip content={wordWrap ? '取消自动换行' : '自动换行'}>
+                        <button
+                          type="button"
+                          className={`file-preview-tool-btn${wordWrap ? ' is-active' : ''}`}
+                          aria-label="切换自动换行"
+                          aria-pressed={wordWrap}
+                          onClick={() => setWordWrap((prev) => !prev)}
+                        >
+                          <WrapText size={14} />
+                        </button>
+                      </Tooltip>
+                    )}
+                    {canCopyText && (
+                      <Tooltip content={copied ? '已复制全文' : isSvgDoc ? '复制 SVG 源码' : '复制全文'}>
+                        <button
+                          type="button"
+                          className={`file-preview-tool-btn is-labeled is-primary${copied ? ' is-copied' : ''}`}
+                          aria-label="复制全文"
+                          onClick={() => void handleCopy()}
+                        >
+                          {copied ? <Check size={13} /> : <Copy size={13} />}
+                          <span>{copied ? '已复制' : '复制'}</span>
+                        </button>
+                      </Tooltip>
+                    )}
+                    {isHtmlDoc && doc?.previewUrl && (
+                      <Tooltip content="在右侧内置浏览器打开">
+                        <button
+                          type="button"
+                          className="file-preview-tool-btn is-labeled"
+                          aria-label="在右侧内置浏览器打开"
+                          onClick={() => {
+                            onOpenUrl(doc.previewUrl!, { title: fileName, fileInput: request })
+                            onClose()
+                          }}
+                        >
+                          <ExternalLink size={13} />
+                          <span>浏览器打开</span>
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
                 </>
               )}
+
+              {(supportsPreviewToggle || isCodeView || canCopyText || (isHtmlDoc && doc?.previewUrl)) && (
+                <span className="file-preview-toolbar-sep" aria-hidden="true" />
+              )}
+
+              <div className="file-preview-action-group" role="group" aria-label="文件操作">
+                {canSaveAsArtifact && (
+                  <Tooltip content={
+                    !canDownloadFile
+                      ? '当前文件不可用，无法存为产物'
+                      : savingArtifact
+                        ? '正在存为产物…'
+                        : savedArtifact
+                          ? '已存为产物'
+                          : '存为产物'
+                  }>
+                    <button
+                      type="button"
+                      className={`file-preview-tool-btn is-labeled${savedArtifact ? ' is-active' : ''}`}
+                      aria-label="存为产物"
+                      disabled={!canDownloadFile || savingArtifact}
+                      onClick={() => void handleSaveAsArtifact()}
+                    >
+                      {savingArtifact ? (
+                        <Loader2 size={13} className="spin-icon" />
+                      ) : savedArtifact ? (
+                        <Check size={13} />
+                      ) : (
+                        <Layers size={13} />
+                      )}
+                      <span>{savedArtifact ? '已存' : '存为产物'}</span>
+                    </button>
+                  </Tooltip>
+                )}
+                <Tooltip content={
+                  !canDownloadFile
+                    ? '当前文件不可用，无法下载'
+                    : downloading
+                      ? '正在下载…'
+                      : '下载文件'
+                }>
+                  <button
+                    type="button"
+                    className="file-preview-tool-btn is-labeled"
+                    aria-label="下载文件"
+                    disabled={!canDownloadFile || downloading}
+                    onClick={() => void handleDownload()}
+                  >
+                    {downloading ? <Loader2 size={13} className="spin-icon" /> : <Download size={13} />}
+                    <span>下载</span>
+                  </button>
+                </Tooltip>
+                <Tooltip content="重新读取">
+                  <button
+                    type="button"
+                    className="file-preview-tool-btn"
+                    aria-label="重新读取文件"
+                    disabled={!result}
+                    onClick={() => setRevision((value) => value + 1)}
+                  >
+                    <RotateCw size={14} />
+                  </button>
+                </Tooltip>
+              </div>
             </div>
           </div>
           <div className="doc-dialog-body">
@@ -314,14 +437,16 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
               <div className="file-preview-status" role="alert">
                 <p>{result.error}</p>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="button-primary"
-                    disabled={downloading}
-                    onClick={() => void handleDownload()}
-                  >
-                    {downloading ? '正在下载…' : '下载文件'}
-                  </button>
+                  {canDownloadFile && (
+                    <button
+                      type="button"
+                      className="button-primary"
+                      disabled={downloading}
+                      onClick={() => void handleDownload()}
+                    >
+                      {downloading ? '正在下载…' : '下载文件'}
+                    </button>
+                  )}
                   <button type="button" className="button-secondary" onClick={() => setRevision((value) => value + 1)}>重试</button>
                 </div>
               </div>
@@ -349,34 +474,29 @@ export function FilePreviewDialog({ input, onClose, onOpenUrl, onOpenFile }: {
                   </WorkerPoolContextProvider>
                 )}
               </div>
-            ) : isHtmlDoc ? (
-              <div className="file-html-preview">
-                {result.previewUrl ? (
-                  <webview
-                    key={`${result.previewUrl}:${revision}`}
-                    className="file-html-webview"
-                    src={result.previewUrl}
-                    partition="persist:preview"
-                  />
-                ) : (
-                  <iframe
-                    title={fileName}
-                    className="file-html-webview"
-                    srcDoc={result.content}
-                    sandbox="allow-scripts"
-                  />
-                )}
-              </div>
-            ) : isSvgDoc && svgBlobUrl ? (
+            ) : isSvgDoc && result.imageDataUrl ? (
               <div className="file-image-preview">
-                <PanZoomImageViewer src={svgBlobUrl} alt={fileName} />
+                <PanZoomImageViewer src={result.imageDataUrl} alt={fileName} enableKeyboardZoom />
               </div>
             ) : (
               <div className="markdown-preview doc-dialog-preview">
                 {result.content.trim() ? (
                   <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={transformDocumentUrl}
-                    components={{ pre: renderMarkdownPre, img: ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt}
-                      projectId={request.projectId} basePath={result.path} artifactSourceId={request.artifactSourceId} artifactId={request.artifactId} />,
+                    components={{
+                      pre: createMarkdownPreRenderer(
+                        onSaveContentAsArtifact && !request.artifactId && !request.artifactSourceId
+                          ? ({ svg, title, fileName: svgFileName }) =>
+                              onSaveContentAsArtifact({
+                                content: svg,
+                                title,
+                                format: 'svg',
+                                fileName: svgFileName,
+                              })
+                          : undefined,
+                      ),
+                      img: ({ src, alt }) => <DocumentImage src={typeof src === 'string' ? src : ''} alt={alt}
+                      projectId={request.projectId} basePath={result.path} artifactSourceId={request.artifactSourceId} artifactId={request.artifactId}
+                      onSaveAsArtifact={onSaveAsArtifact} />,
                       a: documentLinkRenderer(onOpenUrl, (href) => {
                       if (isBrowserFileLink(href) && onOpenFile) {
                         onOpenFile({

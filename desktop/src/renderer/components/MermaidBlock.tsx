@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useState } from 'react'
-import { AlertCircle, Check, Code2, Copy, Eye, Maximize2 } from 'lucide-react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AlertCircle, Check, Code2, Copy, Eye, Layers, Loader2, Maximize2 } from 'lucide-react'
 import { useCopy } from '../hooks/useCopy'
 import { Tooltip } from './Tooltip'
 import { ImageLightbox } from './ImageLightbox'
@@ -74,7 +74,19 @@ function renderMermaidSvg(code: string, docTheme: MermaidDocTheme): Promise<stri
   return task
 }
 
-export function MermaidBlock({ code }: { code: string }) {
+export type SaveMermaidAsArtifactFn = (input: {
+  svg: string
+  title: string
+  fileName: string
+}) => Promise<boolean> | boolean
+
+export function MermaidBlock({
+  code,
+  onSaveAsArtifact,
+}: {
+  code: string
+  onSaveAsArtifact?: SaveMermaidAsArtifactFn
+}) {
   const trimmedCode = code.trim()
   const { copied, copy } = useCopy()
   const [docTheme, setDocTheme] = useState<MermaidDocTheme>(readDocumentTheme)
@@ -84,7 +96,16 @@ export function MermaidBlock({ code }: { code: string }) {
   const [loading, setLoading] = useState<boolean>(() => !svgCache.has(`${readDocumentTheme()}\0${trimmedCode}`))
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
+  const [savingArtifact, setSavingArtifact] = useState(false)
+  const [savedArtifact, setSavedArtifact] = useState(false)
+  const savedTimerRef = useRef<number | null>(null)
   const headingId = useId()
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+    }
+  }, [])
 
   const diagramLabel = useMemo(() => getMermaidDiagramLabel(trimmedCode), [trimmedCode])
   const renderConfig = useMemo(() => resolveMermaidRenderConfig(docTheme), [docTheme])
@@ -157,6 +178,29 @@ export function MermaidBlock({ code }: { code: string }) {
     }
   }, [lightboxOpen, svg, renderConfig.background])
 
+  const handleSaveAsArtifact = useCallback(async () => {
+    if (!onSaveAsArtifact || !svg || savingArtifact) return
+    setSavingArtifact(true)
+    try {
+      const normalized = normalizeMermaidSvgForImage(svg, {
+        background: renderConfig.background,
+        padding: 24,
+      })
+      const ok = await onSaveAsArtifact({
+        svg: normalized,
+        title: diagramLabel,
+        fileName: `${diagramLabel}.svg`,
+      })
+      if (ok) {
+        setSavedArtifact(true)
+        if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+        savedTimerRef.current = window.setTimeout(() => setSavedArtifact(false), 2000)
+      }
+    } finally {
+      setSavingArtifact(false)
+    }
+  }, [onSaveAsArtifact, svg, savingArtifact, renderConfig.background, diagramLabel])
+
   const showSource = viewMode === 'source' || (!svg && Boolean(error))
 
   return (
@@ -189,6 +233,26 @@ export function MermaidBlock({ code }: { code: string }) {
               >
                 <Maximize2 size={12} />
                 <span>放大</span>
+              </button>
+            </Tooltip>
+          )}
+          {svg && onSaveAsArtifact && (
+            <Tooltip content={savingArtifact ? '正在存为产物…' : savedArtifact ? '已存为产物' : '存为产物'}>
+              <button
+                type="button"
+                className={`md-mermaid-btn ${savedArtifact ? 'is-copied' : ''}`}
+                aria-label={savedArtifact ? '已存为产物' : '存为产物'}
+                disabled={savingArtifact}
+                onClick={() => void handleSaveAsArtifact()}
+              >
+                {savingArtifact ? (
+                  <Loader2 size={12} className="spin-icon" />
+                ) : savedArtifact ? (
+                  <Check size={12} />
+                ) : (
+                  <Layers size={12} />
+                )}
+                <span>{savedArtifact ? '已存' : '存为产物'}</span>
               </button>
             </Tooltip>
           )}
@@ -236,6 +300,9 @@ export function MermaidBlock({ code }: { code: string }) {
         <ImageLightbox
           src={lightboxUrl}
           name={`${diagramLabel}.svg`}
+          savingArtifact={savingArtifact}
+          savedArtifact={savedArtifact}
+          onSaveAsArtifact={onSaveAsArtifact ? () => void handleSaveAsArtifact() : undefined}
           onClose={() => setLightboxOpen(false)}
         />
       )}

@@ -21,6 +21,7 @@ function load(relativePath) {
   return module.exports
 }
 const { isFileLink, parseFileLink } = load('../src/shared/file-links.ts')
+const { isDownloadablePreviewError, isRasterImagePath, isSvgPath } = load('../src/shared/image-preview.ts')
 const { downloadPreviewFile, readFilePreview, MAX_PREVIEW_BYTES, MAX_IMAGE_PREVIEW_BYTES } = load('../src/main/runtime/file-preview.ts')
 const { SshPool } = load('../src/main/runtime/ssh-pool.ts')
 const { documentLinkRenderer, transformDocumentUrl } = load('../src/renderer/components/DocumentLink.tsx')
@@ -75,19 +76,28 @@ test('assistant Markdown preserves single line breaks between consecutive replie
   assert.match(html, /第一条回复<br\/>\s*第二条回复/)
 })
 
-test('image preview preserves binary bytes and SVG content without attempting UTF-8 text decoding', async () => {
+test('image preview preserves binary bytes and provides both data URL and UTF-8 source for SVG', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-image-'))
   try {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64')
-    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><text>中文</text></svg>')
-    for (const [name, bytes, mime] of [['中文 图片.PNG', png, 'image/png'], ['图.svg', svg, 'image/svg+xml']]) {
-      await writeFile(path.join(root, name), bytes)
-      const result = await readFilePreview(input(encodeURIComponent(name)), root, local, {})
-      assert.equal(result.ok, true)
-      assert.equal(result.imageDataUrl, `data:${mime};base64,${bytes.toString('base64')}`)
-      assert.equal(result.markdown, false)
-      assert.equal(result.content, '')
-    }
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><text>中文</text></svg>'
+    const svg = Buffer.from(svgText)
+    await writeFile(path.join(root, '中文 图片.PNG'), png)
+    const pngResult = await readFilePreview(input(encodeURIComponent('中文 图片.PNG')), root, local, {})
+    assert.equal(pngResult.ok, true)
+    assert.equal(pngResult.imageDataUrl, `data:image/png;base64,${png.toString('base64')}`)
+    assert.equal(pngResult.markdown, false)
+    assert.equal(pngResult.content, '')
+
+    await writeFile(path.join(root, '图.svg'), svg)
+    const svgResult = await readFilePreview(input(`${encodeURIComponent('图.svg')}:1:5`), root, local, {})
+    assert.equal(svgResult.ok, true)
+    assert.equal(svgResult.imageDataUrl, `data:image/svg+xml;base64,${svg.toString('base64')}`)
+    assert.equal(svgResult.markdown, false)
+    assert.equal(svgResult.content, svgText)
+    assert.equal(svgResult.line, 1)
+    assert.equal(svgResult.column, 5)
+
     await writeFile(path.join(root, 'large.png'), '')
     await truncate(path.join(root, 'large.png'), MAX_PREVIEW_BYTES + 1)
     assert.equal((await readFilePreview(input('large.png'), root, local, {})).ok, true)
@@ -96,6 +106,23 @@ test('image preview preserves binary bytes and SVG content without attempting UT
     assert.equal(tooLarge.ok, false)
     assert.match(tooLarge.error, /16 MB/)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('preview helpers distinguish raster images, SVG, and downloadable vs inaccessible errors', () => {
+  assert.equal(isSvgPath('/repo/icon.svg'), true)
+  assert.equal(isSvgPath('/repo/icon.PNG'), false)
+  assert.equal(isRasterImagePath('/repo/photo.png'), true)
+  assert.equal(isRasterImagePath('/repo/icon.svg'), false)
+  assert.equal(isRasterImagePath('/repo/readme.md'), false)
+
+  assert.equal(isDownloadablePreviewError('文件超过 2 MB，暂不支持预览'), true)
+  assert.equal(isDownloadablePreviewError('该文件不是 UTF-8 文本，暂不支持预览'), true)
+  assert.equal(isDownloadablePreviewError('此文件无法在浏览器中预览'), true)
+  assert.equal(isDownloadablePreviewError('文件不是有效的 PDF'), true)
+  assert.equal(isDownloadablePreviewError('文件不存在，请确认路径是否正确'), false)
+  assert.equal(isDownloadablePreviewError('没有权限读取此文件'), false)
+  assert.equal(isDownloadablePreviewError('目标不是普通文件'), false)
+  assert.equal(isDownloadablePreviewError(undefined), false)
 })
 
 test('relative images in remote Markdown read from the document directory on its SSH host', async () => {

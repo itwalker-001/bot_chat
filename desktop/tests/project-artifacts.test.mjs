@@ -31,6 +31,7 @@ const {
   extractHtmlTitle,
   extractMarkdownTitle,
   inferArtifactFromText,
+  inferFormatFromFileExt,
   scanLocalArtifactDirectory,
 } = load('../src/main/runtime/project-artifacts.ts')
 const { HtmlPreviewService } = load('../src/main/runtime/html-preview.ts')
@@ -617,6 +618,138 @@ test('ProjectArtifactsService supports Git clone, branch switch, pull sync, brow
     assert.equal(visibleInTab1AfterBotShare.length, 2)
     assert.ok(visibleInTab1AfterBotShare.some((a) => a.id === tab1Art.artifact.id))
     assert.ok(visibleInTab1AfterBotShare.some((a) => a.id === tab2Art.artifact.id))
+  } finally {
+    hostStore.checkpointAndCloseAll()
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('createFromFile copies local binary and markdown files into managed artifacts with inferred format', async () => {
+  assert.equal(inferFormatFromFileExt('.exe'), 'file')
+  assert.equal(inferFormatFromFileExt('.deb'), 'file')
+  assert.equal(inferFormatFromFileExt('.md'), 'markdown')
+  assert.equal(inferFormatFromFileExt('.html'), 'html')
+  assert.equal(inferFormatFromFileExt('.pdf'), 'pdf')
+  assert.equal(inferFormatFromFileExt('.svg'), 'svg')
+  assert.equal(inferFormatFromFileExt('.ts'), 'code')
+
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-art-file-'))
+  const dataDir = path.join(tempRoot, 'data')
+  const projectDir = path.join(tempRoot, 'workspace')
+  await mkdir(dataDir, { recursive: true })
+  await mkdir(path.join(projectDir, 'release'), { recursive: true })
+
+  const exePath = path.join(projectDir, 'release', 'Bot Chat-Setup-0.11.3-x64.exe')
+  const mdPath = path.join(projectDir, 'release', 'notes.md')
+  const imgPath = path.join(projectDir, 'release', 'diagram.png')
+  const attachImgPath = path.join(tempRoot, 'local-attach-1234.png')
+  await writeFile(exePath, Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]))
+  await writeFile(mdPath, '# 发布说明\n\n修复了放大模糊问题。\n', 'utf-8')
+  await writeFile(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  await writeFile(attachImgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]))
+
+  const fileStore = new BotFileStore(dataDir)
+  const hostStore = new LocalSqliteHostStore(dataDir, fileStore)
+  const htmlPreview = new HtmlPreviewService({})
+  const service = new ProjectArtifactsService({
+    hostStore,
+    fileStore,
+    sshPool: {},
+    htmlPreview,
+    getStorageHost: () => localHost,
+    resolveHost: (id) => (id === 'local' ? localHost : undefined),
+  })
+
+  try {
+    const { project } = await hostStore.createProject(localHost, {
+      name: 'FileArtifactProj',
+      rootPath: projectDir,
+      hostId: 'local',
+      botIds: [],
+    })
+    const { bot: devBot } = await hostStore.createBot(localHost, {
+      projectId: project.id,
+      name: '开发',
+      role: '开发',
+      engine: 'pi',
+    })
+    const { group: groupConv } = await hostStore.createGroup(localHost, {
+      projectId: project.id,
+      name: '发布群',
+      members: [devBot.id],
+    })
+    const directConv = `${project.id}::${devBot.id}`
+    const directTabId = `tab-${project.id}-${devBot.id}-main`
+    await hostStore.upsertTab(localHost, {
+      id: directTabId,
+      botId: devBot.id,
+      projectId: project.id,
+      title: '主聊天',
+      kind: 'chat',
+    })
+
+    const binaryRes = await service.createFromFile({
+      projectId: project.id,
+      href: `file://${exePath}`,
+      conversationId: groupConv.id,
+      producerBotId: devBot.id,
+      shareScope: 'group',
+      sharedGroupId: groupConv.id,
+    })
+    assert.equal(binaryRes.ok, true, binaryRes.ok ? '' : binaryRes.error)
+    assert.equal(binaryRes.artifact.format, 'file')
+    assert.equal(binaryRes.artifact.kind, 'file')
+    assert.equal(binaryRes.artifact.title, 'Bot Chat-Setup-0.11.3-x64.exe')
+    assert.equal(binaryRes.artifact.shareScope, 'group')
+    assert.equal(binaryRes.artifact.sharedGroupId, groupConv.id)
+    assert.equal(binaryRes.artifact.preview, undefined)
+    const copiedExeStat = await stat(binaryRes.artifact.filePath)
+    assert.equal(copiedExeStat.size, 6)
+
+    const mdRes = await service.createFromFile({
+      projectId: project.id,
+      href: 'release/notes.md',
+      conversationId: directConv,
+      tabId: directTabId,
+      producerBotId: devBot.id,
+      shareScope: 'message',
+    })
+    assert.equal(mdRes.ok, true, mdRes.ok ? '' : mdRes.error)
+    assert.equal(mdRes.artifact.format, 'markdown')
+    assert.equal(mdRes.artifact.kind, 'doc')
+    assert.equal(mdRes.artifact.shareScope, 'message')
+    assert.match(mdRes.artifact.preview, /发布说明/)
+
+    // Relative image resolved via basePath (DocumentImage)
+    const relImgRes = await service.createFromFile({
+      projectId: project.id,
+      href: './diagram.png',
+      basePath: mdPath,
+      conversationId: directConv,
+      tabId: directTabId,
+      producerBotId: devBot.id,
+      shareScope: 'message',
+    })
+    assert.equal(relImgRes.ok, true, relImgRes.ok ? '' : relImgRes.error)
+    assert.equal(relImgRes.artifact.format, 'file')
+    assert.equal(relImgRes.artifact.title, 'diagram.png')
+    assert.equal((await stat(relImgRes.artifact.filePath)).size, 8)
+
+    // Local attachment image via forceLocal with original filename preserved
+    const attachImgRes = await service.createFromFile({
+      projectId: project.id,
+      href: attachImgPath,
+      title: '架构截图.png',
+      forceLocal: true,
+      conversationId: groupConv.id,
+      producerBotId: devBot.id,
+      shareScope: 'group',
+      sharedGroupId: groupConv.id,
+    })
+    assert.equal(attachImgRes.ok, true, attachImgRes.ok ? '' : attachImgRes.error)
+    assert.equal(attachImgRes.artifact.format, 'file')
+    assert.equal(attachImgRes.artifact.title, '架构截图.png')
+    assert.equal((await stat(attachImgRes.artifact.filePath)).size, 9)
   } finally {
     hostStore.checkpointAndCloseAll()
     await rm(tempRoot, { recursive: true, force: true })

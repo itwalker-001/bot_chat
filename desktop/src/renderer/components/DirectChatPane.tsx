@@ -135,6 +135,17 @@ export interface DirectChatPaneProps {
     message: Message,
     meta: { projectId: string; conversationId: string; tabId?: string; producerBotId: string },
   ) => Promise<void>
+  onSaveFileAsArtifact?: (
+    input: import('@shared/ipc').FilePreviewInput & { title?: string; forceLocal?: boolean },
+  ) => Promise<boolean>
+  onSaveContentAsArtifact?: (input: {
+    content: string
+    title?: string
+    format?: import('@shared/types').ArtifactFormat
+    fileName?: string
+    messageId?: string | null
+    producerBotId?: string
+  }) => Promise<boolean>
   onOpenArtifact: (artifact: ArtifactRef) => Promise<void>
   onQuoteArtifact: (artifact: ArtifactRef) => Promise<void>
   onShareArtifactWeb: (artifact: ArtifactRef) => void
@@ -245,6 +256,8 @@ export function DirectChatPane({
   projectBots,
   projectGroups,
   onSaveAsArtifact,
+  onSaveFileAsArtifact,
+  onSaveContentAsArtifact,
   onOpenArtifact,
   onQuoteArtifact,
   onShareArtifactWeb,
@@ -597,6 +610,8 @@ export function DirectChatPane({
                           contextBotId={botId}
                           onOpenFile={handleOpenBubbleFile}
                           onSaveAsArtifact={(msg, meta) => void onSaveAsArtifact(msg, meta)}
+                          onSaveFileAsArtifact={onSaveFileAsArtifact}
+                          onSaveContentAsArtifact={onSaveContentAsArtifact}
                         />
                         <MessageToolTrace
                           message={m}

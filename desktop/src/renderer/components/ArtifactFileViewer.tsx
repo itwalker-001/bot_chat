@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import type { FilePreviewInput, FilePreviewResult } from '@shared/ipc'
 import { isBrowserFileLink } from '@shared/file-links'
+import { isSvgPath } from '@shared/image-preview'
 import type { ArtifactRef, ArtifactShareScope, Conversation, Person } from '@shared/types'
 import { ArtifactShareControl } from './ArtifactShareControl'
 import { DocumentImage } from './DocumentImage'
@@ -141,7 +142,11 @@ export function ArtifactFileViewer({
           onOpenUrl(next.previewUrl, { title })
           return
         }
-        const isRich = next.ok && !next.imageDataUrl && (next.markdown || /\.svg$/i.test(next.path) || /\.html?$/i.test(next.path))
+        const nextIsSvg = next.ok && isSvgPath(next.path)
+        const isRich =
+          next.ok &&
+          ((!next.imageDataUrl && (next.markdown || /\.html?$/i.test(next.path))) ||
+            (nextIsSvg && Boolean(next.imageDataUrl || next.content)))
         setMode(isRich ? 'preview' : 'source')
         setResult(next)
       })
@@ -157,13 +162,16 @@ export function ArtifactFileViewer({
 
   const doc = result?.ok ? result : null
   const filePath = doc?.path ?? request.href
+  const isSvgDoc = Boolean(doc && isSvgPath(doc.path))
+  const isRasterImage = Boolean(doc && doc.imageDataUrl && !isSvgDoc)
   const isHtmlDoc = Boolean(doc && !doc.imageDataUrl && /\.html?$/i.test(doc.path))
-  const isSvgDoc = Boolean(doc && !doc.imageDataUrl && /\.svg$/i.test(doc.path))
-  const supportsToggle = Boolean(doc && !doc.imageDataUrl && (doc.markdown || isSvgDoc || isHtmlDoc))
+  const supportsToggle = Boolean(
+    doc && ((!doc.imageDataUrl && (doc.markdown || isHtmlDoc)) || (isSvgDoc && doc.content.length > 0)),
+  )
 
   const [svgBlobUrl, setSvgBlobUrl] = useState<string | null>(null)
   useEffect(() => {
-    if (!isSvgDoc || !doc) {
+    if (!isSvgDoc || !doc || doc.imageDataUrl) {
       setSvgBlobUrl(null)
       return
     }
@@ -173,9 +181,9 @@ export function ArtifactFileViewer({
   }, [isSvgDoc, doc])
 
   const pierreFile: FileContents | null = useMemo(() => {
-    if (!doc || doc.imageDataUrl || mode !== 'source') return null
+    if (!doc || isRasterImage || mode !== 'source') return null
     return { name: filePath, contents: doc.content }
-  }, [doc, filePath, mode])
+  }, [doc, isRasterImage, filePath, mode])
 
   const pierreOptions = useMemo(
     () => ({
@@ -218,7 +226,7 @@ export function ArtifactFileViewer({
   const hasSecondaryBar = Boolean(
     (artifact && onChangeShare) ||
       onQuoteToComposer ||
-      (onInsertTextToComposer && doc && !doc.imageDataUrl && doc.content.trim()) ||
+      (onInsertTextToComposer && doc && !isRasterImage && doc.content.trim()) ||
       onOpenWebShare ||
       supportsToggle ||
       mode === 'source',
@@ -317,7 +325,7 @@ export function ArtifactFileViewer({
             </div>
           </div>
           <div className="artifact-viewer-utility-actions">
-            {doc && !doc.imageDataUrl && (
+            {doc && !isRasterImage && (!isSvgDoc || doc.content.length > 0) && (
               <Tooltip content={copied ? '已复制' : '复制内容'}>
                 <button
                   type="button"
@@ -392,7 +400,7 @@ export function ArtifactFileViewer({
                   </button>
                 </Tooltip>
               )}
-              {onInsertTextToComposer && doc && !doc.imageDataUrl && doc.content.trim() && (
+              {onInsertTextToComposer && doc && !isRasterImage && doc.content.trim() && (
                 <Tooltip content="将正文直接插入当前输入框">
                   <button
                     type="button"
@@ -475,7 +483,7 @@ export function ArtifactFileViewer({
               重试
             </button>
           </div>
-        ) : result.imageDataUrl ? (
+        ) : isRasterImage && result.imageDataUrl ? (
           <div className="file-image-preview">
             <PanZoomImageViewer src={result.imageDataUrl} alt={title} />
           </div>
@@ -494,9 +502,9 @@ export function ArtifactFileViewer({
               </WorkerPoolContextProvider>
             )}
           </div>
-        ) : isSvgDoc && svgBlobUrl ? (
+        ) : isSvgDoc && (result.imageDataUrl || svgBlobUrl) ? (
           <div className="file-image-preview">
-            <PanZoomImageViewer src={svgBlobUrl} alt={title} />
+            <PanZoomImageViewer src={result.imageDataUrl || svgBlobUrl!} alt={title} />
           </div>
         ) : isHtmlDoc ? (
           <div className="file-preview-status">
