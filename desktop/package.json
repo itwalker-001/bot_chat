@@ -1,6 +1,6 @@
 {
   "name": "bot-chat-desktop",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "private": true,
   "description": "Bot Chat Electron Desktop Workspace",
   "homepage": "https://github.com/itwalker-001/bot_chat",
