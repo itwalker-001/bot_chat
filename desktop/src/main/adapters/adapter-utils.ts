@@ -55,3 +55,20 @@ export async function resolveSessionCwd(
 
   return resolveLocalSessionCwd(inputCwd)
 }
+
+/**
+ * Wraps a user prompt with an explicit read-only planning directive for engines
+ * that do not expose a native protocol-level plan mode (e.g. Codex / Pi).
+ */
+export function wrapPromptForPlanMode(promptText: string): string {
+  const body = promptText.trim()
+  const directive = [
+    '<plan_mode>',
+    '当前处于【计划模式（只读分析与规划）】：',
+    '1. 仅允许只读调研代码、检索资料与分析依赖，严禁修改任何文件、创建/删除文件或执行有副作用的写命令。',
+    '2. 请结合真实代码上下文，给出清晰、结构化的实现方案（目标、涉及文件、关键改动点、边界/风险与验证计划），并在存在歧义时先向用户确认。',
+    '3. 等待用户确认或切出计划模式后再开始动手修改。',
+    '</plan_mode>',
+  ].join('\n')
+  return body ? `${directive}\n\n${body}` : directive
+}

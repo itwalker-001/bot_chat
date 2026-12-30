@@ -81,6 +81,7 @@ export function useComposerController({
   const [directMentionIndex, setDirectMentionIndex] = useState(0)
   const [selectedTargetHosts, setSelectedTargetHosts] = useState<Record<string, string[]>>({})
   const [pinnedArtifacts, setPinnedArtifacts] = useState<Record<string, ArtifactRef[]>>({})
+  const [planModes, setPlanModes] = useState<Record<string, boolean>>({})
   const [sendWarning, setSendWarning] = useState('')
 
   const groupInputRef = useRef<HTMLTextAreaElement>(null)
@@ -108,10 +109,19 @@ export function useComposerController({
     setPendingAttachments(omitClosed)
     setPickedElements(omitClosed)
     setSelectedTargetHosts(omitClosed)
+    setPlanModes(omitClosed)
     for (const id of idSet) {
       delete inputHistoryCursorsRef.current[id]
       delete directInputRefs.current[id]
     }
+  }, [])
+
+  const togglePlanMode = useCallback((key: string) => {
+    setPlanModes((prev) => ({ ...prev, [key]: !prev[key] }))
+  }, [])
+
+  const setPlanMode = useCallback((key: string, enabled: boolean) => {
+    setPlanModes((prev) => (Boolean(prev[key]) === enabled ? prev : { ...prev, [key]: enabled }))
   }, [])
 
   const pinArtifactForHandoff = useCallback((groupId: string, artifact: ArtifactRef) => {
@@ -550,6 +560,7 @@ export function useComposerController({
         ? selectedContextMessageIds[conversation.id]
         : undefined
     setSendWarning('')
+    const isPlanMode = Boolean(planModes[key])
     useWorkspaceStore.getState().enqueueMessage({
       conversationId: conversation.id,
       projectId: effectiveProjectId,
@@ -560,6 +571,7 @@ export function useComposerController({
       pinnedArtifacts: conversation.kind === 'group' ? pinnedArtifacts[conversation.id] : undefined,
       attachments: attachments.length ? attachments : undefined,
       targetHostIds: targetHostIds.length ? targetHostIds : undefined,
+      ...(isPlanMode ? { planMode: true } : {}),
     })
     if (conversation.kind === 'group') {
       setPinnedArtifacts((prev) => ({ ...prev, [conversation.id]: [] }))
@@ -636,6 +648,9 @@ export function useComposerController({
     setDirectMentionIndex,
     selectedTargetHosts,
     pinnedArtifacts,
+    planModes,
+    togglePlanMode,
+    setPlanMode,
     sendWarning,
     setSendWarning,
     groupInputRef,

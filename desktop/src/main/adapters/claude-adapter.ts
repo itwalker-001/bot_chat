@@ -600,6 +600,8 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
     if (input.historyPath) args.push('--add-dir', path.dirname(input.historyPath))
     if (input.readOnlyQuestion) {
       args.push('--tools', 'Read,Grep,Glob', '--strict-mcp-config', '--no-session-persistence', '--permission-mode', 'dontAsk')
+    } else if (input.planMode) {
+      args.push('--permission-mode', 'plan')
     } else if (mode === 'allow-all') {
       args.push('--dangerously-skip-permissions')
     } else {

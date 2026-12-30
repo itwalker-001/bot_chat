@@ -387,15 +387,17 @@ export function sendMessage(db: Database.Database, host: HostConfig, input: Send
     ? input.attachments.map(({ previewDataUrl: _p, ...rest }) => rest)
     : undefined
   const storedTargetHosts = input.targetHosts?.length ? input.targetHosts : undefined
+  const storedLabel = input.planMode ? '计划模式' : null
   db.prepare(`
     INSERT INTO messages(id, conversation_id, tab_id, sender, text, time_label, label, routes_json, tools_json, approval_json, attachments_json, target_hosts_json, created_at)
-    VALUES (?, ?, ?, 'me', ?, ?, NULL, ?, NULL, NULL, ?, ?, ?)
+    VALUES (?, ?, ?, 'me', ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
   `).run(
     id,
     input.conversationId,
     input.tabId ?? null,
     input.text,
     time,
+    storedLabel,
     routes ? JSON.stringify(routes) : null,
     storedAttachments ? JSON.stringify(storedAttachments) : null,
     storedTargetHosts ? JSON.stringify(storedTargetHosts) : null,
@@ -443,6 +445,8 @@ export function sendMessage(db: Database.Database, host: HostConfig, input: Send
     sender: 'me',
     text: input.text,
     time,
+    ...(storedLabel ? { label: storedLabel } : {}),
+    ...(input.planMode ? { planMode: true } : {}),
     routes,
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(storedTargetHosts ? { targetHosts: storedTargetHosts } : {}),

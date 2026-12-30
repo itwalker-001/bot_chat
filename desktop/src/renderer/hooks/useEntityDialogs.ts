@@ -113,7 +113,7 @@ export function useEntityDialogs({
     if (!botId) return
     setSkillsLoading(true)
     try {
-      const res = await window.desktopApi.workspace.listBotSkills(botId)
+      const res = await window.desktopApi.workspace.listBotSkills(botId, { syncRemote: true })
       setBotSkills(res)
       setBotSkillsById((prev) => ({ ...prev, [botId]: res.skills }))
     } catch {
@@ -128,7 +128,7 @@ export function useEntityDialogs({
       if (!botId || botSkillsById[botId] !== undefined || botSkillsInFlightRef.current.has(botId)) return
       botSkillsInFlightRef.current.add(botId)
       void window.desktopApi.workspace
-        .listBotSkills(botId)
+        .listBotSkills(botId, { syncRemote: false })
         .then((res) => {
           setBotSkillsById((prev) => ({ ...prev, [botId]: res.skills }))
         })
@@ -146,6 +146,12 @@ export function useEntityDialogs({
     setBotSkillsById({})
     botSkillsInFlightRef.current.clear()
   }, [activeHostId])
+
+  useEffect(() => {
+    if (activeBotId && people[activeBotId]) {
+      ensureBotSkillsLoaded(activeBotId)
+    }
+  }, [activeBotId, activeHostId, people, ensureBotSkillsLoaded])
 
   useEffect(() => {
     if ((showMembers || skillsModalOpen) && activeBotId && people[activeBotId]) {

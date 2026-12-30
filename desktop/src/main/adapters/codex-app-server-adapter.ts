@@ -14,6 +14,7 @@ import {
   needsRemoteHomeExpansion,
   resolveLocalSessionCwd,
   resolveSessionCwd,
+  wrapPromptForPlanMode,
 } from './adapter-utils'
 import {
   SessionNotReadyError,
@@ -306,6 +307,10 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     ).rawModelId
   }
 
+  protected override supportsDynamicPlanMode(): boolean {
+    return true
+  }
+
   protected override async dispatchPrompt(session: ManagedSession, input: AdapterSendInput, runId: string): Promise<void> {
     const state = this.state(session)
     if (!state.threadId) {
@@ -314,8 +319,9 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
     const effectiveModel = this.resolveRawModel(input)
     state.started.clear()
     state.textItems.clear()
+    const rawPrompt = input.planMode ? wrapPromptForPlanMode(input.promptText) : input.promptText
     const text = !state.systemInjected && input.systemPrompt?.trim()
-      ? `<system_context>\n${input.systemPrompt.trim()}\n</system_context>\n\n${input.promptText}` : input.promptText
+      ? `<system_context>\n${input.systemPrompt.trim()}\n</system_context>\n\n${rawPrompt}` : rawPrompt
     state.systemInjected = true
     const blocks: Array<Record<string, unknown>> = [{ type: 'text', text }]
     for (const att of input.attachments ?? []) {
@@ -327,14 +333,15 @@ export class CodexAppServerAdapter extends CodexBaseAdapter {
       }
     }
     session.emit({ type: 'turn_start', runId })
-    const unrestricted = !input.readOnlyQuestion && input.toolPolicy?.mode === 'allow-all'
+    const readOnlyTurn = Boolean(input.readOnlyQuestion || input.planMode)
+    const unrestricted = !readOnlyTurn && input.toolPolicy?.mode === 'allow-all'
     try {
       const response = record(await this.request(session, 'turn/start', {
         threadId: state.threadId, input: blocks,
         ...(effectiveModel ? { model: effectiveModel } : {}),
         ...(input.thinkingLevel ? { effort: input.thinkingLevel } : {}),
-        approvalPolicy: unrestricted || input.readOnlyQuestion ? 'never' : 'on-request',
-        ...(!unrestricted && !input.readOnlyQuestion ? { approvalsReviewer: 'user' } : {}),
+        approvalPolicy: unrestricted || readOnlyTurn ? 'never' : 'on-request',
+        ...(!unrestricted && !readOnlyTurn ? { approvalsReviewer: 'user' } : {}),
         sandboxPolicy: unrestricted ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
       }, 30_000))
       if (session.activeRunId === runId) state.turnId = str(record(response.turn).id) || str(response.turnId)

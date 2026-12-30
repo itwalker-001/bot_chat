@@ -62,6 +62,8 @@ export interface AdapterSendInput {
   promptText: string
   /** Isolated one-shot question; adapters must enforce read-only execution. */
   readOnlyQuestion?: boolean
+  /** Read-only planning mode; adapters must prevent write operations and ask for a plan. */
+  planMode?: boolean
   historyPath?: string
   attachments?: MessageAttachment[]
   externalSessionId?: string
@@ -135,6 +137,7 @@ export interface ManagedSession {
   model?: string
   routeKey?: string
   thinkingLevel?: ThinkingLevel
+  planMode?: boolean
   policySignature: string
   agentProxyUrl?: string
   remoteNoProxy?: string
@@ -692,6 +695,8 @@ export abstract class BaseAgentAdapter implements PoolManagedAdapter {
       this.getCapabilities().hotModelSwitch ||
       input.model === undefined ||
       input.model === session.model
+    const planModeMatches =
+      this.supportsDynamicPlanMode() || Boolean(session.planMode) === Boolean(input.planMode)
     return (
       session.cwd === input.cwd &&
       session.policySignature === policySignature &&
@@ -699,7 +704,8 @@ export abstract class BaseAgentAdapter implements PoolManagedAdapter {
       session.remoteNoProxy === remoteNoProxy &&
       session.routeKey === routeKey &&
       session.thinkingLevel === (input.thinkingLevel ?? '') &&
-      modelMatches
+      modelMatches &&
+      planModeMatches
     )
   }
 
@@ -749,7 +755,24 @@ export abstract class BaseAgentAdapter implements PoolManagedAdapter {
           throw err
         }
       }
-      return { session: existing, reused: true }
+      const desiredPlanMode = Boolean(input.planMode)
+      if (this.supportsDynamicPlanMode() && Boolean(existing.planMode) !== desiredPlanMode) {
+        try {
+          existing.diagnostics?.push({
+            level: 'info',
+            kind: 'lifecycle',
+            summary: `热切换模式: ${existing.planMode ? 'plan' : 'normal'} -> ${desiredPlanMode ? 'plan' : 'normal'}`,
+          })
+          await this.dispatchSetPlanMode(existing, desiredPlanMode)
+          existing.planMode = desiredPlanMode
+          return { session: existing, reused: true }
+        } catch {
+          // Fall back to recreating the session with externalSessionId preserved.
+          await this.disposeSession(input.sessionKey)
+        }
+      } else {
+        return { session: existing, reused: true }
+      }
     }
 
     if (existing) {
@@ -798,6 +821,7 @@ export abstract class BaseAgentAdapter implements PoolManagedAdapter {
       model: input.model,
       routeKey,
       thinkingLevel: input.thinkingLevel ?? '',
+      planMode: Boolean(input.planMode),
       policySignature,
       agentProxyUrl,
       remoteNoProxy,
@@ -1225,6 +1249,12 @@ export abstract class BaseAgentAdapter implements PoolManagedAdapter {
     const msg = err instanceof Error ? err.message : String(err)
     return /EPIPE|write after end|stream destroyed|进程已退出|会话已关闭|会话尚未就绪|broken pipe/i.test(msg)
   }
+
+  protected supportsDynamicPlanMode(): boolean {
+    return false
+  }
+
+  protected async dispatchSetPlanMode(_session: ManagedSession, _planMode: boolean): Promise<void> {}
 
   protected supportsManualCompact(): boolean {
     return false

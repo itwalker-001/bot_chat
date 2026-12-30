@@ -8,6 +8,7 @@ import { estimateTextTokens } from '../../shared/context-usage'
 import type { AdapterCapabilities, AdapterHealth, ModelOption } from '../../shared/events'
 import type { EngineId, HostConfig, InteractionOption } from '../../shared/types'
 import { expandTilde, resolveExecutable, resolveLoginShellPath, unwrapWindowsCmdShim } from '../runtime/path-resolver'
+import { wrapPromptForPlanMode } from './adapter-utils'
 import {
   BaseAgentAdapter,
   shellQuote,
@@ -477,6 +478,8 @@ export class PiAdapter extends BaseAgentAdapter {
     const args: string[] = ['--mode', 'rpc']
     if (input.readOnlyQuestion) {
       args.push('--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--tools', 'read,grep,find,ls')
+    } else if (input.planMode) {
+      args.push('--tools', 'read,grep,find,ls')
     }
     const policy = input.toolPolicy ?? {
       mode: 'allow-read-ask-write' as const,
@@ -653,9 +656,10 @@ export class PiAdapter extends BaseAgentAdapter {
       }
     }
     input.signal?.throwIfAborted()
+    const rawMessage = input.promptText || '请查看附件内容。'
     const payload: Record<string, unknown> = {
       type: 'prompt',
-      message: input.promptText || '请查看附件内容。',
+      message: input.planMode ? wrapPromptForPlanMode(rawMessage) : rawMessage,
     }
     const imageAtts = (input.attachments ?? []).filter((a) => a.kind === 'image' && a.path && fs.existsSync(a.path))
     if (imageAtts.length > 0) {

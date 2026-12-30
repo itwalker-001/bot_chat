@@ -143,8 +143,9 @@ export class ChatOrchestrator {
     userText: string
     attachments?: MessageAttachment[]
     targetHostIds?: string[]
+    planMode?: boolean
   }): Promise<{ assistantMessage: Message; sessionKey: string }> {
-    const { host: storageHost, conversationId, projectId, botId, tabId, userMessageId, userText, attachments, targetHostIds } = input
+    const { host: storageHost, conversationId, projectId, botId, tabId, userMessageId, userText, attachments, targetHostIds, planMode } = input
     const bot = await this.hostStore.getBot(storageHost, botId)
     if (!bot) throw new Error(`Bot not found: ${botId}`)
 
@@ -268,6 +269,7 @@ export class ChatOrchestrator {
       installedSkills,
       toolPolicy: bot.toolPolicy,
       guardExtensionPath,
+      planMode,
       sessionKey,
       assistantMessage,
     })
@@ -284,8 +286,9 @@ export class ChatOrchestrator {
     attachments?: MessageAttachment[]
     targetHostIds?: string[]
     sourceMessageId?: string
+    planMode?: boolean
   }): Promise<{ assistantMessages: Message[]; sessionKeys: Record<string, string> }> {
-    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, targetHostIds, sourceMessageId } = input
+    const { host: storageHost, groupId, groupName, triggerText, routes, attachments, targetHostIds, sourceMessageId, planMode } = input
     const groupConv = await this.hostStore.getConversation(storageHost, groupId)
     const effectiveProjectId = groupConv?.projectId ?? (await this.hostStore.getActiveProjectId(storageHost))
     const project = await this.hostStore.getProject(storageHost, effectiveProjectId)
@@ -386,6 +389,7 @@ export class ChatOrchestrator {
         installedSkills,
         toolPolicy: bot.toolPolicy,
         guardExtensionPath,
+        planMode,
         sessionKey,
         assistantMessage,
       })
@@ -423,6 +427,7 @@ export class ChatOrchestrator {
     installedSkills?: InstalledBotSkill[]
     toolPolicy?: import('../../shared/types').ToolPermissionPolicy
     guardExtensionPath?: string
+    planMode?: boolean
     sessionKey: string
     assistantMessage: Message
   }): void {
@@ -455,6 +460,7 @@ export class ChatOrchestrator {
       installedSkills,
       toolPolicy,
       guardExtensionPath,
+      planMode,
       sessionKey,
       assistantMessage,
     } = params
@@ -663,6 +669,7 @@ export class ChatOrchestrator {
           skillsDir,
           toolPolicy,
           guardExtensionPath,
+          planMode,
           signal,
         },
         onEvent,

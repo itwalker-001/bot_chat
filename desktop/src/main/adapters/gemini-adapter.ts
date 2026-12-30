@@ -144,6 +144,7 @@ interface GeminiSessionConfig {
 
 interface GeminiAcpState {
   sessionId: string
+  permissionMode: 'allow-all' | 'allow-read-ask-write' | 'ask'
   systemInjected: boolean
   nextRpcId: number
   pendingClientRpc: Map<
@@ -433,7 +434,10 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
 
     const permissionMode = input.toolPolicy?.mode ?? 'allow-read-ask-write'
-    args.push('--approval-mode', input.readOnlyQuestion ? 'plan' : permissionMode === 'allow-all' ? 'yolo' : 'default')
+    args.push(
+      '--approval-mode',
+      input.readOnlyQuestion || input.planMode ? 'plan' : permissionMode === 'allow-all' ? 'yolo' : 'default',
+    )
     if (input.historyPath) args.push('--include-directories', path.dirname(input.historyPath))
 
     this.pendingConfigs.set(input.sessionKey, {
@@ -454,6 +458,7 @@ export class GeminiAdapter extends BaseAgentAdapter {
   private createAcpState(session: ManagedSession): GeminiAcpState {
     const state: GeminiAcpState = {
       sessionId: '',
+      permissionMode: 'allow-read-ask-write',
       systemInjected: false,
       nextRpcId: 1,
       pendingClientRpc: new Map(),
@@ -595,10 +600,11 @@ export class GeminiAdapter extends BaseAgentAdapter {
     }
 
     state.sessionId = acpSessionId
+    state.permissionMode = config?.permissionMode ?? 'allow-read-ask-write'
     session.externalSessionId = acpSessionId
     session.emit({ type: 'session_ready', externalSessionId: acpSessionId })
 
-    if (input.readOnlyQuestion) {
+    if (input.readOnlyQuestion || input.planMode) {
       await this.sendAcpRequest(session, 'session/set_mode', { sessionId: acpSessionId, modeId: 'plan' }, 10_000)
     } else if (config?.permissionMode === 'allow-all') {
       await this.sendAcpRequest(
@@ -621,6 +627,19 @@ export class GeminiAdapter extends BaseAgentAdapter {
   override async disposeSession(sessionKey: string): Promise<void> {
     this.pendingConfigs.delete(sessionKey)
     await super.disposeSession(sessionKey)
+  }
+
+  protected override supportsDynamicPlanMode(): boolean {
+    return true
+  }
+
+  protected override async dispatchSetPlanMode(session: ManagedSession, planMode: boolean): Promise<void> {
+    const state = this.acpStates.get(session)
+    if (!state?.sessionId) {
+      throw new SessionNotReadyError('Gemini ACP 会话尚未就绪')
+    }
+    const modeId = planMode ? 'plan' : state.permissionMode === 'allow-all' ? 'yolo' : 'default'
+    await this.sendAcpRequest(session, 'session/set_mode', { sessionId: state.sessionId, modeId }, 10_000)
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {

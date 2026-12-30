@@ -102,6 +102,8 @@ export interface DirectChatPaneProps {
   pendingAttachments: Record<string, MessageAttachment[]>
   pickedElements: Record<string, Array<PickedWebElement & { id: string }>>
   selectedTargetHosts: Record<string, string[]>
+  planModes: Record<string, boolean>
+  togglePlanMode: (key: string) => void
   directMentionTabId: string | null
   setDirectMentionTabId: Dispatch<SetStateAction<string | null>>
   directMentionIndex: number
@@ -228,6 +230,8 @@ export function DirectChatPane({
   pendingAttachments,
   pickedElements,
   selectedTargetHosts,
+  planModes,
+  togglePlanMode,
   directMentionTabId,
   setDirectMentionTabId,
   directMentionIndex,
@@ -711,9 +715,11 @@ export function DirectChatPane({
             }}
             ariaLabel={`在 ${tab.title} 输入消息`}
             placeholder={
-              simpleMode
-                ? '输入消息，@ 引用技能或文件…'
-                : `在「${tab.title}」发送消息给 ${bot.name}，输入 @ 关联技能、主机或记忆...`
+              planModes[tab.id]
+                ? '计划模式：描述需求，仅只读分析并输出实现方案，不修改文件…'
+                : simpleMode
+                  ? '输入消息，@ 引用技能或文件…'
+                  : `在「${tab.title}」发送消息给 ${bot.name}，输入 @ 关联技能、主机或记忆...`
             }
             value={tabDraft}
             onChange={(value) => {
@@ -758,6 +764,11 @@ export function DirectChatPane({
               ) {
                 return
               }
+              if (e.key === 'Tab' && e.shiftKey && !e.nativeEvent.isComposing && directMentionItems.length === 0) {
+                e.preventDefault()
+                togglePlanMode(tab.id)
+                return
+              }
               if (e.key === 'Escape') {
                 if (isBtw && !e.nativeEvent.isComposing) {
                   e.preventDefault()
@@ -788,6 +799,8 @@ export function DirectChatPane({
               />
             }
             onPickAttachments={() => void handlePickComposerAttachments(tab.id)}
+            planMode={Boolean(planModes[tab.id])}
+            onTogglePlanMode={() => togglePlanMode(tab.id)}
             actionsSlot={
               <>
                 <BtwButton btw={btw} tabId={tab.id} />

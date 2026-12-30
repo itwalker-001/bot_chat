@@ -222,6 +222,8 @@ export interface SendMessageInput {
   attachments?: MessageAttachment[]
   targetHostIds?: string[]
   targetHosts?: MessageTargetHost[]
+  /** When true, run the turn in read-only planning mode across all engines. */
+  planMode?: boolean
 }
 
 export interface SaveAttachmentInput {
@@ -677,7 +679,7 @@ export interface DesktopApi {
     }): Promise<Message | null>
     writeBotDoc(botId: string, kind: 'soul' | 'memory', content: string): Promise<void>
     onBotDocChanged(cb: (ev: BotDocChangedEvent) => void): () => void
-    listBotSkills(botId: string): Promise<BotSkillsResult>
+    listBotSkills(botId: string, opts?: { syncRemote?: boolean }): Promise<BotSkillsResult>
     removeBotSkill(botId: string, skillPath: string): Promise<BotSkillsResult>
     openBotSkillsDir(botId: string): Promise<void>
     listGlobalSkills(): Promise<GlobalSkillsResult>

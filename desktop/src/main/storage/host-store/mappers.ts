@@ -195,6 +195,7 @@ export function mapMessageRow(
     text: String(r.text),
     time: String(r.time_label),
     label: r.label ? String(r.label) : undefined,
+    ...(r.label === '计划模式' ? { planMode: true } : {}),
     sourceMessageId: r.source_message_id ? String(r.source_message_id) : undefined,
     failed: Boolean(r.failed),
     routes: safeJson(r.routes_json as string | null),

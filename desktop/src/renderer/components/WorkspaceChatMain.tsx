@@ -223,6 +223,8 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
       pendingAttachments={composer.pendingAttachments}
       pickedElements={composer.pickedElements}
       selectedTargetHosts={composer.selectedTargetHosts}
+      planModes={composer.planModes}
+      togglePlanMode={composer.togglePlanMode}
       directMentionTabId={composer.directMentionTabId}
       setDirectMentionTabId={composer.setDirectMentionTabId}
       directMentionIndex={composer.directMentionIndex}
@@ -492,6 +494,8 @@ export function WorkspaceChatMain(props: WorkspaceChatMainProps) {
                 pendingAttachments={composer.pendingAttachments}
                 pickedElements={composer.pickedElements}
                 selectedTargetHosts={composer.selectedTargetHosts}
+                planModes={composer.planModes}
+                togglePlanMode={composer.togglePlanMode}
                 pinnedArtifacts={composer.pinnedArtifacts}
                 selectedContextMessageIds={composer.selectedContextMessageIds}
                 setSelectedContextMessageIds={composer.setSelectedContextMessageIds}

@@ -114,7 +114,7 @@ const desktopApi: DesktopApi = {
       ipcRenderer.on(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, listener)
       return () => ipcRenderer.removeListener(IPC_CHANNELS.WORKSPACE_DOC_CHANGED, listener)
     },
-    listBotSkills: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, botId),
+    listBotSkills: (botId, opts) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, botId, opts),
     removeBotSkill: (botId, skillPath) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_REMOVE_SKILL, botId, skillPath),
     openBotSkillsDir: (botId) => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_OPEN_SKILLS_DIR, botId),
     listGlobalSkills: () => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_LIST_GLOBAL_SKILLS),

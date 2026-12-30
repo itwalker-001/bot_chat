@@ -204,10 +204,6 @@ export default function App() {
     setExpandedArtifactIds((p) => ({ ...p, [aid]: !p[aid] }))
   }, [])
 
-  const handleResolveApproval = useCallback((mid: string, dec: 'approved' | 'rejected' | InteractionResolution) => {
-    void useWorkspaceStore.getState().resolveApproval(mid, dec)
-  }, [])
-
   const handleNoopPinArtifact = useCallback(() => {}, [])
   const handleNoopUnpinArtifact = useCallback(() => {}, [])
   const emptyArtifacts = useMemo<ArtifactRef[]>(() => [], [])
@@ -314,6 +310,30 @@ export default function App() {
     resolveGroupModel,
     btwAsk: btw.ask,
   })
+
+  const handleResolveApproval = useCallback(
+    (mid: string, dec: 'approved' | 'rejected' | InteractionResolution) => {
+      const state = useWorkspaceStore.getState()
+      let msg: (typeof state.messagesByBucket)[string][number] | undefined
+      for (const bucket of Object.values(state.messagesByBucket)) {
+        const found = bucket.find((m) => m.id === mid)
+        if (found) {
+          msg = found
+          break
+        }
+      }
+      const isApproved =
+        dec === 'approved' ||
+        (typeof dec === 'object' &&
+          dec.kind === 'option' &&
+          (dec.optionId === 'approve' || dec.optionId === 'allow'))
+      if (msg && isApproved && msg.approval?.tool === 'ExitPlanMode') {
+        composer.setPlanMode(msg.tabId || msg.conversationId, false)
+      }
+      void state.resolveApproval(mid, dec)
+    },
+    [composer.setPlanMode],
+  )
 
   const projectBots = useMemo(
     () => projectBotIds.map((id) => people[id]).filter((p): p is Person => Boolean(p && p.id !== 'me')),

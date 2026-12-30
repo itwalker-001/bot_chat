@@ -148,6 +148,7 @@ interface AgySessionConfig {
 
 interface AcpSessionState {
   sessionId: string
+  permissionMode: 'allow-all' | 'allow-read-ask-write' | 'ask'
   supportsSystemPromptAppend: boolean
   systemInjected: boolean
   nextRpcId: number
@@ -628,7 +629,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     if (input.historyPath) args.push('--add-dir', path.dirname(input.historyPath))
     if (input.readOnlyQuestion) {
       args.push('--sandbox')
-    } else if (permissionMode === 'allow-all') {
+    } else if (!input.planMode && permissionMode === 'allow-all') {
       args.push('--dangerously-skip-permissions')
     }
 
@@ -671,6 +672,7 @@ export class AgyAdapter extends BaseAgentAdapter {
   private createAcpState(session: ManagedSession): AcpSessionState {
     const state: AcpSessionState = {
       sessionId: '',
+      permissionMode: 'allow-read-ask-write',
       supportsSystemPromptAppend: false,
       systemInjected: false,
       nextRpcId: 1,
@@ -878,6 +880,7 @@ export class AgyAdapter extends BaseAgentAdapter {
     }
 
     state.sessionId = acpSessionId
+    state.permissionMode = config?.permissionMode ?? 'allow-read-ask-write'
     if (state.supportsSystemPromptAppend && config?.systemPrompt) {
       state.systemInjected = true
     }
@@ -886,7 +889,7 @@ export class AgyAdapter extends BaseAgentAdapter {
 
     // Configure permission mode on ACP session.
     // Note: `accept-edits` auto-approves file edits, so both interactive modes must use `default`.
-    if (input.readOnlyQuestion) {
+    if (input.readOnlyQuestion || input.planMode) {
       // Never silently fall back to the project's default permissions.
       await this.sendAcpRequest(session, 'session/set_mode', { sessionId: acpSessionId, modeId: 'plan' }, 10_000)
     } else if (config?.permissionMode === 'allow-read-ask-write' || config?.permissionMode === 'ask') {
@@ -920,6 +923,19 @@ export class AgyAdapter extends BaseAgentAdapter {
   override async disposeSession(sessionKey: string): Promise<void> {
     this.pendingSessionConfigs.delete(sessionKey)
     await super.disposeSession(sessionKey)
+  }
+
+  protected override supportsDynamicPlanMode(): boolean {
+    return true
+  }
+
+  protected override async dispatchSetPlanMode(session: ManagedSession, planMode: boolean): Promise<void> {
+    const state = this.acpStates.get(session)
+    if (!state?.sessionId) {
+      throw new SessionNotReadyError('Antigravity ACP 会话尚未就绪')
+    }
+    const modeId = planMode ? 'plan' : state.permissionMode === 'allow-all' ? 'bypass' : 'default'
+    await this.sendAcpRequest(session, 'session/set_mode', { sessionId: state.sessionId, modeId }, 10_000)
   }
 
   protected override async dispatchSetModel(session: ManagedSession, _model: string): Promise<void> {

@@ -1,5 +1,5 @@
 import type { ClipboardEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import { ArrowUp, ArrowUpRight, ListPlus, Paperclip, Square, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Compass, ListPlus, Paperclip, Square, X } from 'lucide-react'
 import { Tooltip } from './Tooltip'
 
 export interface ChatComposerProps {
@@ -24,6 +24,8 @@ export interface ChatComposerProps {
   onDragOverChange?: (over: boolean) => void
   onDropFiles?: (files: File[]) => void
   onPickAttachments?: () => void
+  planMode?: boolean
+  onTogglePlanMode?: () => void
   showStop?: boolean
   stopTooltip?: string
   onStop?: () => void
@@ -56,6 +58,8 @@ export function ChatComposer({
   onDragOverChange,
   onDropFiles,
   onPickAttachments,
+  planMode = false,
+  onTogglePlanMode,
   showStop = false,
   stopTooltip = '停止生成 (Esc)',
   onStop,
@@ -89,7 +93,7 @@ export function ChatComposer({
       )}
       {beforeComposer}
       <div
-        className={`composer ${isDragOver ? 'is-drag-over' : ''}`}
+        className={`composer ${isDragOver ? 'is-drag-over' : ''} ${planMode ? 'is-plan-mode' : ''}`}
         onDragOver={
           onDropFiles
             ? (e) => {
@@ -135,6 +139,23 @@ export function ChatComposer({
                   onClick={onPickAttachments}
                 >
                   <Paperclip size={15} />
+                </button>
+              </Tooltip>
+            )}
+            {onTogglePlanMode && (
+              <Tooltip
+                content={planMode ? '已开启计划模式（Shift+Tab 退出）' : '计划模式（Shift+Tab 切换）'}
+                description="仅只读调研代码并输出实现方案，拦截写操作；关闭后即可按方案继续执行。"
+              >
+                <button
+                  type="button"
+                  className={`composer-plan-btn ${planMode ? 'is-active' : ''}`}
+                  aria-label="切换计划模式"
+                  aria-pressed={planMode}
+                  onClick={onTogglePlanMode}
+                >
+                  <Compass size={14} />
+                  <span>计划</span>
                 </button>
               </Tooltip>
             )}

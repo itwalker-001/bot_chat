@@ -20,6 +20,7 @@ export { MessageExtras } from './MessageExtras'
 import { DocumentImage } from './DocumentImage'
 import {
   Check,
+  Compass,
   Copy,
   FileText,
   Layers,
@@ -407,9 +408,18 @@ export const MessageBubble = memo(function MessageBubble({
 
   if (isMine) {
     const hasText = Boolean(message.text.trim())
+    const isPlanMsg = Boolean(message.planMode || message.label === '计划模式')
     return (
       <div className="bubble-wrap">
         <div className="bubble bubble-md">
+          {isPlanMsg ? (
+            <div className="msg-plan-badge-row">
+              <span className="msg-plan-badge">
+                <Compass size={11} />
+                <span>计划模式</span>
+              </span>
+            </div>
+          ) : null}
           {message.targetHosts?.length ? (
             <div className="msg-target-hosts" aria-label="临时授权目标主机">
               {message.targetHosts.map((host) => (

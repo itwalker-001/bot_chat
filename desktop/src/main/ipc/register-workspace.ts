@@ -165,6 +165,7 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
         userText: input.text,
         attachments: input.attachments,
         targetHostIds: input.targetHostIds,
+        planMode: input.planMode,
       })
       return {
         userMessage,
@@ -184,6 +185,7 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
         attachments: input.attachments,
         targetHostIds: input.targetHostIds,
         sourceMessageId: userMessage.id,
+        planMode: input.planMode,
       })
       return { userMessage, assistantMessages, sessionKeys }
     }
@@ -224,6 +226,7 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
         routes: [route],
         attachments: original.attachments,
         sourceMessageId: original.id,
+        planMode: original.planMode,
       })
       const assistantMessage = assistantMessages[0]
       if (!assistantMessage) throw new Error('目标 Bot 不可用')
@@ -296,14 +299,53 @@ export function registerWorkspaceIpcHandlers(ctx: IpcRegisterContext): void {
     return remoteSkillsDirLabel
   }
 
-  ipcMain.handle(IPC_CHANNELS.WORKSPACE_LIST_SKILLS, async (_ev, botId: string) => {
-    const host = getStorageHost()
-    const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
-    const remoteHosts = await resolveBotRemoteHosts(host, botId)
-    const remoteSkillsDir = await pullRemoteBotSkills(remoteHosts, botId, skillsDir)
-    const skills = fileStore.listBotSkills(host.id, botId)
-    return { skillsDir, remoteSkillsDir, skills }
-  })
+  const remoteSkillsPullAt = new Map<string, number>()
+  const remoteSkillsPullInFlight = new Set<string>()
+  const REMOTE_SKILLS_SYNC_TTL_MS = 60_000
+
+  function triggerBackgroundRemoteSkillsSync(host: HostConfig, botId: string, skillsDir: string): void {
+    const syncKey = `${host.id}:${botId}`
+    const now = Date.now()
+    if (
+      remoteSkillsPullInFlight.has(syncKey) ||
+      now - (remoteSkillsPullAt.get(syncKey) ?? 0) < REMOTE_SKILLS_SYNC_TTL_MS
+    ) {
+      return
+    }
+    remoteSkillsPullInFlight.add(syncKey)
+    void (async () => {
+      try {
+        const remoteHosts = await resolveBotRemoteHosts(host, botId)
+        if (remoteHosts.length > 0) {
+          await pullRemoteBotSkills(remoteHosts, botId, skillsDir)
+        }
+        remoteSkillsPullAt.set(syncKey, Date.now())
+      } catch {
+        // Non-fatal background sync
+      } finally {
+        remoteSkillsPullInFlight.delete(syncKey)
+      }
+    })()
+  }
+
+  ipcMain.handle(
+    IPC_CHANNELS.WORKSPACE_LIST_SKILLS,
+    async (_ev, botId: string, opts?: { syncRemote?: boolean }) => {
+      const host = getStorageHost()
+      const skillsDir = fileStore.getBotSkillsDir(host.id, botId)
+      const syncRemote = opts?.syncRemote !== false
+      if (!syncRemote) {
+        const skills = fileStore.listBotSkills(host.id, botId)
+        triggerBackgroundRemoteSkillsSync(host, botId, skillsDir)
+        return { skillsDir, skills }
+      }
+      const remoteHosts = await resolveBotRemoteHosts(host, botId)
+      const remoteSkillsDir = await pullRemoteBotSkills(remoteHosts, botId, skillsDir)
+      remoteSkillsPullAt.set(`${host.id}:${botId}`, Date.now())
+      const skills = fileStore.listBotSkills(host.id, botId)
+      return { skillsDir, remoteSkillsDir, skills }
+    },
+  )
 
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_REMOVE_SKILL, async (_ev, botId: string, skillPath: string) => {
     const host = getStorageHost()

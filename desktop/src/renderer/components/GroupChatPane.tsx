@@ -84,6 +84,8 @@ export interface GroupChatPaneProps {
   pendingAttachments: Record<string, MessageAttachment[]>
   pickedElements: Record<string, Array<PickedWebElement & { id: string }>>
   selectedTargetHosts: Record<string, string[]>
+  planModes: Record<string, boolean>
+  togglePlanMode: (key: string) => void
   pinnedArtifacts: Record<string, ArtifactRef[]>
   selectedContextMessageIds: Record<string, string[]>
   setSelectedContextMessageIds: Dispatch<SetStateAction<Record<string, string[]>>>
@@ -203,6 +205,8 @@ export function GroupChatPane({
   pendingAttachments,
   pickedElements,
   selectedTargetHosts,
+  planModes,
+  togglePlanMode,
   pinnedArtifacts,
   selectedContextMessageIds,
   setSelectedContextMessageIds,
@@ -710,7 +714,11 @@ export function GroupChatPane({
           groupInputRef.current = el
         }}
         ariaLabel="输入消息"
-        placeholder="发送消息到群聊，输入 @ 提及 bot、技能或主机..."
+        placeholder={
+          planModes[conversation.id]
+            ? '计划模式：@ 提及 Bot，仅只读分析并输出实现方案，不修改文件…'
+            : '发送消息到群聊，输入 @ 提及 bot、技能或主机...'
+        }
         value={groupDraftText}
         onPaste={(e) => handleComposerPaste(conversation.id, e)}
         onChange={(val) => {
@@ -752,6 +760,11 @@ export function GroupChatPane({
               setMentionIndex(0)
             })
           ) {
+            return
+          }
+          if (e.key === 'Tab' && e.shiftKey && !e.nativeEvent.isComposing && !(mentionOpen && groupMentionItems.length > 0)) {
+            e.preventDefault()
+            togglePlanMode(conversation.id)
             return
           }
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -808,6 +821,8 @@ export function GroupChatPane({
           </>
         }
         onPickAttachments={() => void handlePickComposerAttachments(conversation.id)}
+        planMode={Boolean(planModes[conversation.id])}
+        onTogglePlanMode={() => togglePlanMode(conversation.id)}
         actionsSlot={draftMentionedBots.map((id) => {
           const bot = people[id]
           const { engine, model, thinkingLevel } = resolveGroupModel(bot)

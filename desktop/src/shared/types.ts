@@ -376,6 +376,8 @@ export interface Message {
   targetHosts?: MessageTargetHost[]
   streaming?: boolean
   statusNotice?: string
+  /** Whether this user message was sent with Plan Mode enabled. */
+  planMode?: boolean
 }
 
 export interface HostDbSnapshot {
