@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
-import { CNB_RELEASE_REPO, formatBytes } from '@shared/app-updater'
+import { CNB_RELEASE_REPO, CNB_RELEASES_PAGE_URL, GITHUB_PROJECT_URL, formatBytes } from '@shared/app-updater'
 import type { UseAppUpdaterReturn } from '../hooks/useAppUpdater'
 
 export interface AppUpdatePanelProps {
@@ -46,6 +46,7 @@ function formatCheckedTime(ts?: number): string {
 
 export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
   const [copiedCmd, setCopiedCmd] = useState(false)
+  const [linkNotice, setLinkNotice] = useState('')
   const state = updater.state
   const status = state?.status ?? 'idle'
   const currentVersion = state?.currentVersion || appVersion || '0.0.0'
@@ -74,6 +75,20 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
     }
   }
 
+  async function handleOpenLink(action: () => Promise<void>, fallbackUrl: string) {
+    setLinkNotice('')
+    try {
+      await action()
+    } catch {
+      try {
+        await navigator.clipboard.writeText(fallbackUrl)
+        setLinkNotice(`无法自动调起系统浏览器，已复制链接：${fallbackUrl}`)
+      } catch {
+        setLinkNotice(`无法自动调起系统浏览器，请手动访问：${fallbackUrl}`)
+      }
+    }
+  }
+
   return (
     <div className="update-panel">
       <div className="update-summary-card">
@@ -95,7 +110,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
           <button
             type="button"
             className="button-secondary"
-            onClick={() => void updater.openProjectPage()}
+            onClick={() => void handleOpenLink(updater.openProjectPage, GITHUB_PROJECT_URL)}
           >
             <ExternalLink size={14} />
             前往发布页
@@ -112,6 +127,13 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
         </div>
       </div>
 
+      {linkNotice && (
+        <div className="update-status-box is-warning">
+          <AlertCircle size={15} />
+          <span>{linkNotice}</span>
+        </div>
+      )}
+
       {status === 'up-to-date' && (
         <div className="update-status-box is-success">
           <CheckCircle2 size={15} />
@@ -127,7 +149,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
             <button
               type="button"
               className="text-button"
-              onClick={() => void updater.openReleasePage()}
+              onClick={() => void handleOpenLink(updater.openReleasePage, release?.htmlUrl || CNB_RELEASES_PAGE_URL)}
             >
               前往 CNB Releases 手动下载
             </button>
@@ -151,7 +173,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
             <button
               type="button"
               className="text-button update-release-link"
-              onClick={() => void updater.openReleasePage()}
+              onClick={() => void handleOpenLink(updater.openReleasePage, release.htmlUrl || CNB_RELEASES_PAGE_URL)}
             >
               CNB 查看 <ExternalLink size={12} />
             </button>
@@ -290,7 +312,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
                 <button
                   type="button"
                   className="button-primary"
-                  onClick={() => void updater.openReleasePage()}
+                  onClick={() => void handleOpenLink(updater.openReleasePage, release.htmlUrl || CNB_RELEASES_PAGE_URL)}
                 >
                   <ExternalLink size={14} /> 前往 CNB 下载
                 </button>

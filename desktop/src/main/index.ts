@@ -1,6 +1,7 @@
+import { spawn } from 'child_process'
 import fs from 'fs'
 import path from 'path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell, webContents } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, screen, session, shell, webContents } from 'electron'
 import { IPC_CHANNELS, type CaptureWebviewInput, type CaptureWebviewResult } from '../shared/ipc'
 import { encodeMessageClipboardHtml } from '../shared/message-clipboard'
 import type { MessageAttachment } from '../shared/types'
@@ -17,6 +18,12 @@ import { CliRelayStore } from './storage/cli-relay-store'
 import { BotFileStore } from './storage/file-store'
 import { LocalSqliteHostStore } from './storage/host-store'
 import { HostsRegistry, type SecretCipher } from './storage/hosts-registry'
+import {
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  WindowStateStore,
+  type PersistedWindowState,
+} from './storage/window-state'
 import { registerIpcHandlers } from './ipc/register'
 import { HtmlPreviewService } from './runtime/html-preview'
 import { ProjectArtifactsService } from './runtime/project-artifacts'
@@ -51,7 +58,72 @@ if (process.platform === 'linux' && typeof process.getuid === 'function') {
   }
 }
 
+function spawnDetachedCommand(command: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    let settled = false
+    child.once('error', (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    })
+    child.once('spawn', () => {
+      if (settled) return
+      settled = true
+      child.unref()
+      resolve()
+    })
+  })
+}
+
+async function openExternalUrl(rawUrl: string): Promise<void> {
+  if (typeof rawUrl !== 'string') return
+  const trimmed = rawUrl.trim()
+  if (!trimmed || /[\r\n]/.test(trimmed)) return
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'mailto:') {
+    return
+  }
+  const safeUrl = parsed.toString()
+  try {
+    await shell.openExternal(safeUrl, { activate: true })
+    return
+  } catch (primaryErr) {
+    console.warn('[window] shell.openExternal failed, trying OS fallback:', safeUrl, primaryErr)
+    const fallbacks: Array<[string, string[]]> =
+      process.platform === 'win32'
+        ? [
+            ['rundll32.exe', ['url.dll,FileProtocolHandler', safeUrl]],
+            ['explorer.exe', [safeUrl]],
+          ]
+        : process.platform === 'darwin'
+          ? [['open', [safeUrl]]]
+          : [['xdg-open', [safeUrl]]]
+
+    let lastErr: unknown = primaryErr
+    for (const [cmd, args] of fallbacks) {
+      try {
+        await spawnDetachedCommand(cmd, args)
+        return
+      } catch (fallbackErr) {
+        lastErr = fallbackErr
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr))
+  }
+}
+
 let mainWindow: BrowserWindow | null = null
+let flushMainWindowState: (() => void) | null = null
 
 const electronSecretCipher: SecretCipher = {
   encrypt(plain: string): string {
@@ -79,13 +151,22 @@ function resolveAppIcon(): string | undefined {
   return candidates.find((p) => fs.existsSync(p))
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(windowStateStore: WindowStateStore): BrowserWindow {
   const isMac = process.platform === 'darwin'
+  const displays = screen.getAllDisplays().map((d) => d.workArea)
+  const initialState = windowStateStore.load(displays)
+  let currentState: PersistedWindowState = { ...initialState }
+  let restored = false
+  let saveTimer: NodeJS.Timeout | null = null
+
   const win = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 920,
-    minHeight: 560,
+    width: initialState.width,
+    height: initialState.height,
+    ...(typeof initialState.x === 'number' && typeof initialState.y === 'number'
+      ? { x: initialState.x, y: initialState.y }
+      : {}),
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     frame: isMac,
     ...(isMac
@@ -106,21 +187,118 @@ function createWindow(): BrowserWindow {
     },
   })
 
+  const captureWindowState = () => {
+    if (!restored || win.isDestroyed()) return
+    const isFullScreen = win.isFullScreen()
+    const isMaximized = win.isMaximized()
+    const isMinimized = win.isMinimized()
+    if (isMinimized) return
+    if (!isFullScreen && !isMaximized) {
+      const bounds = win.getBounds()
+      if (bounds.width >= MIN_WINDOW_WIDTH && bounds.height >= MIN_WINDOW_HEIGHT) {
+        currentState = {
+          x: bounds.x,
+          y: bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+          isMaximized: false,
+          isFullScreen: false,
+        }
+        return
+      }
+    }
+    if (typeof win.getNormalBounds === 'function') {
+      const normal = win.getNormalBounds()
+      if (normal.width >= MIN_WINDOW_WIDTH && normal.height >= MIN_WINDOW_HEIGHT) {
+        currentState = {
+          x: normal.x,
+          y: normal.y,
+          width: normal.width,
+          height: normal.height,
+          isMaximized,
+          isFullScreen,
+        }
+        return
+      }
+    }
+    currentState = {
+      ...currentState,
+      isMaximized,
+      isFullScreen,
+    }
+  }
+
+  const flushWindowState = () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    captureWindowState()
+    if (restored) {
+      windowStateStore.save(currentState)
+    }
+  }
+
+  const scheduleSaveWindowState = () => {
+    if (!restored) return
+    captureWindowState()
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      windowStateStore.save(currentState)
+    }, 250)
+  }
+
+  flushMainWindowState = flushWindowState
+
   const notifyWindowState = () => {
     if (!win.isDestroyed()) {
       win.webContents.send(IPC_CHANNELS.WINDOW_STATE_CHANGED, { maximized: win.isMaximized() })
     }
   }
-  win.on('maximize', notifyWindowState)
-  win.on('unmaximize', notifyWindowState)
+  win.on('maximize', () => {
+    notifyWindowState()
+    flushWindowState()
+  })
+  win.on('unmaximize', () => {
+    notifyWindowState()
+    flushWindowState()
+  })
+  win.on('enter-full-screen', () => {
+    notifyWindowState()
+    flushWindowState()
+  })
+  win.on('leave-full-screen', () => {
+    notifyWindowState()
+    flushWindowState()
+  })
+  win.on('resize', scheduleSaveWindowState)
+  win.on('move', scheduleSaveWindowState)
+  win.on('close', flushWindowState)
+  win.on('closed', () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    if (flushMainWindowState === flushWindowState) {
+      flushMainWindowState = null
+    }
+  })
 
-  win.on('ready-to-show', () => {
+  win.once('ready-to-show', () => {
+    if (initialState.isFullScreen) {
+      win.setFullScreen(true)
+    } else if (initialState.isMaximized) {
+      win.maximize()
+    }
     win.show()
+    restored = true
+    notifyWindowState()
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
-      void shell.openExternal(url)
+      void openExternalUrl(url).catch(() => {})
     }
     return { action: 'deny' }
   })
@@ -130,7 +308,7 @@ function createWindow(): BrowserWindow {
     if (url === currentUrl) return
     event.preventDefault()
     if (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:')) {
-      void shell.openExternal(url)
+      void openExternalUrl(url).catch(() => {})
     }
   })
 
@@ -335,14 +513,8 @@ app.whenReady().then(() => {
     maximized: mainWindow?.isMaximized() ?? false,
     platform: process.platform,
   }))
-  ipcMain.handle(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, (_ev, url: string) => {
-    if (
-      typeof url === 'string' &&
-      (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:'))
-    ) {
-      return shell.openExternal(url)
-    }
-    return undefined
+  ipcMain.handle(IPC_CHANNELS.WINDOW_OPEN_EXTERNAL, async (_ev, url: string) => {
+    await openExternalUrl(url)
   })
   ipcMain.handle(
     IPC_CHANNELS.WINDOW_CAPTURE_WEBVIEW,
@@ -489,23 +661,25 @@ app.whenReady().then(() => {
         if (isHtmlPreviewUrl(url)) {
           void contents.loadURL(url)
         } else if (url.startsWith('https://') || url.startsWith('http://')) {
-          void shell.openExternal(url)
+          void openExternalUrl(url).catch(() => {})
         }
         return { action: 'deny' }
       })
     }
   })
 
-  mainWindow = createWindow()
+  const windowStateStore = new WindowStateStore(app.getPath('userData'))
+  mainWindow = createWindow(windowStateStore)
   appUpdater.scheduleStartupCheck(5_000)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow()
+      mainWindow = createWindow(windowStateStore)
     }
   })
 
   app.on('before-quit', () => {
+    flushMainWindowState?.()
     appUpdater.dispose()
     projectArtifacts.dispose()
     void hostHandleManager.cleanupAll()
