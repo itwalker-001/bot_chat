@@ -31,6 +31,7 @@ export interface AppUpdaterOptions {
   setSkippedVersion: (version: string | undefined) => void
   onStateChange: (state: AppUpdateState) => void
   openPath: (filePath: string) => Promise<string>
+  launchWindowsSilentInstaller?: (filePath: string, args: string[]) => Promise<void>
   showItemInFolder: (filePath: string) => void
   quitApp: () => void
   relaunchApp: () => void
@@ -170,6 +171,30 @@ async function safeUnlink(filePath: string): Promise<void> {
   } catch {
     // ignore cleanup failures
   }
+}
+
+const WIN32_NSIS_SILENT_UPDATE_ARGS = ['--updated', '/S', '--force-run']
+
+function spawnDetachedWindowsInstaller(filePath: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(filePath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    let settled = false
+    child.once('error', (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    })
+    child.once('spawn', () => {
+      if (settled) return
+      settled = true
+      child.unref()
+      resolve()
+    })
+  })
 }
 
 export class AppUpdaterService {
@@ -805,14 +830,27 @@ export class AppUpdaterService {
     this.setState({ status: 'installing', error: undefined, notice: undefined })
 
     if (this.platform === 'win32') {
-      const openErr = await this.opts.openPath(filePath)
-      if (openErr) {
-        const error = `启动安装程序失败：${openErr}`
-        this.setState({ status: 'downloaded', error })
-        return { ok: false, error }
+      const launchSilent = this.opts.launchWindowsSilentInstaller ?? spawnDetachedWindowsInstaller
+      try {
+        await launchSilent(filePath, [...WIN32_NSIS_SILENT_UPDATE_ARGS])
+        this.setState({
+          status: 'installing',
+          notice: '正在静默安装更新，完成后将自动重启 Bot Chat…',
+          error: undefined,
+        })
+        setTimeout(() => this.opts.quitApp(), 400)
+        return { ok: true }
+      } catch {
+        // Fallback to interactive installer if silent spawn is blocked by OS policy or AV.
+        const openErr = await this.opts.openPath(filePath)
+        if (openErr) {
+          const error = `启动安装程序失败：${openErr}`
+          this.setState({ status: 'downloaded', error })
+          return { ok: false, error }
+        }
+        setTimeout(() => this.opts.quitApp(), 600)
+        return { ok: true }
       }
-      setTimeout(() => this.opts.quitApp(), 600)
-      return { ok: true }
     }
 
     if (this.platform === 'linux') {

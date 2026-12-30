@@ -249,6 +249,7 @@ test('AppUpdaterService: downloads, verifies sha256, rejects tampered payload, a
     const expectedSha = makeSha256(payload)
     let serveTampered = true
     let skipped = undefined
+    let silentLaunchCall = null
     let openedPath = ''
     let quitCalled = false
 
@@ -294,6 +295,9 @@ test('AppUpdaterService: downloads, verifies sha256, rejects tampered payload, a
         openedPath = p
         return ''
       },
+      launchWindowsSilentInstaller: async (p, args) => {
+        silentLaunchCall = { path: p, args }
+      },
       showItemInFolder: () => {},
       quitApp: () => {
         quitCalled = true
@@ -329,7 +333,82 @@ test('AppUpdaterService: downloads, verifies sha256, rejects tampered payload, a
     assert.equal(rechecked.status, 'downloaded')
     assert.equal(rechecked.downloadedPath, downloaded.downloadedPath)
 
-    // Install on win32 opens installer and schedules quit
+    // Install on win32 launches NSIS silently with auto-restart flags and schedules quit
+    const installRes = await updater.installDownloaded()
+    assert.equal(installRes.ok, true)
+    assert.deepEqual(silentLaunchCall, {
+      path: downloaded.downloadedPath,
+      args: ['--updated', '/S', '--force-run'],
+    })
+    assert.equal(openedPath, '')
+    await new Promise((r) => setTimeout(r, 500))
+    assert.equal(quitCalled, true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('AppUpdaterService: win32 falls back to openPath if silent installer spawn fails', async () => {
+  const dir = makeTempDir()
+  try {
+    const payload = Buffer.from('fake-windows-installer-fallback-v0.10.8')
+    const expectedSha = makeSha256(payload)
+    let openedPath = ''
+    let quitCalled = false
+
+    const updater = new AppUpdaterService({
+      currentVersion: '0.10.7',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: dir,
+      fetchImpl: async (url) => {
+        if (url === CNB_RELEASES_API_URL) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v0.10.8',
+              name: 'v0.10.8',
+              body: '',
+              published_at: '2026-12-26T10:00:00Z',
+              assets: [
+                {
+                  name: 'Bot.Chat-Setup-0.10.8-x64.exe',
+                  browser_download_url:
+                    'https://cnb.cool/walker.you/bot-chat/-/releases/download/v0.10.8/Bot.Chat-Setup-0.10.8-x64.exe',
+                  size: payload.byteLength,
+                  hash_algo: 'sha256',
+                  hash_value: expectedSha,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: { 'Content-Length': String(payload.byteLength) },
+        })
+      },
+      getSkippedVersion: () => undefined,
+      setSkippedVersion: () => {},
+      onStateChange: () => {},
+      launchWindowsSilentInstaller: async () => {
+        throw new Error('EACCES')
+      },
+      openPath: async (p) => {
+        openedPath = p
+        return ''
+      },
+      showItemInFolder: () => {},
+      quitApp: () => {
+        quitCalled = true
+      },
+      relaunchApp: () => {},
+    })
+
+    await updater.checkForUpdates({ manual: true })
+    const downloaded = await updater.downloadUpdate()
+    assert.equal(downloaded.status, 'downloaded')
+
     const installRes = await updater.installDownloaded()
     assert.equal(installRes.ok, true)
     assert.equal(openedPath, downloaded.downloadedPath)
