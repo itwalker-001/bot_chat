@@ -2309,6 +2309,39 @@
   font-weight: 600;
   color: var(--text-primary);
 }
+.artifact-scope-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.artifact-scope-default-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-scope-default-pill.is-bot {
+  background: color-mix(in srgb, #3b82f6 12%, transparent);
+  color: #2563eb;
+}
+[data-theme='dark'] .artifact-scope-default-pill.is-bot {
+  color: #60a5fa;
+}
+.artifact-scope-default-pill.is-group {
+  background: color-mix(in srgb, #10b981 12%, transparent);
+  color: #059669;
+}
+[data-theme='dark'] .artifact-scope-default-pill.is-group {
+  color: #34d399;
+}
 .artifact-scope-item-text small {
   font-size: 11px;
   color: var(--text-muted);
@@ -2320,11 +2353,35 @@
   color: var(--accent-text);
   flex-shrink: 0;
 }
+.artifact-scope-expand-wrap {
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px 6px 38px;
+}
+.artifact-scope-expand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  align-self: flex-start;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.artifact-scope-expand-toggle:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
 .artifact-scope-targets {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 2px 8px 7px 38px;
+  padding-top: 5px;
 }
 .artifact-scope-target-chip {
   display: inline-flex;
@@ -2343,11 +2400,25 @@
   border-color: var(--accent);
   color: var(--text-primary);
 }
+.artifact-scope-target-chip.is-current {
+  border-color: color-mix(in srgb, #3b82f6 45%, var(--border));
+}
 .artifact-scope-target-chip.is-active {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 600;
+}
+.artifact-scope-current-tag {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #3b82f6 14%, transparent);
+  color: #2563eb;
+}
+[data-theme='dark'] .artifact-scope-current-tag {
+  color: #60a5fa;
 }
 .artifact-scope-sep {
   height: 1px;
