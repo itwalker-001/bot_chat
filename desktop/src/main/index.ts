@@ -372,8 +372,12 @@ app.whenReady().then(() => {
     fileStore,
     sshPool,
     htmlPreview,
+    webShareStoragePath: path.join(dataDir, 'web-shares.json'),
     getStorageHost: () => hostsRegistry.getLocalHost(),
     resolveHost: (hostId) => hostsRegistry.getHost(hostId),
+  })
+  void projectArtifacts.restoreWebShares().catch((err) => {
+    console.warn('[web-share] failed to restore persisted shares:', err instanceof Error ? err.message : err)
   })
   session.fromPartition('persist:preview').protocol.handle(HTML_PREVIEW_SCHEME, (request) => htmlPreview.handle(request))
   protocol.handle(BOT_ASSET_SCHEME, async (request) => {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -308,6 +309,131 @@ test('Web Share end-to-end: view, download, ZIP bundle, passcode gate, traversal
   } finally {
     service.dispose()
     hostStore.checkpointAndCloseAll()
+    await rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('ArtifactWebShareService persists shares across restarts, reuses port, preserves cookies, and falls back when port is occupied', async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'botchat-web-share-persist-'))
+  const storageFilePath = path.join(tmpDir, 'web-shares.json')
+  const docPath = path.join(tmpDir, 'spec.md')
+  await writeFile(docPath, '# 重启恢复测试\n\n内容保持可访问。', 'utf-8')
+
+  const fakeSsh = {
+    isConnected: () => false,
+    realpath: async () => '',
+    readFile: async () => Buffer.alloc(0),
+    resolveRemoteHome: async () => '/home/user',
+  }
+  const resolveHost = (id) => (id === 'local' ? localHost : undefined)
+
+  const target = {
+    targetKey: 'item:persist-1',
+    projectId: 'proj-1',
+    artifactId: 'persist-1',
+    host: localHost,
+    rootDir: tmpDir,
+    entryAbsPath: docPath,
+    entryRelPath: 'spec.md',
+    title: '重启恢复测试',
+    format: 'markdown',
+    fileName: 'spec.md',
+    isBundle: false,
+  }
+
+  let svc1 = null
+  let svc2 = null
+  let svc3 = null
+  let svc4 = null
+  let blocker = null
+
+  try {
+    // 1. Create share with passcode, authenticate and view once
+    svc1 = new ArtifactWebShareService(fakeSsh, { storageFilePath, resolveHost })
+    const created = await svc1.createOrUpdateShare(target, {
+      allowDownload: true,
+      accessCode: '7788',
+      expiresInMinutes: 60,
+      lanAccessible: false,
+    })
+    assert.ok(created.port > 0)
+
+    const authRes = await fetch(`http://127.0.0.1:${created.port}/s/${created.token}/auth`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'code=7788',
+    })
+    assert.equal(authRes.status, 303)
+    const setCookie = authRes.headers.get('set-cookie') || ''
+    const cookiePair = setCookie.split(';')[0]
+    assert.match(cookiePair, /^botchat_share_/)
+
+    const firstView = await fetch(created.localUrl, { headers: { Cookie: cookiePair } })
+    assert.equal(firstView.status, 200)
+    assert.match(await firstView.text(), /重启恢复测试/)
+
+    // Inject an already-expired record into the persisted file to verify cleanup on restore
+    svc1.dispose()
+    const saved = JSON.parse(await readFile(storageFilePath, 'utf-8'))
+    saved.shares.push({
+      ...saved.shares[0],
+      token: 'expired-token-123',
+      target: { ...saved.shares[0].target, targetKey: 'item:expired-1' },
+      expiresAtMs: Date.now() - 10_000,
+    })
+    await writeFile(storageFilePath, JSON.stringify(saved, null, 2), 'utf-8')
+
+    // 2. Simulate app restart: new instance restores same port, token, views, and cookieSecret
+    svc2 = new ArtifactWebShareService(fakeSsh, { storageFilePath, resolveHost })
+    const restoredCount = await svc2.restore()
+    assert.equal(restoredCount, 1)
+    assert.equal(svc2.isRunning(), true)
+    assert.equal(svc2.getPort(), created.port)
+
+    const restoredList = svc2.listShares('proj-1')
+    assert.equal(restoredList.length, 1)
+    assert.equal(restoredList[0].token, created.token)
+    assert.equal(restoredList[0].localUrl, created.localUrl)
+    assert.equal(restoredList[0].views, 1)
+
+    // Existing browser auth cookie still works after restart without re-entering passcode
+    const secondView = await fetch(created.localUrl, { headers: { Cookie: cookiePair } })
+    assert.equal(secondView.status, 200)
+    assert.match(await secondView.text(), /内容保持可访问/)
+
+    svc2.dispose()
+
+    // 3. If preferred port is occupied by another process, restore falls back cleanly to a new port
+    blocker = http.createServer((_req, res) => res.end('busy'))
+    await new Promise((resolve) => blocker.listen(created.port, '127.0.0.1', resolve))
+
+    svc3 = new ArtifactWebShareService(fakeSsh, { storageFilePath, resolveHost })
+    const restoredWithFallback = await svc3.restore()
+    assert.equal(restoredWithFallback, 1)
+    assert.equal(svc3.isRunning(), true)
+    assert.notEqual(svc3.getPort(), created.port)
+
+    const fallbackList = svc3.listShares('proj-1')
+    const fallbackView = await fetch(fallbackList[0].localUrl, { headers: { Cookie: cookiePair } })
+    assert.equal(fallbackView.status, 200)
+
+    // 4. Revoking persists removal so next restart stays empty
+    await svc3.revokeShare(created.token)
+    assert.equal(svc3.isRunning(), false)
+    svc3.dispose()
+
+    svc4 = new ArtifactWebShareService(fakeSsh, { storageFilePath, resolveHost })
+    assert.equal(await svc4.restore(), 0)
+    assert.equal(svc4.isRunning(), false)
+  } finally {
+    svc1?.dispose()
+    svc2?.dispose()
+    svc3?.dispose()
+    svc4?.dispose()
+    if (blocker) {
+      await new Promise((resolve) => blocker.close(() => resolve()))
+    }
     await rm(tmpDir, { recursive: true, force: true })
   }
 })

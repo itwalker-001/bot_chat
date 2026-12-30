@@ -449,7 +449,7 @@ export function ArtifactWebShareDialog({
                   </div>
 
                   <p className="web-share-note">
-                    提示：网页外链由本机 BotChat 内置轻量 HTTP 服务提供，仅在 BotChat 运行期间可访问，关闭应用或停止外链后链接立即失效。
+                    提示：网页外链由本机 BotChat 内置轻量 HTTP 服务提供，在 BotChat 运行期间可访问；重启应用后会自动恢复未过期的外链（原端口未被占用时链接不变），手动停止或到期后失效。
                   </p>
 
                   <div className="web-share-footer">

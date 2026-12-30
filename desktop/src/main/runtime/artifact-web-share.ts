@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import os from 'node:os'
@@ -92,6 +93,51 @@ export interface CreateWebShareRecordOptions {
   expiresInMinutes?: number | null
   preserveExpiry?: boolean
   lanAccessible: boolean
+}
+
+export interface ArtifactWebShareServiceOptions {
+  /** Optional path to persist active web shares & preferred port across restarts. */
+  storageFilePath?: string
+  /** Resolves a hostId back into its HostConfig when restoring persisted shares. */
+  resolveHost?: (hostId: string) => HostConfig | undefined
+}
+
+interface PersistedWebShareTarget {
+  targetKey: string
+  projectId: string
+  artifactId?: string
+  sourceId?: string
+  relPath?: string
+  hostId: string
+  rootDir: string
+  bundleDir?: string
+  entryAbsPath: string
+  entryRelPath: string
+  title: string
+  format: ArtifactFormat
+  fileName: string
+  isBundle: boolean
+  subPages?: ProjectArtifactSubPage[]
+}
+
+interface PersistedWebShareRecord {
+  token: string
+  target: PersistedWebShareTarget
+  allowDownload: boolean
+  accessCode?: string
+  lanAccessible: boolean
+  createdAt: string
+  expiresAtMs?: number
+  views: number
+  downloads: number
+  lastAccessedAt?: string
+}
+
+interface PersistedWebSharesState {
+  version: 1
+  preferredPort?: number
+  cookieSecret?: string
+  shares: PersistedWebShareRecord[]
 }
 
 interface ActiveShareRecord {
@@ -674,15 +720,42 @@ function renderPasscodeGatePage(token: string, title: string, errorMessage?: str
 </html>`
 }
 
+function listenOnHost(srv: http.Server, port: number, host: '0.0.0.0' | '127.0.0.1'): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      srv.removeListener('listening', onListen)
+      reject(err)
+    }
+    const onListen = () => {
+      srv.removeListener('error', onError)
+      resolve()
+    }
+    srv.once('error', onError)
+    srv.once('listening', onListen)
+    srv.listen(port, host)
+  })
+}
+
 export class ArtifactWebShareService {
-  private readonly cookieSecret = randomBytes(32)
+  private cookieSecret: Buffer = randomBytes(32)
   private shares = new Map<string, ActiveShareRecord>()
   private tokenByTargetKey = new Map<string, string>()
   private server: http.Server | null = null
   private listenHost: '0.0.0.0' | '127.0.0.1' | null = null
   private port = 0
+  private preferredPort = 0
+  private readonly storageFilePath?: string
+  private readonly resolveHost?: (hostId: string) => HostConfig | undefined
+  private statsSaveTimer: NodeJS.Timeout | null = null
+  private statsDirty = false
 
-  constructor(private readonly sshPool: SshPool) {}
+  constructor(
+    private readonly sshPool: SshPool,
+    options?: ArtifactWebShareServiceOptions,
+  ) {
+    this.storageFilePath = options?.storageFilePath
+    this.resolveHost = options?.resolveHost
+  }
 
   getPort(): number {
     return this.port
@@ -690,6 +763,159 @@ export class ArtifactWebShareService {
 
   isRunning(): boolean {
     return Boolean(this.server && this.port > 0)
+  }
+
+  private toPersistedRecord(record: ActiveShareRecord): PersistedWebShareRecord {
+    const { host, ...restTarget } = record.target
+    return {
+      token: record.token,
+      target: {
+        ...restTarget,
+        hostId: host.id,
+      },
+      allowDownload: record.allowDownload,
+      accessCode: record.accessCode,
+      lanAccessible: record.lanAccessible,
+      createdAt: record.createdAt,
+      expiresAtMs: record.expiresAtMs,
+      views: record.views,
+      downloads: record.downloads,
+      lastAccessedAt: record.lastAccessedAt,
+    }
+  }
+
+  private persistStateSync(): void {
+    if (!this.storageFilePath) return
+    if (this.statsSaveTimer) {
+      clearTimeout(this.statsSaveTimer)
+      this.statsSaveTimer = null
+    }
+    this.statsDirty = false
+    const state: PersistedWebSharesState = {
+      version: 1,
+      ...(this.preferredPort > 0 ? { preferredPort: this.preferredPort } : {}),
+      cookieSecret: this.cookieSecret.toString('base64url'),
+      shares: Array.from(this.shares.values()).map((r) => this.toPersistedRecord(r)),
+    }
+    try {
+      fsSync.mkdirSync(path.dirname(this.storageFilePath), { recursive: true })
+      const tmpPath = `${this.storageFilePath}.tmp.${process.pid}.${Date.now()}`
+      fsSync.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf-8')
+      fsSync.renameSync(tmpPath, this.storageFilePath)
+    } catch {
+      // Ignore persistence errors so live sharing never breaks
+    }
+  }
+
+  private scheduleStatsPersist(): void {
+    if (!this.storageFilePath) return
+    this.statsDirty = true
+    if (this.statsSaveTimer) return
+    this.statsSaveTimer = setTimeout(() => {
+      this.statsSaveTimer = null
+      if (this.statsDirty) {
+        this.persistStateSync()
+      }
+    }, 1000)
+    this.statsSaveTimer.unref?.()
+  }
+
+  async restore(): Promise<number> {
+    if (!this.storageFilePath) return 0
+    let raw: string
+    try {
+      raw = await fs.readFile(this.storageFilePath, 'utf-8')
+    } catch {
+      return 0
+    }
+
+    let parsed: Partial<PersistedWebSharesState>
+    try {
+      parsed = JSON.parse(raw) as Partial<PersistedWebSharesState>
+    } catch {
+      return 0
+    }
+
+    if (
+      typeof parsed.preferredPort === 'number' &&
+      Number.isInteger(parsed.preferredPort) &&
+      parsed.preferredPort > 0 &&
+      parsed.preferredPort <= 65535
+    ) {
+      this.preferredPort = parsed.preferredPort
+    }
+
+    if (typeof parsed.cookieSecret === 'string' && parsed.cookieSecret.length > 0) {
+      try {
+        const decoded = Buffer.from(parsed.cookieSecret, 'base64url')
+        if (decoded.length === 32) {
+          this.cookieSecret = decoded
+        }
+      } catch {
+        // Keep fresh secret on malformed value
+      }
+    }
+
+    const rawShares = Array.isArray(parsed.shares) ? parsed.shares : []
+    let changed = false
+    const now = Date.now()
+
+    for (const item of rawShares) {
+      if (!item || typeof item.token !== 'string' || !item.token || !item.target || typeof item.target.targetKey !== 'string') {
+        changed = true
+        continue
+      }
+      if (typeof item.expiresAtMs === 'number' && now > item.expiresAtMs) {
+        changed = true
+        continue
+      }
+      const hostId = item.target.hostId || 'local'
+      const host = this.resolveHost?.(hostId)
+      if (!host) {
+        changed = true
+        continue
+      }
+      if (host.kind === 'local') {
+        const stat = await fs.stat(item.target.entryAbsPath).catch(() => null)
+        if (!stat?.isFile()) {
+          changed = true
+          continue
+        }
+      }
+
+      const { hostId: _ignoredHostId, ...targetRest } = item.target
+      const record: ActiveShareRecord = {
+        token: item.token,
+        target: {
+          ...targetRest,
+          host,
+        },
+        allowDownload: item.allowDownload !== false,
+        accessCode: typeof item.accessCode === 'string' && item.accessCode.trim() ? item.accessCode.trim() : undefined,
+        lanAccessible: item.lanAccessible !== false,
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+        expiresAtMs: typeof item.expiresAtMs === 'number' ? item.expiresAtMs : undefined,
+        views: typeof item.views === 'number' && Number.isFinite(item.views) ? item.views : 0,
+        downloads: typeof item.downloads === 'number' && Number.isFinite(item.downloads) ? item.downloads : 0,
+        lastAccessedAt: typeof item.lastAccessedAt === 'string' ? item.lastAccessedAt : undefined,
+      }
+      this.shares.set(record.token, record)
+      this.tokenByTargetKey.set(record.target.targetKey, record.token)
+    }
+
+    if (this.shares.size > 0) {
+      const needLan = Array.from(this.shares.values()).some((s) => s.lanAccessible)
+      const prevPreferred = this.preferredPort
+      await this.ensureServer(needLan)
+      if (this.port !== prevPreferred) {
+        changed = true
+      }
+    }
+
+    if (changed) {
+      this.persistStateSync()
+    }
+    return this.shares.size
   }
 
   private signAuthCookie(token: string, accessCode: string): string {
@@ -720,8 +946,11 @@ export class ArtifactWebShareService {
         removed = true
       }
     }
-    if (removed && this.shares.size === 0) {
-      void this.stopServer()
+    if (removed) {
+      this.persistStateSync()
+      if (this.shares.size === 0) {
+        void this.stopServer()
+      }
     }
   }
 
@@ -739,19 +968,15 @@ export class ArtifactWebShareService {
       void this.handleRequest(req, res)
     })
 
-    await new Promise<void>((resolve, reject) => {
-      const onError = (err: Error) => {
-        srv.removeListener('listening', onListen)
-        reject(err)
+    if (this.preferredPort > 0) {
+      try {
+        await listenOnHost(srv, this.preferredPort, desiredHost)
+      } catch {
+        await listenOnHost(srv, 0, desiredHost)
       }
-      const onListen = () => {
-        srv.removeListener('error', onError)
-        resolve()
-      }
-      srv.once('error', onError)
-      srv.once('listening', onListen)
-      srv.listen(0, desiredHost)
-    })
+    } else {
+      await listenOnHost(srv, 0, desiredHost)
+    }
 
     const addr = srv.address()
     if (!addr || typeof addr === 'string') {
@@ -761,6 +986,7 @@ export class ArtifactWebShareService {
     this.server = srv
     this.listenHost = desiredHost
     this.port = addr.port
+    this.preferredPort = addr.port
   }
 
   private async stopServer(): Promise<void> {
@@ -839,6 +1065,7 @@ export class ArtifactWebShareService {
       if (!options.preserveExpiry) {
         existing.expiresAtMs = expiresAtMs
       }
+      this.persistStateSync()
       return this.toPublicInfo(existing)
     }
 
@@ -856,6 +1083,7 @@ export class ArtifactWebShareService {
     }
     this.shares.set(token, record)
     this.tokenByTargetKey.set(target.targetKey, token)
+    this.persistStateSync()
     return this.toPublicInfo(record)
   }
 
@@ -875,6 +1103,7 @@ export class ArtifactWebShareService {
     if (this.tokenByTargetKey.get(existing.target.targetKey) === token) {
       this.tokenByTargetKey.delete(existing.target.targetKey)
     }
+    this.persistStateSync()
     if (this.shares.size === 0) {
       await this.stopServer()
     }
@@ -890,10 +1119,17 @@ export class ArtifactWebShareService {
   async stopAll(): Promise<void> {
     this.shares.clear()
     this.tokenByTargetKey.clear()
+    this.persistStateSync()
     await this.stopServer()
   }
 
   dispose(): void {
+    if (this.statsDirty) {
+      this.persistStateSync()
+    } else if (this.statsSaveTimer) {
+      clearTimeout(this.statsSaveTimer)
+      this.statsSaveTimer = null
+    }
     this.shares.clear()
     this.tokenByTargetKey.clear()
     if (this.server) {
@@ -992,7 +1228,7 @@ export class ArtifactWebShareService {
       const rest = match[2] || ''
       const record = this.shares.get(token)
       if (!record) {
-        this.sendHtml(res, 404, renderStatusPage('链接已失效', '该分享已停止或不存在', '分享者已关闭此链接，或桌面端已重新启动。'), method === 'HEAD')
+        this.sendHtml(res, 404, renderStatusPage('链接已失效', '该分享已停止或不存在', '分享者已关闭此链接，或该分享已过期失效。'), method === 'HEAD')
         return
       }
 
@@ -1029,6 +1265,7 @@ export class ArtifactWebShareService {
         if (method === 'GET') {
           record.views += 1
           record.lastAccessedAt = new Date().toISOString()
+          this.scheduleStatsPersist()
         }
         await this.handleViewerPage(record, res, method === 'HEAD')
         return
@@ -1043,6 +1280,7 @@ export class ArtifactWebShareService {
         if (method === 'GET') {
           record.downloads += 1
           record.lastAccessedAt = new Date().toISOString()
+          this.scheduleStatsPersist()
         }
         res.writeHead(200, {
           'Content-Type': MIME_TYPES[file.ext] || 'application/octet-stream',
@@ -1069,6 +1307,7 @@ export class ArtifactWebShareService {
         if (method === 'GET') {
           record.downloads += 1
           record.lastAccessedAt = new Date().toISOString()
+          this.scheduleStatsPersist()
         }
         const zipName = `${record.target.title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 64) || 'artifact'}.zip`
         res.writeHead(200, {

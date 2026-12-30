@@ -613,6 +613,7 @@ export interface ProjectArtifactsServiceDeps {
   sshPool: SshPool
   htmlPreview: HtmlPreviewService
   webShare?: ArtifactWebShareService
+  webShareStoragePath?: string
   getStorageHost: () => HostConfig
   resolveHost: (hostId: string) => HostConfig | undefined
 }
@@ -621,7 +622,16 @@ export class ProjectArtifactsService {
   private readonly webShare: ArtifactWebShareService
 
   constructor(private readonly deps: ProjectArtifactsServiceDeps) {
-    this.webShare = deps.webShare ?? new ArtifactWebShareService(deps.sshPool)
+    this.webShare =
+      deps.webShare ??
+      new ArtifactWebShareService(deps.sshPool, {
+        storageFilePath: deps.webShareStoragePath,
+        resolveHost: deps.resolveHost,
+      })
+  }
+
+  async restoreWebShares(): Promise<number> {
+    return this.webShare.restore()
   }
 
   dispose(): void {
