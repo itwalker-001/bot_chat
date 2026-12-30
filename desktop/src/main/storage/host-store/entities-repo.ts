@@ -19,6 +19,7 @@ import {
 } from '../../../shared/types'
 import type { CreateBotInput, CreateGroupInput } from '../../../shared/ipc'
 import type { BotFileStore } from '../file-store'
+import { detachArtifactsForDeletedBot, detachArtifactsForDeletedGroup } from './artifacts-repo'
 import {
   extractAttachmentPaths,
   hostMePerson,
@@ -371,6 +372,7 @@ export function deleteBot(db: Database.Database, fileStore: BotFileStore, host: 
     .all(botId, botId, botId, `%::${botId}`) as Array<{ attachments_json: string | null }>
   const candidatePaths = extractAttachmentPaths(candidateRows)
   const tx = db.transaction(() => {
+    detachArtifactsForDeletedBot(db, botId)
     db.prepare("DELETE FROM conversations WHERE kind = 'direct' AND (id = ? OR id LIKE ?)").run(botId, `%::${botId}`)
     db.prepare('DELETE FROM direct_tabs WHERE bot_id = ?').run(botId)
     db.prepare('DELETE FROM conversation_members WHERE member_id = ?').run(botId)
@@ -497,6 +499,7 @@ export function deleteGroup(db: Database.Database, fileStore: BotFileStore, host
     .all(groupId) as Array<{ attachments_json: string | null }>
   const candidatePaths = extractAttachmentPaths(candidateRows)
   const tx = db.transaction(() => {
+    detachArtifactsForDeletedGroup(db, groupId)
     db.prepare("DELETE FROM conversations WHERE id = ? AND kind = 'group'").run(groupId)
     db.prepare('DELETE FROM bots WHERE id = ?').run(gaId)
   })

@@ -668,4 +668,131 @@ export function initializeHostDatabase(
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (19, ?)').run(new Date().toISOString())
     })()
   }
+
+  // Decouple artifacts from ON DELETE CASCADE on conversations/messages so deleting an AI chat,
+  // Bot, or group never silently wipes saved artifacts; also rescue any previously orphaned
+  // artifacts into project scope so they always keep a visible entry point.
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 20').get()) {
+    const now = new Date().toISOString()
+    db.pragma('foreign_keys = OFF')
+    const tx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE artifacts_v20 (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL,
+          message_id TEXT,
+          producer_bot_id TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('doc', 'commit', 'worktree', 'file')),
+          title TEXT NOT NULL,
+          ref TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          access TEXT NOT NULL CHECK (access IN ('read-only', 'branch-from')),
+          preview TEXT,
+          created_at TEXT NOT NULL,
+          project_id TEXT NOT NULL DEFAULT 'default',
+          format TEXT NOT NULL DEFAULT 'markdown',
+          file_path TEXT,
+          host_id TEXT NOT NULL DEFAULT 'local',
+          share_scope TEXT NOT NULL DEFAULT 'message',
+          shared_bot_id TEXT,
+          shared_group_id TEXT,
+          updated_at TEXT,
+          tab_id TEXT
+        );
+        INSERT INTO artifacts_v20(
+          id, conversation_id, message_id, producer_bot_id, kind, title, ref, summary,
+          access, preview, created_at, project_id, format, file_path, host_id, share_scope,
+          shared_bot_id, shared_group_id, updated_at, tab_id
+        )
+        SELECT
+          id, conversation_id, message_id, producer_bot_id, kind, title, ref, summary,
+          access, preview, created_at,
+          COALESCE(project_id, 'default'),
+          COALESCE(format, 'markdown'),
+          file_path,
+          COALESCE(host_id, 'local'),
+          COALESCE(share_scope, 'message'),
+          shared_bot_id, shared_group_id,
+          COALESCE(updated_at, created_at),
+          tab_id
+        FROM artifacts;
+        DROP TABLE artifacts;
+        ALTER TABLE artifacts_v20 RENAME TO artifacts;
+
+        CREATE INDEX IF NOT EXISTS idx_artifacts_conv_created
+          ON artifacts(conversation_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_message
+          ON artifacts(message_id);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_project_scope
+          ON artifacts(project_id, share_scope, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_shared_bot
+          ON artifacts(project_id, shared_bot_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_shared_group
+          ON artifacts(project_id, shared_group_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_artifacts_conv_tab
+          ON artifacts(project_id, conversation_id, tab_id, created_at DESC);
+      `)
+
+      // Step 1: Rescue orphaned direct-chat artifacts up one level to their owning Bot when the Bot still exists.
+      db.prepare(`
+        UPDATE artifacts
+        SET share_scope = 'bot',
+            shared_bot_id = COALESCE(
+              (SELECT cm.member_id
+               FROM conversations c
+               INNER JOIN conversation_members cm ON cm.conversation_id = c.id
+               INNER JOIN bots b ON b.id = cm.member_id
+               WHERE c.id = artifacts.conversation_id AND c.kind = 'direct' AND cm.member_id != 'me'
+               LIMIT 1),
+              (SELECT b.id FROM bots b WHERE b.id = artifacts.producer_bot_id LIMIT 1)
+            ),
+            shared_group_id = NULL,
+            tab_id = NULL,
+            message_id = NULL,
+            updated_at = ?
+        WHERE share_scope = 'message'
+          AND tab_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM direct_tabs dt WHERE dt.id = artifacts.tab_id)
+          AND (
+            EXISTS (
+              SELECT 1
+              FROM conversations c
+              INNER JOIN conversation_members cm ON cm.conversation_id = c.id
+              INNER JOIN bots b ON b.id = cm.member_id
+              WHERE c.id = artifacts.conversation_id AND c.kind = 'direct' AND cm.member_id != 'me'
+            )
+            OR EXISTS (SELECT 1 FROM bots b WHERE b.id = artifacts.producer_bot_id)
+          )
+      `).run(now)
+
+      // Step 2: Rescue any remaining orphaned artifacts (deleted Bot / deleted Group / missing conversation) to project scope.
+      db.prepare(`
+        UPDATE artifacts
+        SET share_scope = 'project',
+            shared_bot_id = NULL,
+            shared_group_id = NULL,
+            tab_id = NULL,
+            message_id = NULL,
+            updated_at = ?
+        WHERE (
+          share_scope = 'message' AND (
+            (tab_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM direct_tabs dt WHERE dt.id = artifacts.tab_id))
+            OR (tab_id IS NULL AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = artifacts.conversation_id))
+          )
+        ) OR (
+          share_scope = 'bot' AND (
+            shared_bot_id IS NULL OR NOT EXISTS (SELECT 1 FROM bots b WHERE b.id = artifacts.shared_bot_id)
+          )
+        ) OR (
+          share_scope = 'group' AND (
+            shared_group_id IS NULL OR NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = artifacts.shared_group_id AND c.kind = 'group')
+          )
+        )
+      `).run(now)
+
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (20, ?)').run(now)
+    })
+    tx()
+    db.pragma('foreign_keys = ON')
+  }
 }

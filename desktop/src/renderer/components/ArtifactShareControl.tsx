@@ -39,7 +39,7 @@ export function describeArtifactShareScope(
     const bot = artifact.sharedBotId ? people[artifact.sharedBotId] : undefined
     return { shortLabel: 'Bot 通用', label: bot ? `${bot.name} · 通用` : 'Bot 通用', scope }
   }
-  return { shortLabel: '仅本对话', label: '仅本对话', scope }
+  return { shortLabel: '仅本聊天', label: '仅本聊天', scope }
 }
 
 export function ArtifactShareControl({
@@ -132,8 +132,8 @@ export function ArtifactShareControl({
                 <Lock size={13} />
               </span>
               <span className="artifact-scope-item-text">
-                <strong>仅本对话</strong>
-                <small>仅留在当前对话中，不跨会话共享</small>
+                <strong>仅本聊天</strong>
+                <small>仅留在当前聊天中，不跨聊天共享</small>
               </span>
               {currentScope === 'message' && <Check size={13} className="artifact-scope-check" />}
             </button>

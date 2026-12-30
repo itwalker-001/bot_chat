@@ -661,7 +661,7 @@ export function ArtifactsPane({
                     void confirmAction({
                       title: `删除产物「${artifact.title}」？`,
                       description:
-                        '删除后将同时移除该产物及其托管文件。如果只是想取消跨会话共享，可将可见范围改回「仅本对话」。',
+                        '删除后将同时移除该产物及其托管文件。如果只是想取消跨会话共享，可将可见范围改回「仅本聊天」。',
                       confirmLabel: '确认删除',
                       onConfirm: async () => {
                         await onDeleteItem(artifact)
@@ -1104,7 +1104,7 @@ export function ArtifactsPane({
               className={effectiveTab === 'conversation' ? 'is-active' : ''}
               onClick={() => onTabChange('conversation')}
             >
-              <span>当前对话</span>
+              <span>当前聊天</span>
               <em>{conversationArtifacts.length}</em>
             </button>
             {!simpleMode && (
@@ -1179,7 +1179,7 @@ export function ArtifactsPane({
                 <p>
                   {normalizedQuery
                     ? `没有找到包含「${query.trim()}」的文档或原型。`
-                    : '在聊天消息下方点击「存为产物」，即可将其收入当前对话并按需扩大可见范围；也可导入 Git 仓库、本地目录或 PDF/MD 文档。'}
+                    : '在聊天消息下方点击「存为产物」，即可将其收入当前聊天并按需扩大可见范围；也可导入 Git 仓库、本地目录或 PDF/MD 文档。'}
                 </p>
                 {!normalizedQuery && (
                   <button
@@ -1198,7 +1198,7 @@ export function ArtifactsPane({
                     <div className="artifacts-pane-group-title">
                       <span className="artifacts-pane-group-heading">
                         <MessageSquare size={12} />
-                        <span>当前对话</span>
+                        <span>当前聊天</span>
                       </span>
                       <em>{filteredConversationArtifacts.length}</em>
                     </div>
@@ -1209,9 +1209,9 @@ export function ArtifactsPane({
                     ) : (
                       <div className="artifacts-pane-empty is-compact">
                         <MessageSquare size={22} />
-                        <strong>{normalizedQuery ? '当前对话无匹配结果' : '暂无当前对话产物'}</strong>
+                        <strong>{normalizedQuery ? '当前聊天无匹配结果' : '暂无当前聊天产物'}</strong>
                         <p>
-                          在聊天消息下方点击「存为产物」后，会立即出现在这里（仅本对话可见，不自动汇总）。需要跨会话使用时，可随时调整可见范围。
+                          在聊天消息下方点击「存为产物」后，会立即出现在这里（仅本聊天可见，不自动汇总）。需要跨聊天使用时，可随时调整可见范围。
                         </p>
                       </div>
                     )}

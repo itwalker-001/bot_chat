@@ -10,6 +10,7 @@ import {
 } from '../../../shared/types'
 import type { RestoredSessionResult, SessionHistoryItem } from '../../../shared/ipc'
 import type { BotFileStore } from '../file-store'
+import { detachArtifactsForDeletedTab } from './artifacts-repo'
 import {
   escapeLike,
   extractAttachmentPaths,
@@ -155,15 +156,19 @@ export function reorderTabs(
 
 export function closeTab(db: Database.Database, botId: string, tabId: string): void {
   const row = db
-    .prepare('SELECT message_count, external_session_id FROM direct_tabs WHERE id = ? AND bot_id = ?')
-    .get(tabId, botId) as { message_count?: number; external_session_id?: string | null } | undefined
+    .prepare('SELECT project_id, message_count, external_session_id FROM direct_tabs WHERE id = ? AND bot_id = ?')
+    .get(tabId, botId) as { project_id?: string | null; message_count?: number; external_session_id?: string | null } | undefined
   if (!row) return
   if ((row.message_count ?? 0) > 0 || Boolean(row.external_session_id)) {
     // Preserve session in SQLite history; closing tab only hides it from the open tab bar
     db.prepare('UPDATE direct_tabs SET archived = 1 WHERE id = ? AND bot_id = ?').run(tabId, botId)
     return
   }
+  const projId = row.project_id ? String(row.project_id) : DEFAULT_PROJECT_ID
+  const convId = directConvId(projId, botId)
+  const isDefault = tabId === defaultTabId(botId, projId)
   const tx = db.transaction(() => {
+    detachArtifactsForDeletedTab(db, tabId, { botId, conversationId: convId, isDefaultTab: isDefault })
     db.prepare('DELETE FROM direct_tabs WHERE id = ? AND bot_id = ?').run(tabId, botId)
     db.prepare('DELETE FROM messages WHERE tab_id = ?').run(tabId)
   })
@@ -317,11 +322,18 @@ export function deleteSession(
   botId: string,
   tabId: string,
 ): void {
+  const tabRow = db
+    .prepare('SELECT project_id FROM direct_tabs WHERE id = ? AND bot_id = ?')
+    .get(tabId, botId) as { project_id?: string | null } | undefined
+  const projId = tabRow?.project_id ? String(tabRow.project_id) : DEFAULT_PROJECT_ID
+  const convId = directConvId(projId, botId)
+  const isDefault = tabId === defaultTabId(botId, projId)
   const candidateRows = db
     .prepare('SELECT attachments_json FROM messages WHERE tab_id = ? AND attachments_json IS NOT NULL')
     .all(tabId) as Array<{ attachments_json: string | null }>
   const candidatePaths = extractAttachmentPaths(candidateRows)
   const tx = db.transaction(() => {
+    detachArtifactsForDeletedTab(db, tabId, { botId, conversationId: convId, isDefaultTab: isDefault })
     db.prepare('DELETE FROM direct_tabs WHERE id = ? AND bot_id = ?').run(tabId, botId)
     db.prepare('DELETE FROM messages WHERE tab_id = ?').run(tabId)
   })

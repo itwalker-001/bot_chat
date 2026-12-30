@@ -261,6 +261,91 @@ export function deleteArtifactItem(db: Database.Database, artifactId: string, pr
   return res.changes > 0
 }
 
+/**
+ * When a direct chat tab/session is permanently deleted, detach its message/tab references and
+ * promote any chat-scoped ('message') artifacts up one level:
+ * - to 'bot' scope (shared_bot_id = botId) when the owning Bot still exists,
+ * - otherwise falling back to 'project' scope so they never lose their entry point.
+ */
+export function detachArtifactsForDeletedTab(
+  db: Database.Database,
+  tabId: string,
+  opts?: { botId?: string; conversationId?: string; isDefaultTab?: boolean },
+): void {
+  const now = new Date().toISOString()
+  const botExists = Boolean(
+    opts?.botId &&
+      db.prepare('SELECT 1 FROM bots WHERE id = ?').get(opts.botId),
+  )
+  const promotedScope: ArtifactShareScope = botExists ? 'bot' : 'project'
+  const promotedBotId = botExists ? (opts?.botId ?? null) : null
+
+  if (opts?.isDefaultTab && opts.conversationId) {
+    db.prepare(
+      `UPDATE artifacts
+       SET share_scope = CASE WHEN share_scope = 'message' THEN ? ELSE share_scope END,
+           shared_bot_id = CASE WHEN share_scope = 'message' THEN ? ELSE shared_bot_id END,
+           shared_group_id = CASE WHEN share_scope = 'message' THEN NULL ELSE shared_group_id END,
+           tab_id = NULL,
+           message_id = NULL,
+           updated_at = ?
+       WHERE tab_id = ?
+          OR (conversation_id = ? AND tab_id IS NULL)`,
+    ).run(promotedScope, promotedBotId, now, tabId, opts.conversationId)
+    return
+  }
+  db.prepare(
+    `UPDATE artifacts
+     SET share_scope = CASE WHEN share_scope = 'message' THEN ? ELSE share_scope END,
+         shared_bot_id = CASE WHEN share_scope = 'message' THEN ? ELSE shared_bot_id END,
+         shared_group_id = CASE WHEN share_scope = 'message' THEN NULL ELSE shared_group_id END,
+         tab_id = NULL,
+         message_id = NULL,
+         updated_at = ?
+     WHERE tab_id = ?`,
+  ).run(promotedScope, promotedBotId, now, tabId)
+}
+
+/**
+ * When a Bot is deleted, preserve all artifacts associated with its direct chats or Bot scope
+ * by promoting them to 'project' scope and clearing stale message/tab pointers.
+ */
+export function detachArtifactsForDeletedBot(db: Database.Database, botId: string): void {
+  const now = new Date().toISOString()
+  const suffixPattern = `%::${botId}`
+  db.prepare(
+    `UPDATE artifacts
+     SET share_scope = CASE WHEN share_scope IN ('message', 'bot') THEN 'project' ELSE share_scope END,
+         shared_bot_id = CASE WHEN share_scope IN ('message', 'bot') OR shared_bot_id = ? THEN NULL ELSE shared_bot_id END,
+         shared_group_id = CASE WHEN share_scope IN ('message', 'bot') THEN NULL ELSE shared_group_id END,
+         tab_id = NULL,
+         message_id = NULL,
+         updated_at = ?
+     WHERE shared_bot_id = ?
+        OR conversation_id = ?
+        OR conversation_id LIKE ?`,
+  ).run(botId, now, botId, botId, suffixPattern)
+}
+
+/**
+ * When a group conversation is deleted, preserve all artifacts belonging to that group
+ * by promoting group/chat-scoped items to 'project' scope and clearing stale pointers.
+ */
+export function detachArtifactsForDeletedGroup(db: Database.Database, groupId: string): void {
+  const now = new Date().toISOString()
+  db.prepare(
+    `UPDATE artifacts
+     SET share_scope = CASE WHEN share_scope IN ('message', 'group') THEN 'project' ELSE share_scope END,
+         shared_bot_id = CASE WHEN share_scope IN ('message', 'group') THEN NULL ELSE shared_bot_id END,
+         shared_group_id = CASE WHEN share_scope IN ('message', 'group') OR shared_group_id = ? THEN NULL ELSE shared_group_id END,
+         tab_id = NULL,
+         message_id = NULL,
+         updated_at = ?
+     WHERE shared_group_id = ?
+        OR conversation_id = ?`,
+  ).run(groupId, now, groupId, groupId)
+}
+
 export function listScopedArtifacts(
   db: Database.Database,
   input: ListScopedArtifactsInput,

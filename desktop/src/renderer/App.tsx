@@ -765,7 +765,10 @@ export default function App() {
                 }}
                 onLoadHistory={store.listSessionHistory}
                 onRestoreSession={store.restoreSession}
-                onDeleteSession={store.deleteSession}
+                onDeleteSession={async (botId, tabId) => {
+                  await store.deleteSession(botId, tabId)
+                  void artifacts.refresh()
+                }}
               />
 
               <WorkspaceSidePanels

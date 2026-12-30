@@ -755,3 +755,192 @@ test('createFromFile copies local binary and markdown files into managed artifac
     await rm(tempRoot, { recursive: true, force: true })
   }
 })
+
+test('deleting AI chat sessions, empty tabs, bots, or groups preserves artifacts in project scope', async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'bot-chat-art-delete-'))
+  const dataDir = path.join(tempRoot, 'data')
+  await mkdir(dataDir, { recursive: true })
+  const fileStore = new BotFileStore(dataDir)
+  const hostStore = new LocalSqliteHostStore(dataDir, fileStore)
+  const htmlPreview = new HtmlPreviewService({})
+  const service = new ProjectArtifactsService({
+    hostStore,
+    fileStore,
+    sshPool: {},
+    htmlPreview,
+    getStorageHost: () => localHost,
+    resolveHost: (id) => (id === 'local' ? localHost : undefined),
+  })
+
+  try {
+    const { project } = await hostStore.createProject(localHost, {
+      name: 'Orphan Rescue Project',
+      rootPath: tempRoot,
+      hostId: 'local',
+      botIds: [],
+    })
+    const { bot: devBot } = await hostStore.createBot(localHost, {
+      projectId: project.id,
+      name: '开发',
+      role: 'dev',
+      engine: 'pi',
+    })
+    const { group: groupConv } = await hostStore.createGroup(localHost, {
+      projectId: project.id,
+      name: '研发群',
+      members: [devBot.id],
+    })
+    const directConv = `${project.id}::${devBot.id}`
+
+    // 1. Session with a message-linked artifact and a detached-file artifact -> deleteSession
+    const chatTabId = `tab-${project.id}-${devBot.id}-chat-1`
+    await hostStore.upsertTab(localHost, {
+      id: chatTabId,
+      botId: devBot.id,
+      projectId: project.id,
+      title: 'AI 聊天 1',
+      kind: 'chat',
+    })
+    const savedMsg = await hostStore.insertAssistantMessage(localHost, {
+      conversationId: directConv,
+      tabId: chatTabId,
+      sender: devBot.id,
+      text: '# 接口设计文档\n\n详情内容',
+    })
+    const msgArt = await service.createFromMessage({
+      projectId: project.id,
+      conversationId: directConv,
+      tabId: chatTabId,
+      messageId: savedMsg.id,
+      producerBotId: devBot.id,
+      title: '接口设计文档',
+      content: '# 接口设计文档\n\n详情内容',
+      shareScope: 'message',
+    })
+    assert.equal(msgArt.ok, true)
+
+    const standaloneArt = await service.createFromMessage({
+      projectId: project.id,
+      conversationId: directConv,
+      tabId: chatTabId,
+      messageId: null,
+      producerBotId: devBot.id,
+      title: '独立产物',
+      content: '# 独立产物',
+      shareScope: 'message',
+    })
+    assert.equal(standaloneArt.ok, true)
+
+    await hostStore.deleteSession(localHost, devBot.id, chatTabId)
+
+    const afterDeleteSessionBotScope = await hostStore.listScopedArtifacts(localHost, {
+      projectId: project.id,
+      scope: 'bot',
+      botId: devBot.id,
+    })
+    const afterDeleteSessionProjectScope = await hostStore.listScopedArtifacts(localHost, {
+      projectId: project.id,
+      scope: 'project',
+    })
+    const rescuedMsgArt = afterDeleteSessionBotScope.find((a) => a.id === msgArt.artifact.id)
+    const rescuedStandaloneArt = afterDeleteSessionBotScope.find((a) => a.id === standaloneArt.artifact.id)
+    assert.ok(rescuedMsgArt, 'message-linked artifact should survive deleteSession and move up to bot scope')
+    assert.equal(rescuedMsgArt.shareScope, 'bot')
+    assert.equal(rescuedMsgArt.sharedBotId, devBot.id)
+    assert.equal(rescuedMsgArt.messageId, undefined)
+    assert.equal(rescuedMsgArt.tabId, undefined)
+    assert.ok(rescuedStandaloneArt, 'standalone chat artifact should survive deleteSession and move up to bot scope')
+    assert.equal(rescuedStandaloneArt.shareScope, 'bot')
+    assert.equal(rescuedStandaloneArt.sharedBotId, devBot.id)
+    assert.equal(
+      afterDeleteSessionProjectScope.some((a) => a.id === msgArt.artifact.id || a.id === standaloneArt.artifact.id),
+      false,
+      'deleting a chat should not over-promote artifacts straight to project scope while Bot still exists',
+    )
+
+    // 2. Empty tab physically deleted by closeTab -> artifact moves up one level to bot scope
+    const emptyTabId = `tab-${project.id}-${devBot.id}-empty`
+    await hostStore.upsertTab(localHost, {
+      id: emptyTabId,
+      botId: devBot.id,
+      projectId: project.id,
+      title: '空聊天',
+      kind: 'chat',
+    })
+    const emptyTabArt = await service.createFromMessage({
+      projectId: project.id,
+      conversationId: directConv,
+      tabId: emptyTabId,
+      producerBotId: devBot.id,
+      title: '空聊天产物',
+      content: '# 空聊天产物',
+      shareScope: 'message',
+    })
+    assert.equal(emptyTabArt.ok, true)
+
+    await hostStore.closeTab(localHost, devBot.id, emptyTabId)
+
+    const afterCloseEmptyTab = await hostStore.listScopedArtifacts(localHost, {
+      projectId: project.id,
+      scope: 'bot',
+      botId: devBot.id,
+    })
+    assert.ok(
+      afterCloseEmptyTab.some(
+        (a) => a.id === emptyTabArt.artifact.id && a.shareScope === 'bot' && a.sharedBotId === devBot.id,
+      ),
+      'artifact from closed empty tab should move up to bot scope',
+    )
+
+    // 3. Deleting the Bot promotes both original bot-scoped artifacts and previously promoted chat artifacts up to project scope;
+    //    deleting a Group promotes group-scoped artifacts up to project scope.
+    const botArt = await service.createFromMessage({
+      projectId: project.id,
+      conversationId: directConv,
+      producerBotId: devBot.id,
+      title: 'Bot 通用规范',
+      content: '# Bot 通用规范',
+      shareScope: 'bot',
+      sharedBotId: devBot.id,
+    })
+    assert.equal(botArt.ok, true)
+
+    const groupArt = await service.createFromMessage({
+      projectId: project.id,
+      conversationId: groupConv.id,
+      producerBotId: devBot.id,
+      title: '群共享方案',
+      content: '# 群共享方案',
+      shareScope: 'group',
+      sharedGroupId: groupConv.id,
+    })
+    assert.equal(groupArt.ok, true)
+
+    await hostStore.deleteBot(localHost, devBot.id)
+    await hostStore.deleteGroup(localHost, groupConv.id)
+
+    const afterDeleteEntities = await hostStore.listScopedArtifacts(localHost, {
+      projectId: project.id,
+      scope: 'project',
+    })
+    assert.ok(
+      afterDeleteEntities.some((a) => a.id === msgArt.artifact.id && a.shareScope === 'project'),
+      'chat artifact promoted to bot scope should move up to project scope when Bot is deleted',
+    )
+    assert.ok(
+      afterDeleteEntities.some((a) => a.id === emptyTabArt.artifact.id && a.shareScope === 'project'),
+      'empty-tab artifact promoted to bot scope should move up to project scope when Bot is deleted',
+    )
+    assert.ok(
+      afterDeleteEntities.some((a) => a.id === botArt.artifact.id && a.shareScope === 'project'),
+      'bot-scoped artifact should survive deleteBot and move to project scope',
+    )
+    assert.ok(
+      afterDeleteEntities.some((a) => a.id === groupArt.artifact.id && a.shareScope === 'project'),
+      'group-scoped artifact should survive deleteGroup and move to project scope',
+    )
+  } finally {
+    hostStore.checkpointAndCloseAll()
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+})

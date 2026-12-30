@@ -389,7 +389,7 @@ export function useArtifactsWorkspace({
         toast.success(
           isGroupEntry
             ? `已存为群产物「${res.artifact.title}」（本群共享）`
-            : `已存为产物「${res.artifact.title}」（仅本对话）`,
+            : `已存为产物「${res.artifact.title}」（仅本聊天）`,
         )
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err))
@@ -459,7 +459,7 @@ export function useArtifactsWorkspace({
           isGroupEntry
             ? `已存为群产物「${res.artifact.title}」（本群共享）`
             : hasConversation
-              ? `已存为产物「${res.artifact.title}」（仅本对话）`
+              ? `已存为产物「${res.artifact.title}」（仅本聊天）`
               : `已存为项目产物「${res.artifact.title}」（全项目共享）`,
         )
         return true
@@ -537,7 +537,7 @@ export function useArtifactsWorkspace({
           isGroupEntry
             ? `已存为群产物「${res.artifact.title}」（本群共享）`
             : hasConversation
-              ? `已存为产物「${res.artifact.title}」（仅本对话）`
+              ? `已存为产物「${res.artifact.title}」（仅本聊天）`
               : `已存为项目产物「${res.artifact.title}」（全项目共享）`,
         )
         return true
@@ -581,7 +581,7 @@ export function useArtifactsWorkspace({
         )
         await refresh()
         const scopeLabel: Record<ArtifactShareScope, string> = {
-          message: '仅本对话',
+          message: '仅本聊天',
           bot: 'Bot 通用',
           group: '本群共享',
           project: '全项目',
