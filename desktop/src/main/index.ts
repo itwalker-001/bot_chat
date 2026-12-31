@@ -7,7 +7,11 @@ import { encodeMessageClipboardHtml } from '../shared/message-clipboard'
 import type { MessageAttachment } from '../shared/types'
 import { AdapterRegistry } from './adapters/registry'
 import { ChatOrchestrator } from './router/chat-orchestrator'
-import { AppUpdaterService } from './runtime/app-updater'
+import {
+  AppUpdaterService,
+  computeLocalNativeCompat,
+  resolveInstalledAsarPath,
+} from './runtime/app-updater'
 import { GitWorktreeService } from './runtime/git-worktree'
 import { HostHandleManager } from './runtime/host-handle-manager'
 import { applyProxyConfig, describeProxyForLog } from './runtime/proxy'
@@ -414,6 +418,8 @@ app.whenReady().then(() => {
   const appUpdater = new AppUpdaterService({
     currentVersion: app.getVersion(),
     updatesDir: path.join(app.getPath('userData'), 'updates'),
+    asarPath: app.isPackaged ? resolveInstalledAsarPath(app.getAppPath()) : undefined,
+    nativeCompat: computeLocalNativeCompat(),
     fetchImpl: (url, init) => net.fetch(url, init),
     isOnline: () => net.isOnline(),
     getSkippedVersion: () => bootstrap.getSkippedUpdateVersion(),

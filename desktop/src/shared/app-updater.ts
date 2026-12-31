@@ -19,7 +19,9 @@ export type AppUpdateStatus =
   | 'installing'
   | 'error'
 
-export type AppUpdateAssetKind = 'win-exe' | 'linux-deb' | 'mac-dmg' | 'other'
+export type AppUpdateAssetKind = 'asar-gz' | 'win-exe' | 'linux-deb' | 'mac-dmg' | 'other'
+
+export type AppUpdateMode = 'incremental' | 'full'
 
 export interface AppUpdateAsset {
   name: string
@@ -37,6 +39,15 @@ export interface AppUpdateReleaseInfo {
   publishedAt: string
   htmlUrl: string
   asset: AppUpdateAsset | null
+  asarAsset?: AppUpdateAsset | null
+  fullAsset?: AppUpdateAsset | null
+  nativeCompat?: string
+  updateMode?: AppUpdateMode
+}
+
+export interface ParseReleaseOptions {
+  allowIncremental?: boolean
+  localNativeCompat?: string
 }
 
 export interface AppUpdateState {
@@ -186,20 +197,25 @@ export function extractSha256FromReleaseBody(body: string, assetName: string): s
   return undefined
 }
 
+export function extractNativeCompatFromReleaseBody(body: string): string | undefined {
+  if (!body) return undefined
+  const match = body.match(/(?:<!--\s*native-compat\s*:\s*|native-compat\s*[:：]\s*[`'"]?)([a-zA-Z0-9._-]+)(?:[`'"]?|\s*-->)/i)
+  return match?.[1]?.trim() || undefined
+}
+
 function classifyAssetKind(name: string): AppUpdateAssetKind {
   const lower = name.toLowerCase()
+  if (lower.endsWith('.asar.gz')) return 'asar-gz'
   if (lower.endsWith('.exe')) return 'win-exe'
   if (lower.endsWith('.deb')) return 'linux-deb'
   if (lower.endsWith('.dmg')) return 'mac-dmg'
   return 'other'
 }
 
-export function selectPlatformAsset(
+function normalizeReleaseAssets(
   rawAssets: RawGitHubReleaseAsset[],
-  platform: string,
-  arch: string,
   releaseBody = '',
-): AppUpdateAsset | null {
+): AppUpdateAsset[] {
   const normalized: AppUpdateAsset[] = []
   for (const item of rawAssets) {
     if (!item || typeof item.name !== 'string') continue
@@ -227,6 +243,24 @@ export function selectPlatformAsset(
       kind: classifyAssetKind(name),
     })
   }
+  return normalized
+}
+
+export function selectAsarAsset(
+  rawAssets: RawGitHubReleaseAsset[],
+  releaseBody = '',
+): AppUpdateAsset | null {
+  const normalized = normalizeReleaseAssets(rawAssets, releaseBody)
+  return normalized.find((a) => a.kind === 'asar-gz') ?? null
+}
+
+export function selectPlatformAsset(
+  rawAssets: RawGitHubReleaseAsset[],
+  platform: string,
+  arch: string,
+  releaseBody = '',
+): AppUpdateAsset | null {
+  const normalized = normalizeReleaseAssets(rawAssets, releaseBody)
 
   const archTokens =
     arch === 'arm64'
@@ -257,6 +291,7 @@ function parseReleaseWithDefaultPage(
   platform: string,
   arch: string,
   defaultReleasesPageUrl: string,
+  opts?: ParseReleaseOptions,
 ): AppUpdateReleaseInfo | null {
   if (!raw || typeof raw !== 'object') return null
   const obj = raw as RawGitHubRelease
@@ -272,7 +307,21 @@ function parseReleaseWithDefaultPage(
       ? obj.html_url
       : `${defaultReleasesPageUrl}/tag/${encodeURIComponent(tagName)}`
   const rawAssets = Array.isArray(obj.assets) ? (obj.assets as RawGitHubReleaseAsset[]) : []
-  const asset = selectPlatformAsset(rawAssets, platform, arch, body)
+  const fullAsset = selectPlatformAsset(rawAssets, platform, arch, body)
+  const asarAsset = selectAsarAsset(rawAssets, body)
+  const nativeCompat = extractNativeCompatFromReleaseBody(body)
+
+  const canUseIncremental =
+    Boolean(opts?.allowIncremental) &&
+    Boolean(asarAsset) &&
+    (!nativeCompat || !opts?.localNativeCompat || nativeCompat === opts.localNativeCompat)
+
+  const asset = canUseIncremental ? asarAsset : fullAsset
+  const updateMode: AppUpdateMode | undefined = canUseIncremental
+    ? 'incremental'
+    : fullAsset
+      ? 'full'
+      : undefined
 
   return {
     tagName,
@@ -282,6 +331,10 @@ function parseReleaseWithDefaultPage(
     publishedAt,
     htmlUrl,
     asset,
+    asarAsset,
+    fullAsset,
+    ...(nativeCompat ? { nativeCompat } : {}),
+    ...(updateMode ? { updateMode } : {}),
   }
 }
 
@@ -289,16 +342,18 @@ export function parseCnbRelease(
   raw: unknown,
   platform: string,
   arch: string,
+  opts?: ParseReleaseOptions,
 ): AppUpdateReleaseInfo | null {
-  return parseReleaseWithDefaultPage(raw, platform, arch, CNB_RELEASES_PAGE_URL)
+  return parseReleaseWithDefaultPage(raw, platform, arch, CNB_RELEASES_PAGE_URL, opts)
 }
 
 export function parseGitHubRelease(
   raw: unknown,
   platform: string,
   arch: string,
+  opts?: ParseReleaseOptions,
 ): AppUpdateReleaseInfo | null {
-  return parseReleaseWithDefaultPage(raw, platform, arch, GITHUB_RELEASES_PAGE_URL)
+  return parseReleaseWithDefaultPage(raw, platform, arch, GITHUB_RELEASES_PAGE_URL, opts)
 }
 
 export function parseExpandedAssetsHtml(

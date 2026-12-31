@@ -52,6 +52,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
   const currentVersion = state?.currentVersion || appVersion || '0.0.0'
   const release = state?.release
   const asset = release?.asset ?? null
+  const isIncremental = asset?.kind === 'asar-gz'
   const isChecking = status === 'checking'
   const isDownloading = status === 'downloading'
   const isDownloaded = status === 'downloaded'
@@ -60,7 +61,7 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
 
   const linuxManualCmd =
     updater.installFallbackCommand ||
-    (isLinux && state?.downloadedPath
+    (isLinux && !isIncremental && state?.downloadedPath
       ? `sudo apt install -y "${state.downloadedPath.replace(/(["\\$`])/g, '\\$1')}"`
       : '')
 
@@ -296,7 +297,13 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
                     onClick={() => void updater.installUpdate()}
                   >
                     {isInstalling ? <Loader2 size={14} className="spin-icon" /> : <Download size={14} />}
-                    {isInstalling ? '安装中…' : isLinux ? '提权安装并重启' : '立即安装并重启'}
+                    {isInstalling
+                      ? '安装中…'
+                      : isIncremental
+                        ? '应用增量更新并重启'
+                        : isLinux
+                          ? '提权安装并重启'
+                          : '立即安装并重启'}
                   </button>
                 </>
               ) : asset ? (
@@ -306,7 +313,10 @@ export function AppUpdatePanel({ appVersion, updater }: AppUpdatePanelProps) {
                   disabled={isInstalling}
                   onClick={() => void updater.downloadUpdate()}
                 >
-                  <Download size={14} /> 下载更新
+                  <Download size={14} />{' '}
+                  {isIncremental
+                    ? `下载增量更新${asset.size ? ` (${formatBytes(asset.size)})` : ''}`
+                    : `下载更新${asset.size ? ` (${formatBytes(asset.size)})` : ''}`}
                 </button>
               ) : (
                 <button

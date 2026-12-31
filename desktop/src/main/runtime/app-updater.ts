@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import zlib from 'node:zlib'
 import {
   CNB_RELEASES_API_URL,
   GITHUB_RELEASE_OWNER,
@@ -25,6 +27,10 @@ export interface AppUpdaterOptions {
   platform?: string
   arch?: string
   updatesDir: string
+  /** Absolute path to the installed resources/app.asar when running packaged; omit in dev mode. */
+  asarPath?: string
+  /** Native ABI fingerprint (Electron + native modules) used to gate incremental app.asar updates. */
+  nativeCompat?: string
   fetchImpl: UpdaterFetch
   isOnline?: () => boolean
   getSkippedVersion: () => string | undefined
@@ -32,6 +38,7 @@ export interface AppUpdaterOptions {
   onStateChange: (state: AppUpdateState) => void
   openPath: (filePath: string) => Promise<string>
   launchWindowsSilentInstaller?: (filePath: string, args: string[]) => Promise<void>
+  applyAsarUpdate?: (stagedAsarPath: string, targetAsarPath: string) => Promise<AppUpdateInstallResult>
   showItemInFolder: (filePath: string) => void
   quitApp: () => void
   relaunchApp: () => void
@@ -175,6 +182,92 @@ async function safeUnlink(filePath: string): Promise<void> {
 
 const WIN32_NSIS_SILENT_UPDATE_ARGS = ['--updated', '/S', '--force-run']
 
+export function resolveInstalledAsarPath(appPath?: string): string | undefined {
+  if (!appPath) return undefined
+  const normalized = path.resolve(appPath)
+  if (!normalized.toLowerCase().endsWith('.asar')) return undefined
+  try {
+    // Electron patches `fs` to treat `.asar` paths as virtual archives; use `original-fs` when available.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rawFs = require('original-fs') as typeof fs
+    return rawFs.existsSync(normalized) ? normalized : undefined
+  } catch {
+    try {
+      return fs.existsSync(normalized) ? normalized : undefined
+    } catch {
+      return undefined
+    }
+  }
+}
+
+export function computeLocalNativeCompat(): string | undefined {
+  const electronVersion = process.versions.electron
+  if (!electronVersion) return undefined
+  const readPkgVersion = (name: string): string => {
+    try {
+      const pkgPath = require.resolve(`${name}/package.json`)
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown }
+      return typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : 'unknown'
+    } catch {
+      return 'unknown'
+    }
+  }
+  return `el${electronVersion}-bs${readPkgVersion('better-sqlite3')}-np${readPkgVersion('node-pty')}`
+}
+
+async function verifyAsarFileHeader(asarFilePath: string): Promise<boolean> {
+  let handle: fs.promises.FileHandle | null = null
+  try {
+    const stat = await fs.promises.stat(asarFilePath)
+    if (!stat.isFile() || stat.size < 1024) return false
+    handle = await fs.promises.open(asarFilePath, 'r')
+    const buf = Buffer.alloc(16)
+    const { bytesRead } = await handle.read(buf, 0, 16, 0)
+    if (bytesRead < 16) return false
+    // Electron ASAR Chromium Pickle header: first uint32LE is 4, second uint32LE is header pickle size.
+    const sizePicklePayload = buf.readUInt32LE(0)
+    const headerPickleSize = buf.readUInt32LE(4)
+    return sizePicklePayload === 4 && headerPickleSize > 8 && headerPickleSize < stat.size
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+async function extractGzipAsar(gzPath: string, outPath: string): Promise<void> {
+  const tmpOut = `${outPath}.tmp`
+  await safeUnlink(tmpOut)
+  try {
+    await pipeline(fs.createReadStream(gzPath), zlib.createGunzip(), fs.createWriteStream(tmpOut))
+    const valid = await verifyAsarFileHeader(tmpOut)
+    if (!valid) {
+      throw new Error('解压后的 app.asar 文件格式校验失败')
+    }
+    await fs.promises.rename(tmpOut, outPath)
+  } catch (err) {
+    await safeUnlink(tmpOut)
+    throw err
+  }
+}
+
+function escapePowerShellSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''")
+}
+
+function escapePosixSingleQuoted(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+async function isDirectoryWritable(dirPath: string): Promise<boolean> {
+  try {
+    await fs.promises.access(dirPath, fs.constants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function spawnDetachedWindowsInstaller(filePath: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(filePath, args, {
@@ -317,9 +410,13 @@ export class AppUpdaterService {
       async (res) => {
         if (res.ok) {
           const json: unknown = await res.json()
+          const parseOpts = {
+            allowIncremental: Boolean(this.opts.asarPath),
+            localNativeCompat: this.opts.nativeCompat,
+          }
           const release = isGitHubApi
-            ? parseGitHubRelease(json, this.platform, this.arch)
-            : parseCnbRelease(json, this.platform, this.arch)
+            ? parseGitHubRelease(json, this.platform, this.arch, parseOpts)
+            : parseCnbRelease(json, this.platform, this.arch, parseOpts)
           return { kind: 'ok' as const, release }
         }
         return { kind: 'http_error' as const, status: res.status }
@@ -829,6 +926,10 @@ export class AppUpdaterService {
 
     this.setState({ status: 'installing', error: undefined, notice: undefined })
 
+    if (this.state.release?.asset?.kind === 'asar-gz') {
+      return this.installIncrementalAsar(filePath)
+    }
+
     if (this.platform === 'win32') {
       const launchSilent = this.opts.launchWindowsSilentInstaller ?? spawnDetachedWindowsInstaller
       try {
@@ -920,5 +1021,251 @@ export class AppUpdaterService {
     }
     this.setState({ status: 'downloaded', notice: '已打开安装包，请按系统提示完成更新。' })
     return { ok: true }
+  }
+
+  private fallbackToFullInstaller(reason: string): AppUpdateInstallResult {
+    const release = this.state.release
+    if (release?.fullAsset) {
+      const nextRelease: AppUpdateReleaseInfo = {
+        ...release,
+        asset: release.fullAsset,
+        updateMode: 'full',
+      }
+      const notice = `${reason}，已自动切换为完整安装包，请点击重新下载。`
+      this.setState({
+        status: 'available',
+        release: nextRelease,
+        downloadedPath: undefined,
+        downloadedBytes: undefined,
+        totalBytes: release.fullAsset.size,
+        progressPct: undefined,
+        verifiedSha256: undefined,
+        error: undefined,
+        notice,
+      })
+      return { ok: false, error: notice }
+    }
+    this.setState({ status: 'downloaded', error: reason })
+    return { ok: false, error: reason }
+  }
+
+  private async installIncrementalAsar(gzFilePath: string): Promise<AppUpdateInstallResult> {
+    const targetAsarPath = this.opts.asarPath
+    if (!targetAsarPath) {
+      return this.fallbackToFullInstaller('当前运行环境不支持增量更新')
+    }
+
+    // Use `.stage` suffix so Electron's patched `fs` never treats the staged file as a virtual ASAR archive.
+    const stagedAsarPath = path.join(this.opts.updatesDir, 'app-pending.asar.stage')
+    try {
+      await extractGzipAsar(gzFilePath, stagedAsarPath)
+    } catch (err) {
+      await safeUnlink(gzFilePath)
+      return this.fallbackToFullInstaller(`增量更新包解压或校验失败：${formatErrorMessage(err)}`)
+    }
+
+    if (this.opts.applyAsarUpdate) {
+      const result = await this.opts.applyAsarUpdate(stagedAsarPath, targetAsarPath)
+      if (!result.ok) {
+        await safeUnlink(stagedAsarPath)
+        return this.fallbackToFullInstaller(result.error || '增量替换失败')
+      }
+      this.setState({
+        status: 'installing',
+        notice: '增量更新已就绪，正在重启 Bot Chat…',
+        error: undefined,
+      })
+      return result
+    }
+
+    if (this.platform === 'win32') {
+      return this.applyWindowsAsarUpdate(stagedAsarPath, targetAsarPath)
+    }
+
+    if (this.platform === 'linux') {
+      return this.applyLinuxAsarUpdate(stagedAsarPath, targetAsarPath)
+    }
+
+    await safeUnlink(stagedAsarPath)
+    return this.fallbackToFullInstaller('当前平台暂不支持自动替换 app.asar')
+  }
+
+  private async applyWindowsAsarUpdate(
+    stagedAsarPath: string,
+    targetAsarPath: string,
+  ): Promise<AppUpdateInstallResult> {
+    const resourcesDir = path.dirname(targetAsarPath)
+    const writable = await isDirectoryWritable(resourcesDir)
+    const elevateExe = path.join(resourcesDir, 'elevate.exe')
+    const canElevate = !writable && fs.existsSync(elevateExe)
+    if (!writable && !canElevate) {
+      await safeUnlink(stagedAsarPath)
+      return this.fallbackToFullInstaller('安装目录无写权限且缺少提权组件')
+    }
+
+    const backupAsarPath = `${targetAsarPath}.bak`
+    const scriptPath = path.join(this.opts.updatesDir, 'apply-asar-update.ps1')
+    const execPath = process.execPath
+    const pid = process.pid
+
+    const psScript = [
+      `$ErrorActionPreference = 'Stop'`,
+      `$pidToWait = ${pid}`,
+      `$deadline = (Get-Date).AddSeconds(20)`,
+      `while ((Get-Date) -lt $deadline) {`,
+      `  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }`,
+      `  Start-Sleep -Milliseconds 150`,
+      `}`,
+      `$staged = '${escapePowerShellSingleQuoted(stagedAsarPath)}'`,
+      `$target = '${escapePowerShellSingleQuoted(targetAsarPath)}'`,
+      `$backup = '${escapePowerShellSingleQuoted(backupAsarPath)}'`,
+      `$exe = '${escapePowerShellSingleQuoted(execPath)}'`,
+      `$scriptSelf = '${escapePowerShellSingleQuoted(scriptPath)}'`,
+      `$backedUp = $false`,
+      `$replaced = $false`,
+      `for ($i = 0; $i -lt 15; $i++) {`,
+      `  try {`,
+      `    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }`,
+      `    if (Test-Path -LiteralPath $target) {`,
+      `      Move-Item -LiteralPath $target -Destination $backup -Force`,
+      `      $backedUp = $true`,
+      `    }`,
+      `    Move-Item -LiteralPath $staged -Destination $target -Force`,
+      `    $replaced = $true`,
+      `    break`,
+      `  } catch {`,
+      `    if ($backedUp -and -not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup)) {`,
+      `      Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue`,
+      `      $backedUp = $false`,
+      `    }`,
+      `    Start-Sleep -Milliseconds 250`,
+      `  }`,
+      `}`,
+      `if ($replaced) {`,
+      `  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }`,
+      `}`,
+      `Start-Process -FilePath $exe`,
+      `Remove-Item -LiteralPath $scriptSelf -Force -ErrorAction SilentlyContinue`,
+      '',
+    ].join('\r\n')
+
+    try {
+      await fs.promises.writeFile(scriptPath, `\uFEFF${psScript}`, 'utf8')
+      const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath]
+      const launch = this.opts.launchWindowsSilentInstaller ?? spawnDetachedWindowsInstaller
+      if (writable) {
+        await launch('powershell.exe', psArgs)
+      } else {
+        await launch(elevateExe, ['powershell.exe', ...psArgs])
+      }
+      this.setState({
+        status: 'installing',
+        notice: '正在应用增量更新，完成后将自动重启 Bot Chat…',
+        error: undefined,
+      })
+      setTimeout(() => this.opts.quitApp(), 350)
+      return { ok: true }
+    } catch (err) {
+      await safeUnlink(stagedAsarPath)
+      return this.fallbackToFullInstaller(`启动增量更新替换失败：${formatErrorMessage(err)}`)
+    }
+  }
+
+  private async applyLinuxAsarUpdate(
+    stagedAsarPath: string,
+    targetAsarPath: string,
+  ): Promise<AppUpdateInstallResult> {
+    const resourcesDir = path.dirname(targetAsarPath)
+    const writable = await isDirectoryWritable(resourcesDir)
+    const backupAsarPath = `${targetAsarPath}.bak`
+
+    if (writable) {
+      const scriptPath = path.join(this.opts.updatesDir, 'apply-asar-update.sh')
+      const shScript = [
+        '#!/bin/sh',
+        `PID=${process.pid}`,
+        'i=0',
+        'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 80 ]; do',
+        '  sleep 0.15',
+        '  i=$((i + 1))',
+        'done',
+        `TARGET=${escapePosixSingleQuoted(targetAsarPath)}`,
+        `STAGED=${escapePosixSingleQuoted(stagedAsarPath)}`,
+        `BACKUP=${escapePosixSingleQuoted(backupAsarPath)}`,
+        `rm -f "$BACKUP"`,
+        `if [ -f "$TARGET" ]; then mv -f "$TARGET" "$BACKUP"; fi`,
+        `if mv -f "$STAGED" "$TARGET"; then`,
+        `  rm -f "$BACKUP"`,
+        `else`,
+        `  if [ -f "$BACKUP" ]; then mv -f "$BACKUP" "$TARGET"; fi`,
+        `fi`,
+        `nohup ${escapePosixSingleQuoted(process.execPath)} >/dev/null 2>&1 &`,
+        `rm -f ${escapePosixSingleQuoted(scriptPath)}`,
+        '',
+      ].join('\n')
+      try {
+        await fs.promises.writeFile(scriptPath, shScript, { mode: 0o700 })
+        const child = spawn('/bin/sh', [scriptPath], { detached: true, stdio: 'ignore' })
+        child.unref()
+        this.setState({
+          status: 'installing',
+          notice: '正在应用增量更新，完成后将自动重启 Bot Chat…',
+          error: undefined,
+        })
+        setTimeout(() => this.opts.quitApp(), 350)
+        return { ok: true }
+      } catch (err) {
+        await safeUnlink(stagedAsarPath)
+        return this.fallbackToFullInstaller(`启动增量替换失败：${formatErrorMessage(err)}`)
+      }
+    }
+
+    const pkexecBin = await findExecutableOnPath('pkexec')
+    if (!pkexecBin) {
+      await safeUnlink(stagedAsarPath)
+      return this.fallbackToFullInstaller('系统目录需要管理员权限且未检测到 pkexec')
+    }
+
+    const replaceCmd = [
+      `cp -f ${escapePosixSingleQuoted(stagedAsarPath)} ${escapePosixSingleQuoted(`${targetAsarPath}.new`)}`,
+      `mv -f ${escapePosixSingleQuoted(`${targetAsarPath}.new`)} ${escapePosixSingleQuoted(targetAsarPath)}`,
+      `chmod 644 ${escapePosixSingleQuoted(targetAsarPath)}`,
+    ].join(' && ')
+
+    return new Promise<AppUpdateInstallResult>((resolve) => {
+      const child = spawn(pkexecBin, ['/bin/sh', '-c', replaceCmd], { stdio: ['ignore', 'pipe', 'pipe'] })
+      let stderr = ''
+      child.stderr?.on('data', (chunk) => {
+        stderr += String(chunk)
+        if (stderr.length > 1000) stderr = stderr.slice(-1000)
+      })
+      child.on('error', (err) => {
+        void safeUnlink(stagedAsarPath)
+        resolve(this.fallbackToFullInstaller(`提权替换失败：${err.message}`))
+      })
+      child.on('close', (code) => {
+        void safeUnlink(stagedAsarPath)
+        if (code === 0) {
+          this.setState({
+            status: 'installing',
+            notice: '增量更新已安装完成，正在重启 Bot Chat…',
+            error: undefined,
+          })
+          setTimeout(() => {
+            this.opts.relaunchApp()
+            this.opts.quitApp()
+          }, 500)
+          resolve({ ok: true })
+          return
+        }
+        if (code === 126 || code === 127) {
+          const notice = '已取消管理员授权，可随时重新点击更新。'
+          this.setState({ status: 'downloaded', notice, error: undefined })
+          resolve({ ok: false, error: notice })
+          return
+        }
+        resolve(this.fallbackToFullInstaller(`增量替换失败 (退出码 ${code ?? 'unknown'})${stderr.trim() ? `：${stderr.trim()}` : ''}`))
+      })
+    })
   }
 }

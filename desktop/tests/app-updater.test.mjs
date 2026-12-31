@@ -553,3 +553,148 @@ test('AppUpdaterService: download connect timeout, mid-stream stall timeout, and
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('AppUpdaterService: prefers incremental app.asar.gz when nativeCompat matches and falls back on mismatch or corruption', async () => {
+  const zlib = await import('node:zlib')
+  const dir = makeTempDir()
+  try {
+    // Build a valid minimal ASAR-like binary (Chromium Pickle header: uint32(4), uint32(32), ...) >= 1024 bytes
+    const validAsar = Buffer.alloc(2048, 0x20)
+    validAsar.writeUInt32LE(4, 0)
+    validAsar.writeUInt32LE(32, 4)
+    const validAsarGz = zlib.gzipSync(validAsar)
+    const validAsarGzSha = makeSha256(validAsarGz)
+
+    const corruptAsarGz = zlib.gzipSync(Buffer.from('not-an-asar-archive'))
+    const corruptAsarGzSha = makeSha256(corruptAsarGz)
+
+    const fakeTargetAsar = path.join(dir, 'resources', 'app.asar')
+    fs.mkdirSync(path.dirname(fakeTargetAsar), { recursive: true })
+
+    const makeReleaseJson = (asarGzBytes, asarSha, compat) => ({
+      tag_name: 'v0.11.9',
+      name: 'v0.11.9',
+      body: `Native-Compat: ${compat}\nbot-chat-app-0.11.9.asar.gz: ${asarSha}`,
+      published_at: '2026-12-30T10:00:00Z',
+      assets: [
+        {
+          name: 'Bot.Chat-Setup-0.11.9-x64.exe',
+          path: '/walker.you/bot-chat/-/releases/download/v0.11.9/Bot.Chat-Setup-0.11.9-x64.exe',
+          size: 100_000_000,
+        },
+        {
+          name: 'bot-chat-app-0.11.9.asar.gz',
+          path: '/walker.you/bot-chat/-/releases/download/v0.11.9/bot-chat-app-0.11.9.asar.gz',
+          size: asarGzBytes.byteLength,
+          hash_algo: 'sha256',
+          hash_value: asarSha,
+        },
+      ],
+    })
+
+    // Case 1: Native-Compat mismatch -> falls back to full win-exe installer
+    const mismatchUpdater = new AppUpdaterService({
+      currentVersion: '0.11.8',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: path.join(dir, 'u1'),
+      asarPath: fakeTargetAsar,
+      nativeCompat: 'el35.0.0-bs11.8.1-np1.1.0',
+      fetchImpl: async () =>
+        new Response(JSON.stringify(makeReleaseJson(validAsarGz, validAsarGzSha, 'el36.0.0-bs11.8.1-np1.1.0')), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      getSkippedVersion: () => undefined,
+      setSkippedVersion: () => {},
+      onStateChange: () => {},
+      openPath: async () => '',
+      showItemInFolder: () => {},
+      quitApp: () => {},
+      relaunchApp: () => {},
+    })
+    const mismatchState = await mismatchUpdater.checkForUpdates({ manual: true })
+    assert.equal(mismatchState.release?.updateMode, 'full')
+    assert.equal(mismatchState.release?.asset?.kind, 'win-exe')
+
+    // Case 2: Native-Compat matches -> selects asar-gz, downloads, extracts, validates header, applies update
+    let appliedPaths = null
+    const okUpdater = new AppUpdaterService({
+      currentVersion: '0.11.8',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: path.join(dir, 'u2'),
+      asarPath: fakeTargetAsar,
+      nativeCompat: 'el35.0.0-bs11.8.1-np1.1.0',
+      fetchImpl: async (url) => {
+        if (url === CNB_RELEASES_API_URL) {
+          return new Response(
+            JSON.stringify(makeReleaseJson(validAsarGz, validAsarGzSha, 'el35.0.0-bs11.8.1-np1.1.0')),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(validAsarGz, {
+          status: 200,
+          headers: { 'Content-Length': String(validAsarGz.byteLength) },
+        })
+      },
+      applyAsarUpdate: async (staged, target) => {
+        appliedPaths = { staged, target, size: fs.statSync(staged).size }
+        return { ok: true }
+      },
+      getSkippedVersion: () => undefined,
+      setSkippedVersion: () => {},
+      onStateChange: () => {},
+      openPath: async () => '',
+      showItemInFolder: () => {},
+      quitApp: () => {},
+      relaunchApp: () => {},
+    })
+    const okChecked = await okUpdater.checkForUpdates({ manual: true })
+    assert.equal(okChecked.release?.updateMode, 'incremental')
+    assert.equal(okChecked.release?.asset?.kind, 'asar-gz')
+    const okDownloaded = await okUpdater.downloadUpdate()
+    assert.equal(okDownloaded.status, 'downloaded')
+    const okInstall = await okUpdater.installDownloaded()
+    assert.equal(okInstall.ok, true)
+    assert.equal(appliedPaths?.target, fakeTargetAsar)
+    assert.equal(appliedPaths?.size, validAsar.byteLength)
+
+    // Case 3: Corrupted asar.gz fails header check and automatically falls back to full installer
+    const corruptUpdater = new AppUpdaterService({
+      currentVersion: '0.11.8',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: path.join(dir, 'u3'),
+      asarPath: fakeTargetAsar,
+      nativeCompat: 'el35.0.0-bs11.8.1-np1.1.0',
+      fetchImpl: async (url) => {
+        if (url === CNB_RELEASES_API_URL) {
+          return new Response(
+            JSON.stringify(makeReleaseJson(corruptAsarGz, corruptAsarGzSha, 'el35.0.0-bs11.8.1-np1.1.0')),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(corruptAsarGz, {
+          status: 200,
+          headers: { 'Content-Length': String(corruptAsarGz.byteLength) },
+        })
+      },
+      getSkippedVersion: () => undefined,
+      setSkippedVersion: () => {},
+      onStateChange: () => {},
+      openPath: async () => '',
+      showItemInFolder: () => {},
+      quitApp: () => {},
+      relaunchApp: () => {},
+    })
+    await corruptUpdater.checkForUpdates({ manual: true })
+    await corruptUpdater.downloadUpdate()
+    const corruptInstall = await corruptUpdater.installDownloaded()
+    assert.equal(corruptInstall.ok, false)
+    assert.equal(corruptUpdater.getState().release?.updateMode, 'full')
+    assert.equal(corruptUpdater.getState().release?.asset?.kind, 'win-exe')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
