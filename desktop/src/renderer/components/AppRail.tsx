@@ -1,4 +1,4 @@
-import { MessageCircle, Moon, Plug, Server, Settings2, Sun } from 'lucide-react'
+import { ArrowUpCircle, MessageCircle, Moon, Plug, Server, Settings2, Sun } from 'lucide-react'
 import type { Project } from '@shared/types'
 import type { UiMode } from '../store/ui-mode'
 import { ProjectRailList } from './ProjectRailList'
@@ -22,6 +22,7 @@ export interface AppRailProps {
   onOpenHosts: () => void
   onOpenRelay: () => void
   onToggleTheme: () => void
+  onOpenUpdate: () => void
   onOpenProfile: () => void
 }
 
@@ -41,6 +42,7 @@ export function AppRail({
   onOpenHosts,
   onOpenRelay,
   onToggleTheme,
+  onOpenUpdate,
   onOpenProfile,
 }: AppRailProps) {
   const store = useWorkspaceStore.getState()
@@ -134,20 +136,31 @@ export function AppRail({
         <Tooltip
           content={
             hasUpdate && availableVersion
-              ? `应用设置 · 发现新版本 v${availableVersion}`
+              ? `版本更新 · 发现新版本 v${availableVersion}`
               : appVersion
-                ? `应用设置 · v${appVersion}`
-                : '应用设置'
+                ? `版本更新 · 当前 v${appVersion}`
+                : '版本更新'
           }
           side="right"
         >
           <button
+            type="button"
             className="rail-button"
-            aria-label={hasUpdate && availableVersion ? `应用设置（发现新版本 v${availableVersion}）` : '应用设置'}
+            aria-label={hasUpdate && availableVersion ? `版本更新（发现新版本 v${availableVersion}）` : '版本更新'}
+            onClick={onOpenUpdate}
+          >
+            <ArrowUpCircle size={18} />
+            {hasUpdate && <span className="rail-update-dot" aria-hidden="true" />}
+          </button>
+        </Tooltip>
+        <Tooltip content="应用设置" side="right">
+          <button
+            type="button"
+            className="rail-button"
+            aria-label="应用设置"
             onClick={onOpenProfile}
           >
             <Settings2 size={18} />
-            {hasUpdate && <span className="rail-update-dot" aria-hidden="true" />}
           </button>
         </Tooltip>
       </div>

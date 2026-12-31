@@ -620,8 +620,12 @@ export default function App() {
             onOpenHosts={() => dialogs.setHostsOpen(true)}
             onOpenRelay={() => dialogs.setRelayOpen(true)}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onOpenUpdate={() => {
+              setProfileInitialTab('update')
+              dialogs.setProfileOpen(true)
+            }}
             onOpenProfile={() => {
-              setProfileInitialTab(appUpdater.showRedDot ? 'update' : 'identity')
+              setProfileInitialTab('identity')
               dialogs.setProfileOpen(true)
             }}
           />
