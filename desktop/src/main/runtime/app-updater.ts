@@ -251,8 +251,8 @@ async function extractGzipAsar(gzPath: string, outPath: string): Promise<void> {
   }
 }
 
-function escapePowerShellSingleQuoted(value: string): string {
-  return value.replace(/'/g, "''")
+function escapeCmdValue(value: string): string {
+  return value.replace(/%/g, '%%')
 }
 
 function escapePosixSingleQuoted(value: string): string {
@@ -260,8 +260,12 @@ function escapePosixSingleQuoted(value: string): string {
 }
 
 async function isDirectoryWritable(dirPath: string): Promise<boolean> {
+  // On Windows, `fs.access(dir, W_OK)` ignores NTFS ACLs (returns true for Program Files).
+  // Probe with an actual temp file write/unlink so both Windows ACLs and POSIX permissions are accurate.
+  const probePath = path.join(dirPath, `.bot-chat-write-probe-${process.pid}-${Date.now()}.tmp`)
   try {
-    await fs.promises.access(dirPath, fs.constants.W_OK)
+    await fs.promises.writeFile(probePath, '')
+    await fs.promises.unlink(probePath).catch(() => {})
     return true
   } catch {
     return false
@@ -1104,59 +1108,106 @@ export class AppUpdaterService {
     }
 
     const backupAsarPath = `${targetAsarPath}.bak`
-    const scriptPath = path.join(this.opts.updatesDir, 'apply-asar-update.ps1')
+    const tempNewAsarPath = `${targetAsarPath}.new`
+    const scriptPath = path.join(this.opts.updatesDir, 'apply-asar-update.cmd')
+    const logPath = path.join(this.opts.updatesDir, 'asar-update.log')
     const execPath = process.execPath
+    const execDir = path.dirname(execPath)
     const pid = process.pid
 
-    const psScript = [
-      `$ErrorActionPreference = 'Stop'`,
-      `$pidToWait = ${pid}`,
-      `$deadline = (Get-Date).AddSeconds(20)`,
-      `while ((Get-Date) -lt $deadline) {`,
-      `  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }`,
-      `  Start-Sleep -Milliseconds 150`,
-      `}`,
-      `$staged = '${escapePowerShellSingleQuoted(stagedAsarPath)}'`,
-      `$target = '${escapePowerShellSingleQuoted(targetAsarPath)}'`,
-      `$backup = '${escapePowerShellSingleQuoted(backupAsarPath)}'`,
-      `$exe = '${escapePowerShellSingleQuoted(execPath)}'`,
-      `$scriptSelf = '${escapePowerShellSingleQuoted(scriptPath)}'`,
-      `$backedUp = $false`,
-      `$replaced = $false`,
-      `for ($i = 0; $i -lt 15; $i++) {`,
-      `  try {`,
-      `    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }`,
-      `    if (Test-Path -LiteralPath $target) {`,
-      `      Move-Item -LiteralPath $target -Destination $backup -Force`,
-      `      $backedUp = $true`,
-      `    }`,
-      `    Move-Item -LiteralPath $staged -Destination $target -Force`,
-      `    $replaced = $true`,
-      `    break`,
-      `  } catch {`,
-      `    if ($backedUp -and -not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup)) {`,
-      `      Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue`,
-      `      $backedUp = $false`,
-      `    }`,
-      `    Start-Sleep -Milliseconds 250`,
-      `  }`,
-      `}`,
-      `if ($replaced) {`,
-      `  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }`,
-      `}`,
-      `Start-Process -FilePath $exe`,
-      `Remove-Item -LiteralPath $scriptSelf -Force -ErrorAction SilentlyContinue`,
+    // Use native cmd.exe batch script instead of `powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden`,
+    // which is frequently blocked by Windows Defender / endpoint AV policies.
+    const restartLines = writable
+      ? [
+          `echo [%DATE% %TIME%] Restarting app directly... >> "%LOG%"`,
+          `start "" /D "%EXE_DIR%" "%EXE%"`,
+        ]
+      : [
+          `echo [%DATE% %TIME%] Restarting app via explorer (non-elevated)... >> "%LOG%"`,
+          `explorer.exe "%EXE%"`,
+        ]
+
+    const cmdScript = [
+      `@echo off`,
+      `chcp 65001 >nul 2>&1`,
+      `setlocal EnableExtensions EnableDelayedExpansion`,
+      `set "PID=${pid}"`,
+      `set "STAGED=${escapeCmdValue(stagedAsarPath)}"`,
+      `set "TARGET=${escapeCmdValue(targetAsarPath)}"`,
+      `set "TEMP_NEW=${escapeCmdValue(tempNewAsarPath)}"`,
+      `set "BACKUP=${escapeCmdValue(backupAsarPath)}"`,
+      `set "EXE=${escapeCmdValue(execPath)}"`,
+      `set "EXE_DIR=${escapeCmdValue(execDir)}"`,
+      `set "LOG=${escapeCmdValue(logPath)}"`,
+      `echo [%DATE% %TIME%] Starting incremental ASAR update (PID=%PID%) > "%LOG%"`,
+      `echo [%DATE% %TIME%] STAGED=%STAGED% >> "%LOG%"`,
+      `echo [%DATE% %TIME%] TARGET=%TARGET% >> "%LOG%"`,
+      `set /a WAITED=0`,
+      `:wait_loop`,
+      `tasklist /FI "PID eq %PID%" /NH 2>nul | find "%PID%" >nul`,
+      `if errorlevel 1 goto wait_done`,
+      `if !WAITED! GEQ 25 goto wait_done`,
+      `set /a WAITED+=1`,
+      `ping -n 2 127.0.0.1 >nul`,
+      `goto wait_loop`,
+      `:wait_done`,
+      `echo [%DATE% %TIME%] Main process exited after !WAITED!s, waiting for handles... >> "%LOG%"`,
+      `ping -n 2 127.0.0.1 >nul`,
+      `set "REPLACED=0"`,
+      `for /L %%i in (1,1,20) do (`,
+      `  if "!REPLACED!"=="0" (`,
+      `    if exist "%TEMP_NEW%" del /f /q "%TEMP_NEW%" >nul 2>&1`,
+      `    copy /y /b "%STAGED%" "%TEMP_NEW%" >> "%LOG%" 2>&1`,
+      `    if not errorlevel 1 (`,
+      `      if exist "%BACKUP%" del /f /q "%BACKUP%" >nul 2>&1`,
+      `      set "BACKED_UP=0"`,
+      `      if exist "%TARGET%" (`,
+      `        move /y "%TARGET%" "%BACKUP%" >> "%LOG%" 2>&1`,
+      `        if not errorlevel 1 set "BACKED_UP=1"`,
+      `      )`,
+      `      if not exist "%TARGET%" (`,
+      `        move /y "%TEMP_NEW%" "%TARGET%" >> "%LOG%" 2>&1`,
+      `        if not errorlevel 1 (`,
+      `          set "REPLACED=1"`,
+      `          echo [%DATE% %TIME%] Replaced app.asar on attempt %%i >> "%LOG%"`,
+      `        ) else (`,
+      `          echo [%DATE% %TIME%] Move new->target failed on attempt %%i, rolling back >> "%LOG%"`,
+      `          if "!BACKED_UP!"=="1" if exist "%BACKUP%" move /y "%BACKUP%" "%TARGET%" >> "%LOG%" 2>&1`,
+      `        )`,
+      `      ) else (`,
+      `        echo [%DATE% %TIME%] Target still locked on attempt %%i >> "%LOG%"`,
+      `      )`,
+      `    ) else (`,
+      `      echo [%DATE% %TIME%] Copy staged->temp failed on attempt %%i >> "%LOG%"`,
+      `    )`,
+      `    if "!REPLACED!"=="0" (`,
+      `      if exist "%TEMP_NEW%" del /f /q "%TEMP_NEW%" >nul 2>&1`,
+      `      ping -n 2 127.0.0.1 >nul`,
+      `    )`,
+      `  )`,
+      `)`,
+      `if "!REPLACED!"=="1" (`,
+      `  if exist "%BACKUP%" del /f /q "%BACKUP%" >nul 2>&1`,
+      `  if exist "%STAGED%" del /f /q "%STAGED%" >nul 2>&1`,
+      `) else (`,
+      `  echo [%DATE% %TIME%] ERROR: Failed to replace app.asar after 20 attempts >> "%LOG%"`,
+      `)`,
+      ...restartLines,
+      `exit /b 0`,
       '',
     ].join('\r\n')
 
     try {
-      await fs.promises.writeFile(scriptPath, `\uFEFF${psScript}`, 'utf8')
-      const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath]
+      await fs.promises.writeFile(scriptPath, cmdScript, 'utf8')
+      const cmdExe =
+        process.env.ComSpec ||
+        path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+      const cmdArgs = ['/d', '/c', 'call', scriptPath]
       const launch = this.opts.launchWindowsSilentInstaller ?? spawnDetachedWindowsInstaller
       if (writable) {
-        await launch('powershell.exe', psArgs)
+        await launch(cmdExe, cmdArgs)
       } else {
-        await launch(elevateExe, ['powershell.exe', ...psArgs])
+        await launch(elevateExe, [cmdExe, ...cmdArgs])
       }
       this.setState({
         status: 'installing',

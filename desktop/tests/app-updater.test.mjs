@@ -694,6 +694,58 @@ test('AppUpdaterService: prefers incremental app.asar.gz when nativeCompat match
     assert.equal(corruptInstall.ok, false)
     assert.equal(corruptUpdater.getState().release?.updateMode, 'full')
     assert.equal(corruptUpdater.getState().release?.asset?.kind, 'win-exe')
+
+    // Case 4: Windows incremental apply generates native cmd batch script with logging and restart
+    let launchedCmd = null
+    let quitCalled = false
+    const winCmdUpdatesDir = path.join(dir, 'u4')
+    const winCmdUpdater = new AppUpdaterService({
+      currentVersion: '0.11.8',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: winCmdUpdatesDir,
+      asarPath: fakeTargetAsar,
+      nativeCompat: 'el35.0.0-bs11.8.1-np1.1.0',
+      fetchImpl: async (url) => {
+        if (url === CNB_RELEASES_API_URL) {
+          return new Response(
+            JSON.stringify(makeReleaseJson(validAsarGz, validAsarGzSha, 'el35.0.0-bs11.8.1-np1.1.0')),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(validAsarGz, {
+          status: 200,
+          headers: { 'Content-Length': String(validAsarGz.byteLength) },
+        })
+      },
+      launchWindowsSilentInstaller: async (file, args) => {
+        launchedCmd = { file, args }
+      },
+      getSkippedVersion: () => undefined,
+      setSkippedVersion: () => {},
+      onStateChange: () => {},
+      openPath: async () => '',
+      showItemInFolder: () => {},
+      quitApp: () => {
+        quitCalled = true
+      },
+      relaunchApp: () => {},
+    })
+    await winCmdUpdater.checkForUpdates({ manual: true })
+    await winCmdUpdater.downloadUpdate()
+    const winCmdInstall = await winCmdUpdater.installDownloaded()
+    assert.equal(winCmdInstall.ok, true)
+    assert.ok(launchedCmd)
+    assert.match(launchedCmd.file.toLowerCase(), /cmd\.exe$/)
+    assert.deepEqual(launchedCmd.args.slice(0, 3), ['/d', '/c', 'call'])
+    const cmdScriptPath = launchedCmd.args[3]
+    assert.equal(path.basename(cmdScriptPath), 'apply-asar-update.cmd')
+    const cmdScriptBody = fs.readFileSync(cmdScriptPath, 'utf8')
+    assert.match(cmdScriptBody, /copy \/y \/b "%STAGED%" "%TEMP_NEW%"/)
+    assert.match(cmdScriptBody, /move \/y "%TEMP_NEW%" "%TARGET%"/)
+    assert.match(cmdScriptBody, /start "" \/D "%EXE_DIR%" "%EXE%"/)
+    await new Promise((r) => setTimeout(r, 450))
+    assert.equal(quitCalled, true)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
