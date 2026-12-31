@@ -937,11 +937,20 @@
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .composer.is-plan-mode {
-  border-color: var(--accent-border);
+  background: #fffbf3;
+  border-color: #edd3a3;
 }
 .composer.is-plan-mode:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.12);
+}
+:root[data-theme="dark"] .composer.is-plan-mode {
+  background: #1e1a14;
+  border-color: rgba(245, 158, 11, 0.34);
+}
+:root[data-theme="dark"] .composer.is-plan-mode:focus-within {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
 }
 .composer-left-tools {
   display: inline-flex;
@@ -989,13 +998,21 @@
   color: var(--text-primary);
 }
 .composer-plan-btn.is-active {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  border-color: #edd3a3;
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
   font-weight: 550;
 }
 .composer-plan-btn.is-active:hover {
-  background: var(--accent-soft-hover);
+  background: rgba(217, 119, 6, 0.16);
+}
+:root[data-theme="dark"] .composer-plan-btn.is-active {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+}
+:root[data-theme="dark"] .composer-plan-btn.is-active:hover {
+  background: rgba(245, 158, 11, 0.22);
 }
 .msg-plan-badge-row {
   display: flex;
@@ -1007,14 +1024,16 @@
   gap: 4px;
   padding: 1px 6px;
   border-radius: 5px;
-  border: 1px solid var(--accent-border);
+  border: 1px solid #edd3a3;
   font-size: 10.5px;
   font-weight: 550;
-  background: rgba(255, 255, 255, 0.72);
-  color: var(--accent-text);
+  background: rgba(255, 251, 235, 0.9);
+  color: #b45309;
 }
 :root[data-theme="dark"] .msg-plan-badge {
-  background: rgba(14, 15, 18, 0.36);
+  border-color: rgba(245, 158, 11, 0.36);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
 }
 .composer-elements { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 2px; }
 .composer-element-chip {
